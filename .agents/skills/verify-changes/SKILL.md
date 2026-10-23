@@ -1,0 +1,35 @@
+---
+name: verify-changes
+description: Verify Python providers, JS search logic, and native QML changes in x-cast.
+---
+
+# Verify x-cast changes
+
+Use the repo's `.venv/bin/python`; dependencies are in `pyproject.toml`.
+The automatic handbook detector incorrectly suggests pytest: tests use unittest.
+
+1. Run changed Python test modules by name:
+   `.venv/bin/python -m unittest discover -s tests -p 'test_<feature>.py'`.
+2. Before landing a phase run regressions:
+   - `.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`
+   - `node --test tests/*.test.js`
+   - `.venv/bin/python tests/qml-integration.py` (isolated offscreen native Qt).
+3. Run `ruff check <changed-python-files>` and
+   `ruff format --check <changed-python-files>`; preserve unrelated user changes.
+4. No static Python/JS type-checker is configured. Run
+   `.venv/bin/python -m compileall -q <changed-python-files>` and
+   `node --check <changed-js-files>` as syntax checks, not type-check claims.
+5. Run `git diff --check`. Stage only the current phase's owned files.
+
+For extensions also run the fixture tests in `tests/test_node_extensions.py`;
+install optional runtime dependencies as documented in `docs/extensions.md`.
+Their absence is a missing prerequisite, not proof of runtime compatibility.
+
+For desktop behavior use an isolated native Qt host with temporary XDG paths.
+Browser automation cannot inspect a QML application. Do not send desktop keys
+without verifying the active window belongs to that isolated launcher. Use
+`tests/smoke.sh` only when the live desktop is intended for testing.
+
+Property-based/mutation packages (Hypothesis/mutmut) are not configured.
+Use deterministic boundary/corpus tests and report this tooling gap explicitly;
+do not claim property-based or mutation coverage.
