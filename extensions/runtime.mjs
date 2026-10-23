@@ -45,6 +45,8 @@ let currentRoot,
   callbacks = new Map(),
   searchCallback;
 let scheduled = false;
+let throttled = false,
+  lastSearchAt = 0;
 const emit = (frame) => {
   const line = JSON.stringify(frame);
   if (Buffer.byteLength(line) > 262144) throw Error("Extension output exceeds 256 KiB");
@@ -60,6 +62,19 @@ const text = (value) => (typeof value === "string" ? value.slice(0, 16000) : "")
 function assetPath(icon) {
   if (icon === undefined) return "";
   return resolveIcon(icon).icon;
+}
+function shortcut(value) {
+  if (value === undefined) return "";
+  const modifiers = { cmd: "Ctrl", ctrl: "Ctrl", shift: "Shift", opt: "Alt", alt: "Alt" };
+  if (
+    !value ||
+    !Array.isArray(value.modifiers) ||
+    typeof value.key !== "string" ||
+    !/^[a-z0-9]$/i.test(value.key) ||
+    value.modifiers.some((key) => !Object.hasOwn(modifiers, key))
+  )
+    throw Error("Unsupported action shortcut; use modifiers and a letter/digit key");
+  return [...new Set(value.modifiers.map((key) => modifiers[key])), value.key.toUpperCase()].join(" ");
 }
 function publish() {
   scheduled = false;
@@ -102,7 +117,7 @@ function publish() {
           id,
           title: text(p.title) || n.type.split(".").at(-1),
           icon: p.icon === undefined ? "" : resolveIcon(p.icon).glyph || "",
-          shortcut: p.shortcut,
+          shortcut: shortcut(p.shortcut),
         });
       } else n.children.forEach(visit);
     }
@@ -113,6 +128,7 @@ function publish() {
     const p = node.props;
     if (node.type === "List") {
       searchCallback = p.onSearchTextChange;
+      throttled = p.throttle === true;
       view = {
         ...view,
         searchText: p.searchText ?? searchText,
@@ -216,8 +232,12 @@ function validate(type, props) {
       typeof props[key] !== "function"
     )
       throw Error(`${type}.${key} must be a callback`);
-    if (key === "filtering" && props[key] !== undefined && typeof props[key] !== "boolean")
-      throw Error("List.filtering must be boolean");
+    if (
+      ["filtering", "isLoading", "throttle"].includes(key) &&
+      props[key] !== undefined &&
+      typeof props[key] !== "boolean"
+    )
+      throw Error(`List.${key} must be boolean`);
   }
 }
 const append = (parent, child) => {
@@ -369,6 +389,9 @@ async function main() {
           if (!callback) throw Error("Expired action; refresh the extension view");
           await callback();
         } else if (message.type === "search") {
+          if (throttled)
+            await new Promise((resolve) => setTimeout(resolve, Math.max(0, 100 - (Date.now() - lastSearchAt))));
+          lastSearchAt = Date.now();
           searchText = text(message.query);
           searchRevision = message.revision ?? searchRevision + 1;
           await searchCallback?.(searchText);

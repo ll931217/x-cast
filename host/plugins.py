@@ -273,6 +273,10 @@ class PluginHost(QObject):
                         if not isinstance(info[key], str) or len(info[key]) > 16000:
                             raise ValueError("Invalid native view text")
                         result[key] = info[key]
+                if "isLoading" in info:
+                    if not isinstance(info["isLoading"], bool):
+                        raise ValueError("Invalid loading state")
+                    result["isLoading"] = info["isLoading"]
                 return result
             except Exception as error:  # noqa: BLE001 - contain plugin view metadata
                 self._failure(pid, "view_info", error)

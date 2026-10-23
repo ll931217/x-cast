@@ -13,6 +13,19 @@ spec.loader.exec_module(harness)
 
 
 class ExtensionOutcomes(harness.LauncherIntegration):
+    def test_native_extension_shortcut_dispatch(self):
+        # Only the offered action is dispatched; no desktop key injection.
+        self.js("""
+          provider.actionsFor = function() { return [{id:"primary", title:"Primary"}, {id:"native-shortcut", title:"Shortcut", shortcut:"Ctrl Shift F"}] }
+          provider.perform = function(candidate, action) { calls.push(action); return {close:false} }
+          launcher.open(JSON.stringify({query:"native test"}))
+        """)
+        self.assertEqual(
+            self.js("window.actionsForSelected()[1].shortcut"), "Ctrl Shift F"
+        )
+        self.js('window.handleKey({key:70, modifiers:0x06000000, text:""})')
+        self.assertEqual(self.js("calls[0]"), "native-shortcut")
+
     def test_async_toast_identity_update_hide_and_close(self):
         api = harness.plugins.Api(self.plugins, "test")
         self.js('launcher.open("{}")')

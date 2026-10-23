@@ -306,8 +306,13 @@ class NodeExtensions:
         if not self.active or self.error or not self.view:
             return {}
         return {
-            key: self.view.get(key, "")
-            for key in ("searchText", "searchBarPlaceholder", "navigationTitle")
+            key: self.view.get(key, False if key == "isLoading" else "")
+            for key in (
+                "searchText",
+                "searchBarPlaceholder",
+                "navigationTitle",
+                "isLoading",
+            )
         }
 
     def actions_for(self, candidate):

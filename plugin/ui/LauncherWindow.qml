@@ -489,6 +489,16 @@ OverlayWindow {
       if (enter) { window.saveAlias(); return true }
       if (key === Qt.Key_Space) return true
     } else {
+      var offered = window.actionsForSelected()
+      for (var a = 0; a < offered.length; a++) {
+        var shortcut = offered[a].shortcut
+        if (typeof shortcut !== "string" || !shortcut) continue
+        var keys = shortcut.split(" ")
+        if (ctrl === (keys.indexOf("Ctrl") >= 0) && shift === (keys.indexOf("Shift") >= 0)
+            && alt === (keys.indexOf("Alt") >= 0) && keys[keys.length - 1] === String.fromCharCode(key)) {
+          window.perform(offered[a].id); return true
+        }
+      }
       if (cmd === "actions") { window.togglePanel("actions"); return true }
       if (cmd === "dropdown") { window.togglePanel("dropdown"); return true }
       if (cmd === "toast") { window.togglePanel("toast"); return true }
@@ -895,10 +905,10 @@ OverlayWindow {
         Text {
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: window.toast ? (window.toast.style === "animated" ? "◌" : window.toast.style === "failure" ? "" : "") : ""
+          text: window.toast ? (window.toast.style === "animated" ? "◌" : window.toast.style === "failure" ? "" : "") : window.extensionView.isLoading ? "◌" : ""
           RotationAnimator on rotation {
             from: 0; to: 360; duration: 900; loops: Animation.Infinite
-            running: !!window.toast && window.toast.style === "animated"
+            running: window.toast ? window.toast.style === "animated" : window.extensionView.isLoading === true
           }
           font.family: window.look.iconFamily
           font.pixelSize: window.toast ? window.px(12) : window.px(11)
