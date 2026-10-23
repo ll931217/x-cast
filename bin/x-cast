@@ -7,7 +7,7 @@ set -uo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}")
 repo=$(cd "$(dirname "$self")/.." && pwd)
 sock="${XDG_RUNTIME_DIR:-/tmp}/x-cast.sock"
-config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/x-cast"
+config_dir="${X_CAST_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/x-cast}"
 python="$repo/.venv/bin/python"
 
 usage() {
@@ -140,12 +140,12 @@ cmd_doctor() {
     if "$@" >/dev/null 2>&1; then printf '  ok    %s\n' "$label"; else printf '  FAIL  %s\n' "$label"; bad=1; fi
   }
   echo "x-cast doctor"
-  check "X11 session (DISPLAY set)" test -n "${DISPLAY:-}"
+  check "desktop endpoint (WAYLAND_DISPLAY or DISPLAY set)" test -n "${WAYLAND_DISPLAY:-${DISPLAY:-}}"
   check "python env at $python (uv sync)" test -x "$python"
   check "PySide6 and PyYAML import" "$python" -c "import PySide6, yaml"
   check "nc (socket client)" command -v nc
   check "xdg-open (web search rows)" command -v xdg-open
-  check "xclip (copy actions)" command -v xclip
+  check "native Qt clipboard (X11/Wayland)" "$python" -c "from PySide6.QtGui import QGuiApplication"
   check "notify-send (notices while hidden)" command -v notify-send
   check "host answers on $sock" bash -c "[[ \$(printf 'ping\n' | nc -U -q0 '$sock') == ok ]]"
   check "$config_dir/config.yaml exists" test -f "$config_dir/config.yaml"
