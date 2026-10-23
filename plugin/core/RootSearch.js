@@ -45,21 +45,21 @@ function rootSections(candidates, query, ctx, deps) {
     decorated.push(decorate(candidates[i], ctx, deps))
   }
   var opts = rankOptions(ctx)
+  // Active native extension views must remain reachable after clearing search.
+  var sections = []
+  var answers = typeof ctx.answers === "function" ? ctx.answers(q) : []
+  var answerGroups = []
+  answers.forEach(function(candidate) {
+    var title = candidate.section || ""
+    var group = answerGroups.filter(function(g) { return g.title === title })[0]
+    if (!group) { group = { id: "answers" + (title ? ":" + title.toLowerCase() : ""), title: title, rows: [] }; answerGroups.push(group) }
+    group.rows.push({ candidate: candidate, record: null })
+  })
+  answerGroups.forEach(function(g) { sections.push(g) })
 
   if (q) {
     var searchable = decorated.filter(function(c) { return c.rootSearch.when !== "empty" })
     var results = deps.Ranker.rank(searchable, q, opts)
-    var sections = []
-    var answers = typeof ctx.answers === "function" ? ctx.answers(q) : []
-    // Answer rows group by their `section` title: the current answer first, then e.g. "History".
-    var answerGroups = []
-    answers.forEach(function(candidate) {
-      var title = candidate.section || ""
-      var group = answerGroups.filter(function(g) { return g.title === title })[0]
-      if (!group) { group = { id: "answers" + (title ? ":" + title.toLowerCase() : ""), title: title, rows: [] }; answerGroups.push(group) }
-      group.rows.push({ candidate: candidate, record: null })
-    })
-    answerGroups.forEach(function(g) { sections.push(g) })
     if (results.length > 0) sections.push({ id: "results", title: "Results", rows: results })
     var fallbacks = fallbackRows(q, ctx)
     if (fallbacks.length) sections.push({ id: "fallback-commands", title: "Use “" + q + "” with…", rows: fallbacks })
@@ -80,7 +80,7 @@ function rootSections(candidates, query, ctx, deps) {
   var commands = deps.Ranker.rank(rest.filter(function(c) { return c.type !== "application" }), "", opts)
   var apps = deps.Ranker.rank(rest.filter(function(c) { return c.type === "application" }), "", opts)
 
-  var out = []
+  var out = sections
   if (favorites.length) out.push({ id: "favorites", title: "Favorites", rows: favorites.map(function(c) { return { candidate: c, record: null } }) })
   if (suggestions.length) out.push({ id: "suggestions", title: "Suggestions", rows: suggestions })
   if (commands.length) out.push({ id: "commands", title: "Commands", rows: commands })

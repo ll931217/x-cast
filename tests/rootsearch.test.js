@@ -72,6 +72,18 @@ test("empty root: favorites, suggestions, applications", () => {
   assert.ok(!titles(sections[2]).includes("Signal"), "suggested apps are not repeated")
 })
 
+test("active provider answers stay accessible when search is cleared", () => {
+  const queries = []
+  const answer = { id: "extension:exit", title: "Exit Extension" }
+  const sections = results("   ", ctx({
+    answers(query) { queries.push(query); return [answer] }
+  }))
+  assert.deepEqual(queries, [""])
+  assert.equal(sections[0].id, "answers")
+  assert.equal(sections[0].rows[0].candidate, answer)
+  assert.equal(sections.at(-1).id, "apps")
+})
+
 test("disabled commands are left out", () => {
   const off = results("signal", ctx({ commands: { "app:signal-desktop": { enabled: false } } }))
   assert.ok(!off.some((s) => s.id === "results" && titles(s).includes("Signal")))
