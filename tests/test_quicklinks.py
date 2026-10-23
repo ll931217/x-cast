@@ -86,6 +86,19 @@ class QuicklinkTests(unittest.TestCase):
         api.copy.assert_called_once_with("https://example.com/search?q=hello%20world")
         self.assertIsNone(provider.perform(row, "delete", {}))
 
+    def test_disable_expires_candidates_and_stale_actions(self):
+        api = Mock()
+        api.settings.return_value = {"entries": [link()], "enabled": False}
+        provider = quicklinks.Quicklinks(api)
+        row = quicklinks.parse_link(link())
+        self.assertEqual(provider.candidates(), [])
+        self.assertEqual(provider.actions_for(row), [])
+        self.assertEqual(
+            provider.perform(row, "copy", {"arguments": ["a"]})["toast"]["style"],
+            "failure",
+        )
+        api.copy.assert_not_called()
+
     def test_open_is_deferred_and_reports_failure(self):
         api = Mock()
         provider = quicklinks.Quicklinks(api)

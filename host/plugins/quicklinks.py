@@ -87,6 +87,8 @@ class Quicklinks:
         self.api = api
 
     def candidates(self):
+        if self.api.settings(self.id).get("enabled", True) is False:
+            return []
         entries = self.api.settings(self.id).get("entries", [])
         if not isinstance(entries, list):
             raise TypeError("plugins.quicklinks.entries must be a list")
@@ -105,6 +107,8 @@ class Quicklinks:
         return [{"id": "quicklinks", "title": "Quicklinks"}]
 
     def actions_for(self, candidate):
+        if self.api.settings(self.id).get("enabled", True) is False:
+            return []
         return [
             {"id": "open", "title": "Open Quicklink"},
             {"id": "copy", "title": "Copy URL"},
@@ -113,6 +117,8 @@ class Quicklinks:
     def perform(self, candidate, action, ctx):
         if action not in ("open", "copy"):
             return None
+        if self.api.settings(self.id).get("enabled", True) is False:
+            return {"toast": {"style": "failure", "title": "Quicklinks are disabled"}}
         try:
             url = expand_link(candidate["data"], ctx.get("arguments") or [])
         except (TypeError, ValueError) as error:
