@@ -22,6 +22,8 @@ Usage: x-cast <command> [args]
   search <text>          Open the launcher with a query
   open <link>            Handle x-cast://run/<id>, x-cast://settings, x-cast://search?q=..., raycast://extensions/<owner>/<ext>/<command>, or a .rayconfig file
   import <file>          Import general settings from a Raycast .rayconfig export
+  extension install <vicinae-url|owner/name> [--sha256 HEX]
+                         Safely download extension files; never enable or execute code
   setup i3               Bind \$mod+d to the launcher in ~/.config/i3/config
   setup hotkeys          Bind the keys under hotkeys: in config.yaml to commands (i3)
   setup links            Register x-cast:// and .rayconfig with the desktop
@@ -160,6 +162,16 @@ case "${1:-}" in
   search) ipc search "${2:-}" >/dev/null ;;
   open) cmd_open "${2:-}" ;;
   import) cmd_import "${2:-}" ;;
+  extension)
+    case ${2:-} in
+      install)
+        shift 2
+        installer_python="$python"
+        [[ -x $installer_python ]] || installer_python=python3
+        exec "$installer_python" "$repo/host/extension_install.py" "$@" ;;
+      ""|-h|--help|help) echo "Usage: x-cast extension install <vicinae-url|owner/name> [--sha256 HEX]" ;;
+      *) die "usage: x-cast extension install <vicinae-url|owner/name> [--sha256 HEX]" ;;
+    esac ;;
   setup)
     case ${2:-} in
       i3) cmd_setup_i3 ;;
