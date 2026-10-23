@@ -86,7 +86,12 @@ def discover_command(manifest, name, command):
         "title": command.get("title", slug),
         "subtitle": name,
         "type_label": "Local Extension",
-        "data": {"source": str(entry), "name": name, "slug": slug},
+        "data": {
+            "source": str(entry),
+            "root": str(manifest.parent.resolve()),
+            "name": name,
+            "slug": slug,
+        },
     }
 
 
@@ -178,6 +183,7 @@ class NodeExtensions:
         self.events = queue.Queue(maxsize=64)
         self.stopped = threading.Event()
         self.query = None
+        self.view, self.search_revision = {}, 0
         self.discovered, self.discovery_key = [], None
         self.discovery_busy, self.discovery_at = False, 0
         self.discovery_generation = 0
@@ -234,8 +240,20 @@ class NodeExtensions:
             return []
         effective = "" if query == self.active.get("activation_query", "") else query
         if query != self.query:
+            initial_activation = self.query is None and query == self.active.get(
+                "activation_query", ""
+            )
             self.query = query
-            self.send({"type": "search", "query": effective})
+            if not initial_activation:
+                self.search_revision += 1
+                self.view["searchText"] = effective
+                self.send(
+                    {
+                        "type": "search",
+                        "query": effective,
+                        "revision": self.search_revision,
+                    }
+                )
         header = [
             {
                 "id": "exit",
@@ -258,10 +276,20 @@ class NodeExtensions:
         rows = [
             row
             for row in self.rows
-            if effective.casefold()
+            if not self.view.get("filtering", True)
+            or effective.casefold()
             in (row["title"] + " " + row.get("subtitle", "")).casefold()
         ]
         return header + rows
+
+    def view_info(self):
+        """Native header state; pending input wins over older render metadata."""
+        if not self.active or self.error or not self.view:
+            return {}
+        return {
+            key: self.view.get(key, "")
+            for key in ("searchText", "searchBarPlaceholder", "navigationTitle")
+        }
 
     def actions_for(self, candidate):
         data = candidate.get("data") or {}
@@ -301,6 +329,7 @@ class NodeExtensions:
         initial = {
             "type": "start",
             "source": data["source"],
+            "root": data.get("root", str(Path(data["source"]).parent.parent)),
             "preferences": settings.get("preferences", {}).get(data["name"], {}),
         }
         argv = [shutil.which("node") or "node", str(RUNTIME)]
@@ -315,6 +344,7 @@ class NodeExtensions:
         self.stopped.set()
         self.timer.stop()
         self.active, self.rows, self.error = None, [], ""
+        self.view, self.search_revision = {}, 0
         self.events = queue.Queue(maxsize=64)
 
     def send(self, message):
@@ -352,6 +382,12 @@ class NodeExtensions:
                     self.fail(frame["message"])
                     return
                 if kind == "render":
+                    view = frame.get("view", {})
+                    if not isinstance(view, dict):
+                        raise TypeError("Invalid view metadata")
+                    if view.get("revision", 0) < self.search_revision:
+                        view = {**view, "searchText": self.view.get("searchText", "")}
+                    self.view = view
                     rows = frame["rows"]
                     if not isinstance(rows, list) or len(rows) > 500:
                         raise ValueError("Invalid render rows")
@@ -361,6 +397,7 @@ class NodeExtensions:
                             "title": row["title"],
                             "subtitle": row.get("subtitle", ""),
                             "section": row.get("section", ""),
+                            "icon": row.get("icon", ""),
                             "data": {"actions": row["actions"]},
                         }
                         for row in rows
@@ -388,8 +425,8 @@ class NodeExtensions:
                             else None
                         ),
                     )
-            except (KeyError, TypeError, ValueError) as error:
-                self.fail("Invalid extension output: " + str(error))
+            except (KeyError, TypeError, ValueError, RuntimeError) as error:
+                self.fail("Extension event failed: " + str(error))
                 return
 
 

@@ -1,6 +1,7 @@
 // Clean-room native-row adapter. No Raycast code, services, telemetry or AI.
 
 import { randomUUID } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -17,6 +18,7 @@ const component = (name) => (props) =>
 export const List = component("List");
 List.Item = component("List.Item");
 List.Section = component("List.Section");
+List.EmptyView = component("List.EmptyView");
 export const ActionPanel = component("ActionPanel");
 ActionPanel.Section = component("ActionPanel.Section");
 export const Action = component("Action");
@@ -24,6 +26,9 @@ Action.CopyToClipboard = component("Action.CopyToClipboard");
 Action.OpenInBrowser = component("Action.OpenInBrowser");
 export const Detail = component("Detail");
 let preferences = {};
+let extensionRoot,
+  searchText = "",
+  searchRevision = 0;
 export const getPreferenceValues = () => ({ ...preferences });
 let currentRoot,
   container,
@@ -42,12 +47,31 @@ const fatal = (error) => {
   setImmediate(() => process.exit(1));
 };
 const text = (value) => (typeof value === "string" ? value.slice(0, 16000) : "");
+function assetPath(icon) {
+  if (icon === undefined) return "";
+  if (typeof icon !== "string") throw Error("Only local asset-path icons are supported");
+  const assets = realpathSync(path.join(extensionRoot, "assets"));
+  const file = realpathSync(path.resolve(assets, icon));
+  const relative = path.relative(assets, file);
+  if (relative.startsWith("..") || path.isAbsolute(relative) || !statSync(file).isFile())
+    throw Error("Icon must be a local file inside extension assets");
+  return file;
+}
 function publish() {
   scheduled = false;
   callbacks = new Map();
   version++;
   let sequence = 0;
   const rows = [];
+  const empty = [];
+  let view = {
+    searchText,
+    searchBarPlaceholder: "",
+    navigationTitle: "",
+    controlled: false,
+    filtering: true,
+    revision: searchRevision,
+  };
   function actions(node) {
     const result = [];
     function visit(n) {
@@ -76,8 +100,27 @@ function publish() {
   }
   function walk(node, section = "") {
     const p = node.props;
-    if (node.type === "List") searchCallback = p.onSearchTextChange;
+    if (node.type === "List") {
+      searchCallback = p.onSearchTextChange;
+      view = {
+        ...view,
+        searchText: p.searchText ?? searchText,
+        searchBarPlaceholder: p.searchBarPlaceholder ?? "",
+        navigationTitle: p.navigationTitle ?? "",
+        controlled: p.searchText !== undefined,
+        filtering: p.searchText === undefined && p.filtering !== false,
+      };
+    }
     if (node.type === "List.Section") section = text(p.title);
+    if (node.type === "List.EmptyView") {
+      empty.push({
+        id: `empty-${version}-${empty.length}`,
+        title: text(p.title) || "No results",
+        subtitle: text(p.description),
+        actions: [],
+      });
+      return;
+    }
     if (node.type === "List.Item" || node.type === "Detail") {
       if (rows.length >= 500) throw Error("At most 500 native rows supported");
       rows.push({
@@ -85,6 +128,7 @@ function publish() {
         title: text(p.title) || (node.type === "Detail" ? "Detail" : "Item"),
         subtitle: text(node.type === "Detail" ? p.markdown : p.subtitle),
         section,
+        icon: assetPath(p.icon),
         actions: actions(node),
       });
       return;
@@ -97,7 +141,7 @@ function publish() {
   container.children.forEach((node) => {
     walk(node);
   });
-  emit({ type: "render", rows });
+  emit({ type: "render", rows: rows.length ? rows : empty, view });
 }
 function schedule() {
   if (!scheduled) {
@@ -112,9 +156,10 @@ function schedule() {
   }
 }
 const supported = {
-  List: ["onSearchTextChange"],
-  "List.Item": ["id", "title", "subtitle", "actions"],
+  List: ["onSearchTextChange", "searchText", "searchBarPlaceholder", "navigationTitle", "filtering"],
+  "List.Item": ["id", "title", "subtitle", "actions", "icon"],
   "List.Section": ["title"],
+  "List.EmptyView": ["title", "description"],
   Detail: ["title", "markdown", "actions"],
   ActionPanel: [],
   "ActionPanel.Section": [],
@@ -129,7 +174,18 @@ function validate(type, props) {
       throw Error(`Unsupported ${type} prop: ${key}`);
     if (
       props[key] !== undefined &&
-      ["title", "subtitle", "markdown", "id", "content", "url"].includes(key) &&
+      [
+        "title",
+        "subtitle",
+        "markdown",
+        "id",
+        "content",
+        "url",
+        "searchText",
+        "searchBarPlaceholder",
+        "navigationTitle",
+        "description",
+      ].includes(key) &&
       typeof props[key] !== "string"
     )
       throw Error(`${type}.${key} must be text`);
@@ -139,6 +195,8 @@ function validate(type, props) {
       typeof props[key] !== "function"
     )
       throw Error(`${type}.${key} must be a callback`);
+    if (key === "filtering" && props[key] !== undefined && typeof props[key] !== "boolean")
+      throw Error("List.filtering must be boolean");
   }
 }
 const append = (parent, child) => {
@@ -198,6 +256,7 @@ const renderer = Reconciler({
 
 async function start(message) {
   preferences = message.preferences || {};
+  extensionRoot = realpathSync(message.root || path.dirname(path.dirname(message.source)));
   const result = await build({
     entryPoints: [message.source],
     bundle: true,
@@ -211,10 +270,21 @@ async function start(message) {
       {
         name: "local-api",
         setup(builder) {
-          builder.onResolve({ filter: /^@(raycast|vicinae)\/api$/ }, () => ({ path: import.meta.url, external: true }));
-          builder.onResolve({ filter: /^react(?:\/.*)?$/ }, ({ path: name }) => ({
-            path: pathToFileURL(require.resolve(name)).href,
+          const bridge = (url, kind) =>
+            kind === "require-call" ? { path: url, namespace: "xcast-cjs-bridge" } : { path: url, external: true };
+          builder.onResolve({ filter: /^@(raycast|vicinae)\/api$/ }, ({ kind }) => bridge(import.meta.url, kind));
+          builder.onResolve({ filter: /^react(?:\/.*)?$/ }, ({ path: name, kind }) =>
+            bridge(pathToFileURL(require.resolve(name)).href, kind),
+          );
+          // Static ESM imports bridge CJS require calls without loading a second React.
+          builder.onResolve({ filter: /^file:\/\//, namespace: "xcast-cjs-bridge" }, ({ path: url }) => ({
+            path: url,
             external: true,
+          }));
+          builder.onLoad({ filter: /.*/, namespace: "xcast-cjs-bridge" }, ({ path: url }) => ({
+            loader: "js",
+            contents: `import * as api from ${JSON.stringify(url)};
+              export * from ${JSON.stringify(url)}; export default api.default ?? api;`,
           }));
         },
       },
@@ -223,14 +293,11 @@ async function start(message) {
   const entry = await import(
     `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`
   );
-  if (typeof entry.default !== "function") throw Error("Command must default-export a React component");
+  const Command = typeof entry.default === "function" ? entry.default : entry.default?.default;
+  if (typeof Command !== "function") throw Error("Command must default-export a React component");
   container = { children: [] };
   currentRoot = renderer.createContainer(container, 0, null, false, null, "", fatal, null);
-  renderer.updateContainer(
-    React.createElement(entry.default, { arguments: message.arguments || {} }),
-    currentRoot,
-    null,
-  );
+  renderer.updateContainer(React.createElement(Command, { arguments: message.arguments || {} }), currentRoot, null);
 }
 
 async function main() {
@@ -251,8 +318,12 @@ async function main() {
         const callback = callbacks.get(message.id);
         if (!callback) throw Error("Expired action; refresh the extension view");
         await callback();
-      } else if (message.type === "search") await searchCallback?.(text(message.query));
-      else throw Error("Unknown protocol message");
+      } else if (message.type === "search") {
+        searchText = text(message.query);
+        searchRevision = message.revision ?? searchRevision + 1;
+        await searchCallback?.(searchText);
+        schedule();
+      } else throw Error("Unknown protocol message");
       await new Promise(setImmediate);
       emit({ type: "done" });
     } catch (error) {

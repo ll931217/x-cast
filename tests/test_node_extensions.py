@@ -109,6 +109,41 @@ class ExtensionTests(unittest.TestCase):
             "disabled", self.provider.perform(row, "launch", {})["toast"]["title"]
         )
 
+    def test_old_render_cannot_rewind_newer_search_metadata(self):
+        self.provider.active = {
+            "title": "Controlled",
+            "activation_query": "Root command",
+        }
+        self.provider.view = {"searchText": "seed", "filtering": False}
+        self.provider.answers("Root command")
+        self.assertEqual(self.provider.view_info()["searchText"], "seed")
+        self.assertTrue(self.provider.commands.empty())
+        self.provider.answers("2")
+        self.provider.answers("255")
+        self.provider.events.put(
+            {
+                "type": "render",
+                "rows": [],
+                "view": {
+                    "searchText": "2",
+                    "searchBarPlaceholder": "Number",
+                    "navigationTitle": "Convert",
+                    "filtering": False,
+                    "revision": 1,
+                },
+            }
+        )
+        self.provider.poll()
+        self.assertEqual(self.provider.view_info()["searchText"], "255")
+        count = self.provider.commands.qsize()
+        self.provider.answers("255")
+        self.assertEqual(self.provider.commands.qsize(), count)
+        self.provider.events.put(
+            {"type": "render", "rows": [], "view": {"searchText": "FF", "revision": 2}}
+        )
+        self.provider.poll()
+        self.assertEqual(self.provider.view_info()["searchText"], "FF")
+
     def test_discovery_is_deferred_cached_refreshed_and_stale_safe(self):
         self.api.run_in_background.side_effect = None
         with patch.object(ext, "discover") as scan:
@@ -189,6 +224,15 @@ class ExtensionTests(unittest.TestCase):
         self.settings["enabled"] = True
         self.provider.poll()
         self.api.copy.assert_not_called()
+
+    def test_native_clipboard_failure_is_visible(self):
+        self.api.copy.side_effect = RuntimeError("Clipboard is unavailable")
+        self.provider.events.put({"type": "copy", "text": "private text"})
+        self.provider.poll()
+        self.assertIn("Clipboard is unavailable", self.provider.error)
+        self.assertNotIn("private text", self.provider.error)
+        self.assertFalse(self.provider.timer.isActive())
+        self.assertTrue(self.api.notify.called)
 
     def test_browser_failure_feedback_and_detached_stdin(self):
         self.api.run_in_background.side_effect = None
