@@ -14,6 +14,7 @@ The automatic handbook detector incorrectly suggests pytest: tests use unittest.
    - `.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`
    - `node --test tests/*.test.js`
    - `.venv/bin/python tests/qml-integration.py` (isolated offscreen native Qt).
+   - `.venv/bin/python tests/features-ui.py` (real TSX → native UI interaction).
 3. Run `ruff check <changed-python-files>` and
    `ruff format --check <changed-python-files>`; preserve unrelated user changes.
 4. No static Python/JS type-checker is configured. Run
@@ -24,6 +25,15 @@ The automatic handbook detector incorrectly suggests pytest: tests use unittest.
 For extensions also run the fixture tests in `tests/test_node_extensions.py`;
 install optional runtime dependencies as documented in `docs/extensions.md`.
 Their absence is a missing prerequisite, not proof of runtime compatibility.
+For the real upstream target, set `X_CAST_VICINAE_SOURCE` to an unmodified external
+Vicinae extensions clone at the revision pinned by
+`tests/test_vicinae_number_converter.py`, then run that module and
+`tests/features-ui.py` with the same environment. Tests skip explicitly when
+optional dependencies/source inputs are missing; report those skips.
+
+`tests/test_wayland.py` starts a private headless Weston compositor and exercises
+the real host. It skips only when Weston or Qt's Wayland plugin is absent.
+Use `X_CAST_WAYLAND_SCREENSHOT=/absolute/path.png` to retain its rendered capture.
 
 For desktop behavior use an isolated native Qt host with temporary XDG paths.
 Browser automation cannot inspect a QML application. Do not send desktop keys

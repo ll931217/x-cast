@@ -1,11 +1,11 @@
 # x-cast
 
-A Raycast-style launcher for X11 window managers (i3). It learns what you use, ranks results with a port of Raycast's root-search algorithm, and is configured with two YAML files.
+A Raycast-style launcher for X11 (i3) and native Wayland. It learns what you use, ranks results with a port of Raycast's root-search algorithm, and is configured with two YAML files.
 
 * **Learns your habits.** Frecency and learned search terms: if you type `ff` and pick Firefox, `ff` keeps meaning Firefox.
 * **Your shortcuts.** Give any app an alias, pin favorites, hide what you never use.
 * **Keyboard-first.** Ctrl+K action panel, Ctrl+1–9 quick picks, search history on ↑, emacs-style navigation.
-* **Light.** Plain Qt (PySide6) with no Electron or Node. The window opens in about 45 ms.
+* **Light.** Plain Qt (PySide6), no Electron. The base launcher needs no Node; React extensions use an optional Node runtime. The window opens in about 45 ms on the original X11 setup.
 
 <p align="center"><img src="docs/screenshots/hero.png" alt="x-cast listing applications" width="640"></p>
 
@@ -26,16 +26,31 @@ Six themes from `theme.yaml` (the palettes are in `docs/capture.sh`):
 
 ## Install
 
-Needs Python 3.11+, `nc` (netcat-openbsd), `xclip`, `xdg-open` and `notify-send`.
+Needs Python 3.11+, `nc` (netcat-openbsd), `xdg-open` and `notify-send`. Copy uses Qt's native clipboard on both X11 and Wayland.
 
 ```sh
-git clone https://github.com/ll931217/i3-cast.git && cd i3-cast
+git clone https://github.com/ll931217/x-cast.git && cd x-cast
 uv sync
 bin/x-cast setup i3      # symlink ~/.local/bin/x-cast, bind $mod+d (your old $mod+d line is commented out)
 bin/x-cast doctor        # check the pieces
 ```
 
 Reload i3, then press `$mod+d`. The host starts on first use and stays running.
+
+For native Wayland, run `QT_QPA_PLATFORM=wayland bin/x-cast host` and configure a compositor shortcut. See [Wayland setup and limitations](docs/wayland.md): this is a native toplevel, not layer-shell; placement and focus remain compositor-owned.
+
+## Productivity and extensions
+
+| Capability | Setup and scope |
+|---|---|
+| Quicklinks | [Named URL templates and argument pills](docs/quicklinks.md) |
+| Emoji and i3 switching | [Local emoji data; switch windows/workspaces](docs/productivity.md) |
+| File search | [Opt-in roots and bounded background indexing](docs/file-search.md) |
+| Clipboard history | [Explicit capture opt-in; memory-only unless persistence is enabled](docs/clipboard.md) |
+| Snippets | [Search/copy text and placeholders](docs/snippets.md); no automatic typing |
+| React/TypeScript extensions | [Optional trusted-code runtime](docs/extensions.md), [safe catalog installation](docs/install-extensions.md) |
+
+**Vicinae catalog compatibility is incomplete.** Number Converter is the first authentic tested target; the rest of the catalog is not certified. See the [measured compatibility gaps](docs/vicinae-compatibility.md). Installing a bundle does not prove it works or enable the runtime.
 
 ## Configure
 

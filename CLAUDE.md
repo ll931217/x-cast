@@ -79,6 +79,25 @@ Options: `~/.config/x-cast/config.yaml` (behaviour, search fallbacks) and `theme
 
 Testing on the live desktop: don't synthesize keystrokes (`xdotool`) unless the launcher is open and `xdotool getactivewindow` equals `xdotool search --class x-cast`. The window opens on the screen under the pointer.
 
+## Current feature and platform work (2026-10-23)
+
+The historical status below predates these additions. Read
+`docs/feature-roadmap.md` for coverage and remaining gaps. Bundled providers now
+include quicklinks, emoji, i3 switching, opt-in file indexing, opt-in text clipboard
+history, and snippets. Configuration preserves provider-owned snake_case keys.
+Clipboard actions use native Qt on the UI thread; no xclip dependency remains.
+
+The optional `extensions/` Node/React/TSX runtime requires explicit user enablement
+and runs trusted code with full user permissions. `docs/extensions.md` defines its
+supported API. `docs/install-extensions.md` describes safe file installation from
+Vicinae's catalog. **Most catalog extensions are not yet compatible**; use
+`tools/audit_vicinae.py` and real command tests, not import-name stubs, as evidence.
+No Raycast server calls, telemetry, or AI features have been added.
+
+Native Wayland uses an ordinary Qt toplevel, not layer-shell. Read
+`docs/wayland.md` before changing platform/focus policy. Native acceptance commands
+and missing test tooling are in `.agents/skills/verify-changes/SKILL.md`.
+
 ## Status
 
 Renamed **raylinux → oma-launcher → oma-cast** on 2026-10-19, then **oma-cast → x-cast** on 2026-10-20 when the X11/i3 host was added (CLI `x-cast`, socket `x-cast.sock`, XDG dirs `x-cast`). The root search icon is a Nerd Font glyph; `theme.yaml` picks the font.

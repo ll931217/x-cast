@@ -45,6 +45,14 @@ Output is deterministic for unchanged inputs (no timestamps or local paths).
 
 ## Baseline findings
 
+Subsequent implementation now verifies **Number Converter** against its unmodified
+upstream sources: all four bases, invalid/empty input, large integers, actual asset
+paths and copy actions. Native Qt acceptance additionally checks its controlled
+search field, placeholder, compact-mode visibility and converted result rows.
+See [the executable test contract](extensions.md#verified-catalog-target-not-catalog-wide-compatibility).
+This improves one target, not the other 101 entries. The baseline numbers below
+are historical; regenerate the audit for the current adapter.
+
 | Measurement | Count |
 |---|---:|
 | Extension manifests | 102 |
