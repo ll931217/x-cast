@@ -1,0 +1,267 @@
+// Clean-room native-row adapter. No Raycast code, services, telemetry or AI.
+
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import React from "react";
+import Reconciler from "react-reconciler";
+
+const here = fileURLToPath(import.meta.url);
+const require = createRequire(import.meta.url);
+const session = randomUUID();
+const component = (name) => (props) =>
+  React.createElement(name, props, props.children, ["List.Item", "Detail"].includes(name) ? props.actions : null);
+export const List = component("List");
+List.Item = component("List.Item");
+List.Section = component("List.Section");
+export const ActionPanel = component("ActionPanel");
+ActionPanel.Section = component("ActionPanel.Section");
+export const Action = component("Action");
+Action.CopyToClipboard = component("Action.CopyToClipboard");
+Action.OpenInBrowser = component("Action.OpenInBrowser");
+export const Detail = component("Detail");
+let preferences = {};
+export const getPreferenceValues = () => ({ ...preferences });
+let currentRoot,
+  container,
+  version = 0,
+  callbacks = new Map(),
+  searchCallback;
+let scheduled = false;
+const emit = (frame) => {
+  const line = JSON.stringify(frame);
+  if (Buffer.byteLength(line) > 262144) throw Error("Extension output exceeds 256 KiB");
+  process.stdout.write(`${line}\n`);
+};
+const fatal = (error) => {
+  emit({ type: "error", message: String(error?.message || error).slice(0, 2000) });
+  process.exitCode = 1;
+  setImmediate(() => process.exit(1));
+};
+const text = (value) => (typeof value === "string" ? value.slice(0, 16000) : "");
+function publish() {
+  scheduled = false;
+  callbacks = new Map();
+  version++;
+  let sequence = 0;
+  const rows = [];
+  function actions(node) {
+    const result = [];
+    function visit(n) {
+      if (n.type.startsWith("Action.") || n.type === "Action") {
+        const p = n.props;
+        const id = `${session}:${version}:${sequence++}`;
+        let callback;
+        if (n.type === "Action.CopyToClipboard") {
+          if (typeof p.content !== "string") throw Error("Clipboard content must be text");
+          callback = () => {
+            emit({ type: "copy", text: p.content });
+            return p.onCopy?.();
+          };
+        } else if (n.type === "Action.OpenInBrowser") {
+          const url = new URL(p.url);
+          if (!["http:", "https:"].includes(url.protocol)) throw Error("Only HTTP(S) browser actions supported");
+          callback = () => emit({ type: "open", url: url.href });
+        } else callback = p.onAction;
+        if (typeof callback !== "function") throw Error("Action needs onAction");
+        callbacks.set(id, callback);
+        result.push({ id, title: text(p.title) || n.type.split(".").at(-1) });
+      } else n.children.forEach(visit);
+    }
+    visit(node);
+    return result;
+  }
+  function walk(node, section = "") {
+    const p = node.props;
+    if (node.type === "List") searchCallback = p.onSearchTextChange;
+    if (node.type === "List.Section") section = text(p.title);
+    if (node.type === "List.Item" || node.type === "Detail") {
+      if (rows.length >= 500) throw Error("At most 500 native rows supported");
+      rows.push({
+        id: `view-${version}-${rows.length}`,
+        title: text(p.title) || (node.type === "Detail" ? "Detail" : "Item"),
+        subtitle: text(node.type === "Detail" ? p.markdown : p.subtitle),
+        section,
+        actions: actions(node),
+      });
+      return;
+    }
+    node.children.forEach((child) => {
+      walk(child, section);
+    });
+  }
+  searchCallback = undefined;
+  container.children.forEach((node) => {
+    walk(node);
+  });
+  emit({ type: "render", rows });
+}
+function schedule() {
+  if (!scheduled) {
+    scheduled = true;
+    setImmediate(() => {
+      try {
+        publish();
+      } catch (error) {
+        fatal(error);
+      }
+    });
+  }
+}
+const supported = {
+  List: ["onSearchTextChange"],
+  "List.Item": ["id", "title", "subtitle", "actions"],
+  "List.Section": ["title"],
+  Detail: ["title", "markdown", "actions"],
+  ActionPanel: [],
+  "ActionPanel.Section": [],
+  Action: ["title", "onAction"],
+  "Action.CopyToClipboard": ["title", "content", "onCopy"],
+  "Action.OpenInBrowser": ["title", "url"],
+};
+function validate(type, props) {
+  if (!Object.hasOwn(supported, type)) throw Error(`Unsupported component: ${type}`);
+  for (const key of Object.keys(props)) {
+    if (key !== "children" && !supported[type].includes(key) && props[key] !== undefined)
+      throw Error(`Unsupported ${type} prop: ${key}`);
+    if (
+      props[key] !== undefined &&
+      ["title", "subtitle", "markdown", "id", "content", "url"].includes(key) &&
+      typeof props[key] !== "string"
+    )
+      throw Error(`${type}.${key} must be text`);
+    if (
+      props[key] !== undefined &&
+      ["onAction", "onCopy", "onSearchTextChange"].includes(key) &&
+      typeof props[key] !== "function"
+    )
+      throw Error(`${type}.${key} must be a callback`);
+  }
+}
+const append = (parent, child) => {
+  const old = parent.children.indexOf(child);
+  if (old >= 0) parent.children.splice(old, 1);
+  parent.children.push(child);
+};
+const remove = (parent, child) => {
+  parent.children.splice(parent.children.indexOf(child), 1);
+};
+const insert = (parent, child, before) => {
+  const old = parent.children.indexOf(child);
+  if (old >= 0) parent.children.splice(old, 1);
+  parent.children.splice(parent.children.indexOf(before), 0, child);
+};
+const renderer = Reconciler({
+  now: Date.now,
+  supportsMutation: true,
+  isPrimaryRenderer: true,
+  getRootHostContext: () => ({}),
+  getChildHostContext: () => ({}),
+  getPublicInstance: (instance) => instance,
+  prepareForCommit: () => null,
+  resetAfterCommit: schedule,
+  shouldSetTextContent: () => false,
+  createInstance(type, props) {
+    validate(type, props);
+    return { type, props, children: [] };
+  },
+  createTextInstance() {
+    throw Error("Text children unsupported; use title/subtitle/markdown");
+  },
+  appendInitialChild: append,
+  appendChild: append,
+  appendChildToContainer: append,
+  removeChild: remove,
+  removeChildFromContainer: remove,
+  insertBefore: insert,
+  insertInContainerBefore: insert,
+  finalizeInitialChildren: () => false,
+  prepareUpdate: () => true,
+  commitUpdate: (node, _update, type, _old, props) => {
+    validate(type, props);
+    node.props = props;
+  },
+  clearContainer: (node) => {
+    node.children = [];
+  },
+  scheduleTimeout: setTimeout,
+  cancelTimeout: clearTimeout,
+  noTimeout: -1,
+  supportsMicrotasks: true,
+  scheduleMicrotask: queueMicrotask,
+  getCurrentEventPriority: () => 16,
+  detachDeletedInstance: () => {},
+});
+
+async function start(message) {
+  preferences = message.preferences || {};
+  const result = await build({
+    entryPoints: [message.source],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    logLevel: "silent",
+    nodePaths: [path.join(path.dirname(here), "node_modules")],
+    plugins: [
+      {
+        name: "local-api",
+        setup(builder) {
+          builder.onResolve({ filter: /^@(raycast|vicinae)\/api$/ }, () => ({ path: import.meta.url, external: true }));
+          builder.onResolve({ filter: /^react(?:\/.*)?$/ }, ({ path: name }) => ({
+            path: pathToFileURL(require.resolve(name)).href,
+            external: true,
+          }));
+        },
+      },
+    ],
+  });
+  const entry = await import(
+    `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`
+  );
+  if (typeof entry.default !== "function") throw Error("Command must default-export a React component");
+  container = { children: [] };
+  currentRoot = renderer.createContainer(container, 0, null, false, null, "", fatal, null);
+  renderer.updateContainer(
+    React.createElement(entry.default, { arguments: message.arguments || {} }),
+    currentRoot,
+    null,
+  );
+}
+
+async function main() {
+  // Keep extension console output away from the JSONL protocol.
+  console.log = console.info = console.warn = console.error = () => {};
+  process.on("uncaughtException", fatal);
+  process.on("unhandledRejection", fatal);
+  let started = false;
+  const lines = createInterface({ input: process.stdin });
+  for await (const line of lines) {
+    try {
+      if (Buffer.byteLength(line) > 262144) throw Error("Input frame too large");
+      const message = JSON.parse(line);
+      if (message.type === "start" && !started) {
+        started = true;
+        await start(message);
+      } else if (message.type === "action") {
+        const callback = callbacks.get(message.id);
+        if (!callback) throw Error("Expired action; refresh the extension view");
+        await callback();
+      } else if (message.type === "search") await searchCallback?.(text(message.query));
+      else throw Error("Unknown protocol message");
+      await new Promise(setImmediate);
+      emit({ type: "done" });
+    } catch (error) {
+      fatal(error);
+      break;
+    }
+  }
+  if (currentRoot) renderer.updateContainer(null, currentRoot, null);
+  process.exit(0);
+}
+// No top-level await: the bundle imports this same module as its API.
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) main().catch(fatal);
