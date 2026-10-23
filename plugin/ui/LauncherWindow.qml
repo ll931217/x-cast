@@ -335,7 +335,10 @@ OverlayWindow {
       return
     }
     if (outcome.toast) {
-      window.showToast(outcome.toast.style, outcome.toast.title, outcome.toast.actions)
+      var feedback = outcome.toast
+      if (feedback.hide) {
+        if (window.toast && window.toast.id === feedback.id) { toastTimer.stop(); window.toast = null }
+      } else window.showToast(feedback.style, feedback.title, feedback.actions, feedback.id, feedback.message)
       var missing = Args.missingRequired(window.argValues, window.argSpecs)
       if (missing >= 0) window.argFocus = missing
     }
@@ -396,10 +399,11 @@ OverlayWindow {
 
   // ------------------------------------------------------------ feedback
 
-  function showToast(style, title, actions) {
-    window.toast = { style: style, title: String(title || ""), actions: actions && actions.length ? actions : null }
+  function showToast(style, title, actions, identity, message) {
+    window.toast = { id: identity || "", style: style, title: String(title || ""), message: String(message || ""), actions: actions && actions.length ? actions : null }
     toastTimer.interval = window.toast.actions ? 6000 : 2500
-    toastTimer.restart()
+    if (style === "animated") toastTimer.stop()
+    else toastTimer.restart()
   }
 
   Timer {
@@ -891,7 +895,11 @@ OverlayWindow {
         Text {
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: window.toast ? (window.toast.style === "failure" ? "" : "") : ""
+          text: window.toast ? (window.toast.style === "animated" ? "◌" : window.toast.style === "failure" ? "" : "") : ""
+          RotationAnimator on rotation {
+            from: 0; to: 360; duration: 900; loops: Animation.Infinite
+            running: !!window.toast && window.toast.style === "animated"
+          }
           font.family: window.look.iconFamily
           font.pixelSize: window.toast ? window.px(12) : window.px(11)
           color: window.toast && window.toast.style === "failure" ? Commons.Color.menu.error : window.look.accent

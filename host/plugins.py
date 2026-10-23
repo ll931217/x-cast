@@ -111,6 +111,11 @@ class Api:
         """A desktop notification. style: success | failure."""
         self._host.notice.emit(style, title)
 
+    def present(self, outcome):
+        """Deliver a validated asynchronous outcome to the native launcher."""
+        self._host._validate_outcome(outcome)
+        self._host.outcome.emit(json.dumps({"ok": True, "data": outcome}))
+
     def copy(self, text):
         """Put text on the native Qt clipboard on the UI thread."""
         if not self._host.copy(text):
@@ -124,6 +129,7 @@ class Api:
 class PluginHost(QObject):
     changed = Signal()
     notice = Signal(str, str)
+    outcome = Signal(str)
     _finished = Signal(object, object)
 
     def __init__(self, config_dir, settings_source, parent=None):
@@ -441,7 +447,7 @@ class PluginHost(QObject):
             toast = outcome["toast"]
             if (
                 not isinstance(toast, dict)
-                or toast.get("style") not in ("success", "failure")
+                or toast.get("style") not in ("success", "failure", "animated")
                 or not isinstance(toast.get("title"), str)
             ):
                 raise TypeError("invalid toast")

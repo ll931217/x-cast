@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import OmaHost
 import qs.Commons
 import "ui"
 
@@ -85,6 +86,11 @@ Item {
   Backend {
     id: backend
     appLibrary: root.shell ? root.shell.appLibrary : null
+  }
+
+  Connections {
+    target: PluginHost
+    function onOutcome(payload) { root.present(JSON.parse(payload), false) }
   }
 
   LauncherWindow {
