@@ -1,4 +1,5 @@
-"""Desktop entries, icons and window placement for the X11 host."""
+"""Desktop entries, icons and backend-aware window placement."""
+
 import configparser
 import json
 import os
@@ -8,12 +9,21 @@ import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal, Slot
-from PySide6.QtGui import QCursor, QGuiApplication, QIcon, QPainterPath, QRegion, QWindow
+from PySide6.QtGui import (
+    QCursor,
+    QGuiApplication,
+    QIcon,
+    QPainterPath,
+    QRegion,
+    QWindow,
+)
 
 
 def data_dirs():
     home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
-    system = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    system = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(
+        ":"
+    )
     return [home] + [d for d in system if d]
 
 
@@ -31,7 +41,10 @@ def read_entry(path, entry_id):
         return None
     if section.get("Type") != "Application":
         return None
-    if section.get("Hidden", "").lower() == "true" or section.get("NoDisplay", "").lower() == "true":
+    if (
+        section.get("Hidden", "").lower() == "true"
+        or section.get("NoDisplay", "").lower() == "true"
+    ):
         return None
     only = [d for d in section.get("OnlyShowIn", "").split(";") if d]
     never = [d for d in section.get("NotShowIn", "").split(";") if d]
@@ -68,6 +81,7 @@ def scan():
 
 class AppLibrary(QObject):
     """What Launcher.qml expects as shell.appLibrary: sortedEntries, launch, iconSource, appsChanged."""
+
     appsChanged = Signal()
 
     def __init__(self, parent=None):
@@ -79,8 +93,13 @@ class AppLibrary(QObject):
         self._debounce.setInterval(500)
         self._debounce.timeout.connect(self._rescan)
         self._watcher.directoryChanged.connect(lambda _p: self._debounce.start())
-        self._watcher.addPaths([str(Path(b) / "applications") for b in data_dirs()
-                                if (Path(b) / "applications").is_dir()])
+        self._watcher.addPaths(
+            [
+                str(Path(b) / "applications")
+                for b in data_dirs()
+                if (Path(b) / "applications").is_dir()
+            ]
+        )
 
     def _rescan(self):
         self._entries = scan()
@@ -88,7 +107,9 @@ class AppLibrary(QObject):
 
     @Slot(str, result="QVariant")
     def sortedEntries(self, _query):
-        return [{"entry": e} for e in sorted(self._entries, key=lambda e: e["name"].lower())]
+        return [
+            {"entry": e} for e in sorted(self._entries, key=lambda e: e["name"].lower())
+        ]
 
     @Slot(str, result=str)
     def iconSource(self, name):
@@ -98,14 +119,25 @@ class AppLibrary(QObject):
     def launch(self, entry_id, _title):
         entry = next((e for e in self._entries if e["id"] == entry_id), None)
         if entry and entry["terminal"]:
-            cmd = ["x-terminal-emulator", "-e", "sh", "-c", strip_field_codes(entry["exec"])]
+            cmd = [
+                "x-terminal-emulator",
+                "-e",
+                "sh",
+                "-c",
+                strip_field_codes(entry["exec"]),
+            ]
         elif shutil.which("gtk-launch"):
             cmd = ["gtk-launch", entry_id + ".desktop"]
         else:
             cmd = shlex.split(strip_field_codes(entry["exec"])) if entry else None
         if cmd:
-            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
 
 
 def strip_field_codes(command):
@@ -205,13 +237,22 @@ class HostShell(QObject):
         self._library = AppLibrary(self)
 
     @Property(QObject, constant=True)
-    def appLibrary(self): return self._library
+    def appLibrary(self):
+        return self._library
 
 
 def focused_output_screen():
-    """The screen showing i3's focused workspace, or None when i3-msg is unavailable."""
+    """The screen showing i3's focused workspace (X11 only)."""
+    if QGuiApplication.platformName().startswith("wayland"):
+        return None
     try:
-        out = subprocess.run(["i3-msg", "-t", "get_workspaces"], capture_output=True, text=True, timeout=1).stdout
+        out = subprocess.run(
+            ["i3-msg", "-t", "get_workspaces"],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=False,
+        ).stdout
         name = next(w["output"] for w in json.loads(out) if w.get("focused"))
     except (OSError, subprocess.SubprocessError, ValueError, StopIteration, KeyError):
         return None
@@ -219,22 +260,37 @@ def focused_output_screen():
 
 
 class Host(QObject):
-    """Window placement and shaping that Wayland layer-shell does for free."""
+    """X11 placement/shaping and a native Wayland toplevel fallback."""
+
+    @Property(bool, constant=True)
+    def nativeWayland(self):
+        return QGuiApplication.platformName().startswith("wayland")
 
     @Slot(str, result="QVariant")
     def activeScreenRect(self, mode):
         screen = None
-        if mode == "primary-screen":
+        # Wayland exposes neither a global cursor nor the focused output to
+        # ordinary clients. This is an advisory fallback, not placement policy.
+        if self.nativeWayland or mode == "primary-screen":
             screen = QGuiApplication.primaryScreen()
         elif mode == "active-screen":
             screen = focused_output_screen()
-        screen = screen or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if not self.nativeWayland:
+            screen = (
+                screen
+                or QGuiApplication.screenAt(QCursor.pos())
+                or QGuiApplication.primaryScreen()
+            )
+        if screen is None:
+            return {"x": 0, "y": 0, "width": 0, "height": 0}
         g = screen.geometry()
         return {"x": g.x(), "y": g.y(), "width": g.width(), "height": g.height()}
 
     @Slot(QObject, int, int, int, int, int)
     def maskWindow(self, window, x, y, width, height, radius):
-        if not isinstance(window, QWindow):
+        # X11 needs a shape without a compositor; Wayland composites alpha and
+        # QWindow masks are not the native surface's clipping mechanism.
+        if self.nativeWayland or not isinstance(window, QWindow):
             return
         path = QPainterPath()
         path.addRoundedRect(x, y, width, height, radius, radius)
