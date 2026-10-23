@@ -12,6 +12,7 @@ from contextlib import suppress
 from itertools import islice
 from pathlib import Path
 
+from extension_services import ExtensionServices
 from PySide6.QtCore import QCoreApplication, QTimer
 
 RUNTIME = Path(__file__).resolve().parents[2] / "extensions" / "runtime.mjs"
@@ -95,7 +96,7 @@ def discover_command(manifest, name, command):
     }
 
 
-def supervise(argv, initial, commands, events, stopped, timeout=15):
+def supervise(argv, initial, commands, events, stopped, timeout=15, responses=None):
     """Only worker thread touches pipes; GUI gets bounded, parsed frames."""
     process = None
     try:
@@ -113,7 +114,15 @@ def supervise(argv, initial, commands, events, stopped, timeout=15):
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while not stopped.is_set():
-                if not pending:
+                if responses is not None and not outbound:
+                    try:
+                        payload = json.dumps(responses.get_nowait()).encode() + b"\n"
+                        if len(payload) > LIMIT:
+                            raise ValueError("Response frame exceeds limit")
+                        outbound = payload
+                    except queue.Empty:
+                        pass
+                if not pending and not outbound:
                     message, first = first, None
                     if message is None:
                         try:
@@ -149,7 +158,15 @@ def supervise(argv, initial, commands, events, stopped, timeout=15):
                         raise TypeError("Invalid extension frame")
                     if frame.get("type") == "done":
                         pending = False
-                    elif frame.get("type") in ("render", "copy", "open", "error"):
+                    elif frame.get("type") in (
+                        "render",
+                        "copy",
+                        "open",
+                        "error",
+                        "request",
+                        "toast",
+                        "complete",
+                    ):
                         events.put_nowait(frame)
                     else:
                         raise ValueError("Unknown extension frame")
@@ -178,6 +195,8 @@ class NodeExtensions:
 
     def __init__(self, api):
         self.api = api
+        self.services = ExtensionServices(api)
+        self.responses = queue.Queue(maxsize=64)
         self.rows, self.active, self.error = [], None, ""
         self.commands = queue.Queue(maxsize=32)
         self.events = queue.Queue(maxsize=64)
@@ -323,6 +342,7 @@ class NodeExtensions:
         self.stop()
         self.active, self.error, self.query = candidate, "", None
         self.commands, self.events = queue.Queue(maxsize=32), queue.Queue(maxsize=64)
+        self.responses = queue.Queue(maxsize=64)
         self.stopped = threading.Event()
         settings = self.api.settings(self.id)
         data = candidate["data"]
@@ -331,11 +351,18 @@ class NodeExtensions:
             "source": data["source"],
             "root": data.get("root", str(Path(data["source"]).parent.parent)),
             "preferences": settings.get("preferences", {}).get(data["name"], {}),
+            "extensionId": data.get("root", data["name"]),
+            "storageDir": str(self.api.data_dir() / "extension-storage"),
+            "commandName": data.get("slug", "main"),
+            "commandMode": data.get("mode", "view"),
         }
         argv = [shutil.which("node") or "node", str(RUNTIME)]
         commands, events, stopped = self.commands, self.events, self.stopped
+        responses = self.responses
         self.api.run_in_background(
-            lambda: supervise(argv, initial, commands, events, stopped)
+            lambda: supervise(
+                argv, initial, commands, events, stopped, responses=responses
+            )
         )
         self.timer.start()
         self.api.changed()
@@ -378,7 +405,42 @@ class NodeExtensions:
                 return
             try:
                 kind = frame["type"]
-                if kind == "error":
+                if kind == "request":
+                    identity = frame["id"]
+                    if not isinstance(identity, str) or len(identity) > 128:
+                        raise ValueError("Invalid request identity")
+                    responses, stopped = self.responses, self.stopped
+
+                    def reply(
+                        data=None,
+                        error=None,
+                        identity=identity,
+                        responses=responses,
+                        stopped=stopped,
+                    ):
+                        if stopped.is_set():
+                            return
+                        try:
+                            responses.put_nowait(
+                                {
+                                    "type": "response",
+                                    "id": identity,
+                                    "ok": error is None,
+                                    "data": data,
+                                    "error": error,
+                                }
+                            )
+                        except queue.Full:
+                            self.fail("Extension response queue full")
+
+                    self.services.request(frame["method"], frame["args"], reply)
+                elif kind == "toast":
+                    self.services.toast(frame)
+                elif kind == "complete":
+                    self.stop()
+                    self.api.changed()
+                    return
+                elif kind == "error":
                     self.fail(frame["message"])
                     return
                 if kind == "render":

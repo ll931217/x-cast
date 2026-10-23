@@ -1,14 +1,21 @@
 // Clean-room native-row adapter. No Raycast code, services, telemetry or AI.
 
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import React from "react";
 import Reconciler from "react-reconciler";
+import { createHostRpc } from "./host-rpc.mjs";
+import { configurePresentation, resolveIcon } from "./sdk-presentation.mjs";
+import { Clipboard, configureServices } from "./sdk-services.mjs";
+
+export { Color, Icon, Image } from "./sdk-presentation.mjs";
+export * from "./sdk-services.mjs";
 
 const here = fileURLToPath(import.meta.url);
 const require = createRequire(import.meta.url);
@@ -23,13 +30,15 @@ export const ActionPanel = component("ActionPanel");
 ActionPanel.Section = component("ActionPanel.Section");
 export const Action = component("Action");
 Action.CopyToClipboard = component("Action.CopyToClipboard");
+Action.Paste = component("Action.Paste");
 Action.OpenInBrowser = component("Action.OpenInBrowser");
 export const Detail = component("Detail");
-let preferences = {};
 let extensionRoot,
   searchText = "",
   searchRevision = 0;
-export const getPreferenceValues = () => ({ ...preferences });
+export async function getFrontmostApplication() {
+  throw Error("Frontmost application lookup is unavailable on this desktop");
+}
 let currentRoot,
   container,
   version = 0,
@@ -41,6 +50,7 @@ const emit = (frame) => {
   if (Buffer.byteLength(line) > 262144) throw Error("Extension output exceeds 256 KiB");
   process.stdout.write(`${line}\n`);
 };
+const rpc = createHostRpc(emit);
 const fatal = (error) => {
   emit({ type: "error", message: String(error?.message || error).slice(0, 2000) });
   process.exitCode = 1;
@@ -49,13 +59,7 @@ const fatal = (error) => {
 const text = (value) => (typeof value === "string" ? value.slice(0, 16000) : "");
 function assetPath(icon) {
   if (icon === undefined) return "";
-  if (typeof icon !== "string") throw Error("Only local asset-path icons are supported");
-  const assets = realpathSync(path.join(extensionRoot, "assets"));
-  const file = realpathSync(path.resolve(assets, icon));
-  const relative = path.relative(assets, file);
-  if (relative.startsWith("..") || path.isAbsolute(relative) || !statSync(file).isFile())
-    throw Error("Icon must be a local file inside extension assets");
-  return file;
+  return resolveIcon(icon).icon;
 }
 function publish() {
   scheduled = false;
@@ -81,10 +85,12 @@ function publish() {
         let callback;
         if (n.type === "Action.CopyToClipboard") {
           if (typeof p.content !== "string") throw Error("Clipboard content must be text");
-          callback = () => {
-            emit({ type: "copy", text: p.content });
-            return p.onCopy?.();
+          callback = async () => {
+            await Clipboard.copy(p.content);
+            await p.onCopy?.();
           };
+        } else if (n.type === "Action.Paste") {
+          callback = () => Clipboard.paste(p.content);
         } else if (n.type === "Action.OpenInBrowser") {
           const url = new URL(p.url);
           if (!["http:", "https:"].includes(url.protocol)) throw Error("Only HTTP(S) browser actions supported");
@@ -92,7 +98,12 @@ function publish() {
         } else callback = p.onAction;
         if (typeof callback !== "function") throw Error("Action needs onAction");
         callbacks.set(id, callback);
-        result.push({ id, title: text(p.title) || n.type.split(".").at(-1) });
+        result.push({
+          id,
+          title: text(p.title) || n.type.split(".").at(-1),
+          icon: p.icon === undefined ? "" : resolveIcon(p.icon).glyph || "",
+          shortcut: p.shortcut,
+        });
       } else n.children.forEach(visit);
     }
     visit(node);
@@ -109,6 +120,7 @@ function publish() {
         navigationTitle: p.navigationTitle ?? "",
         controlled: p.searchText !== undefined,
         filtering: p.searchText === undefined && p.filtering !== false,
+        isLoading: p.isLoading === true,
       };
     }
     if (node.type === "List.Section") section = text(p.title);
@@ -122,7 +134,7 @@ function publish() {
       return;
     }
     if (node.type === "List.Item" || node.type === "Detail") {
-      if (rows.length >= 500) throw Error("At most 500 native rows supported");
+      if (rows.length >= 500) return;
       rows.push({
         id: `view-${version}-${rows.length}`,
         title: text(p.title) || (node.type === "Detail" ? "Detail" : "Item"),
@@ -156,16 +168,25 @@ function schedule() {
   }
 }
 const supported = {
-  List: ["onSearchTextChange", "searchText", "searchBarPlaceholder", "navigationTitle", "filtering"],
+  List: [
+    "onSearchTextChange",
+    "searchText",
+    "searchBarPlaceholder",
+    "navigationTitle",
+    "filtering",
+    "isLoading",
+    "throttle",
+  ],
   "List.Item": ["id", "title", "subtitle", "actions", "icon"],
   "List.Section": ["title"],
   "List.EmptyView": ["title", "description"],
   Detail: ["title", "markdown", "actions"],
   ActionPanel: [],
   "ActionPanel.Section": [],
-  Action: ["title", "onAction"],
-  "Action.CopyToClipboard": ["title", "content", "onCopy"],
-  "Action.OpenInBrowser": ["title", "url"],
+  Action: ["title", "onAction", "icon", "shortcut"],
+  "Action.CopyToClipboard": ["title", "content", "onCopy", "icon", "shortcut"],
+  "Action.Paste": ["title", "content", "icon", "shortcut"],
+  "Action.OpenInBrowser": ["title", "url", "icon", "shortcut"],
 };
 function validate(type, props) {
   if (!Object.hasOwn(supported, type)) throw Error(`Unsupported component: ${type}`);
@@ -255,8 +276,20 @@ const renderer = Reconciler({
 });
 
 async function start(message) {
-  preferences = message.preferences || {};
   extensionRoot = realpathSync(message.root || path.dirname(path.dirname(message.source)));
+  const storageDir = message.storageDir || path.join(os.homedir(), ".local/share/x-cast/extension-storage");
+  const assetsPath = path.join(extensionRoot, "assets");
+  configureServices({
+    request: rpc.request,
+    emit,
+    extensionId: message.extensionId || extensionRoot,
+    storageDir,
+    assetsPath,
+    preferences: message.preferences || {},
+    commandName: message.commandName || path.basename(message.source).split(".")[0],
+    commandMode: message.commandMode || "view",
+  });
+  configurePresentation({ assetsPath, cacheDir: storageDir });
   const result = await build({
     entryPoints: [message.source],
     bundle: true,
@@ -295,6 +328,11 @@ async function start(message) {
   );
   const Command = typeof entry.default === "function" ? entry.default : entry.default?.default;
   if (typeof Command !== "function") throw Error("Command must default-export a React component");
+  if (message.commandMode === "no-view") {
+    await Command({ arguments: message.arguments || {} });
+    emit({ type: "complete" });
+    return;
+  }
   container = { children: [] };
   currentRoot = renderer.createContainer(container, 0, null, false, null, "", fatal, null);
   renderer.updateContainer(React.createElement(Command, { arguments: message.arguments || {} }), currentRoot, null);
@@ -307,30 +345,43 @@ async function main() {
   process.on("unhandledRejection", fatal);
   let started = false;
   const lines = createInterface({ input: process.stdin });
-  for await (const line of lines) {
+  let commands = Promise.resolve();
+  lines.on("line", (line) => {
+    let message;
     try {
       if (Buffer.byteLength(line) > 262144) throw Error("Input frame too large");
-      const message = JSON.parse(line);
-      if (message.type === "start" && !started) {
-        started = true;
-        await start(message);
-      } else if (message.type === "action") {
-        const callback = callbacks.get(message.id);
-        if (!callback) throw Error("Expired action; refresh the extension view");
-        await callback();
-      } else if (message.type === "search") {
-        searchText = text(message.query);
-        searchRevision = message.revision ?? searchRevision + 1;
-        await searchCallback?.(searchText);
-        schedule();
-      } else throw Error("Unknown protocol message");
-      await new Promise(setImmediate);
-      emit({ type: "done" });
+      message = JSON.parse(line);
+      if (message.type === "response") {
+        rpc.receive(message);
+        return;
+      }
     } catch (error) {
       fatal(error);
-      break;
+      return;
     }
-  }
+    commands = commands
+      .then(async () => {
+        if (message.type === "start" && !started) {
+          started = true;
+          await start(message);
+        } else if (message.type === "action") {
+          const callback = callbacks.get(message.id);
+          if (!callback) throw Error("Expired action; refresh the extension view");
+          await callback();
+        } else if (message.type === "search") {
+          searchText = text(message.query);
+          searchRevision = message.revision ?? searchRevision + 1;
+          await searchCallback?.(searchText);
+          schedule();
+        } else throw Error("Unknown protocol message");
+        await new Promise(setImmediate);
+        emit({ type: "done" });
+      })
+      .catch(fatal);
+  });
+  await new Promise((resolve) => lines.on("close", resolve));
+  rpc.close();
+  await commands;
   if (currentRoot) renderer.updateContainer(null, currentRoot, null);
   process.exit(0);
 }

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host" / "plugins"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 import node_extensions as ext
 
 FIXTURE = """
@@ -44,6 +45,7 @@ class ExtensionTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.api = Mock()
         self.api.config_dir.return_value = self.root
+        self.api.data_dir.return_value = self.root / "data"
         self.settings = {
             "enabled": True,
             "preferences": {"fixture": {"label": "hello"}},
@@ -416,6 +418,29 @@ export default function Command() {
         with patch.object(ext, "supervise") as worker:
             old_work()
             self.assertIs(worker.call_args.args[-1], old_stop)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_awaited_host_reply_does_not_deadlock_command(self):
+        row = self.fixture("""
+import {List, ActionPanel, Action, Clipboard, LocalStorage} from "@vicinae/api";
+import {useState} from "react";
+export default function Command() {
+  const [title, setTitle] = useState("Ready");
+  return <List><List.Item title={title} actions={<ActionPanel>
+    <Action title="Await host" onAction={async () => {
+      await Clipboard.copy("synthetic");
+      await LocalStorage.setItem("saved", "yes");
+      setTitle(await LocalStorage.getItem("saved"));
+    }} />
+  </ActionPanel>} /></List>;
+}
+""")
+        self.provider.launch(row)
+        self.wait(lambda: bool(self.provider.rows))
+        native = self.provider.rows[0]
+        self.provider.perform(native, self.provider.actions_for(native)[0]["id"], {})
+        self.wait(lambda: self.provider.rows[0]["title"] == "yes")
+        self.api.copy.assert_called_once_with("synthetic")
 
 
 if __name__ == "__main__":
