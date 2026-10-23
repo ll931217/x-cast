@@ -149,10 +149,10 @@ def supervise(argv, initial, commands, events, stopped, timeout=15, responses=No
                 if not chunk:
                     raise RuntimeError("Extension process exited")
                 buffer += chunk
-                if len(buffer) > LIMIT:
-                    raise ValueError("Extension output exceeds limit")
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
+                    if len(line) > LIMIT:
+                        raise ValueError("Extension output exceeds limit")
                     frame = json.loads(line)
                     if not isinstance(frame, dict):
                         raise TypeError("Invalid extension frame")
@@ -170,6 +170,8 @@ def supervise(argv, initial, commands, events, stopped, timeout=15, responses=No
                         events.put_nowait(frame)
                     else:
                         raise ValueError("Unknown extension frame")
+                if len(buffer) > LIMIT:
+                    raise ValueError("Extension output exceeds limit")
     except (OSError, ValueError, TypeError, RuntimeError, queue.Full) as error:
         if not stopped.is_set():
             try:
@@ -306,13 +308,11 @@ class NodeExtensions:
         if not self.active or self.error or not self.view:
             return {}
         return {
-            key: self.view.get(key, False if key == "isLoading" else "")
-            for key in (
-                "searchText",
-                "searchBarPlaceholder",
-                "navigationTitle",
-                "isLoading",
-            )
+            **{
+                key: self.view.get(key, "")
+                for key in ("searchText", "searchBarPlaceholder", "navigationTitle")
+            },
+            **({"isLoading": True} if self.view.get("isLoading") is True else {}),
         }
 
     def actions_for(self, candidate):

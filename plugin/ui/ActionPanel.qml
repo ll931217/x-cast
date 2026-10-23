@@ -90,10 +90,20 @@ Rectangle {
           horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
           text: modelData.icon || ""
+          visible: !modelData.iconPath
           color: panel.look.foreground
           opacity: 0.75
           font.family: panel.look.iconFamily
           font.pixelSize: panel.px(13)
+        }
+
+        Image {
+          anchors.centerIn: actionIcon
+          width: panel.px(18)
+          height: panel.px(18)
+          source: modelData.iconPath ? "file://" + modelData.iconPath : ""
+          visible: !!modelData.iconPath
+          fillMode: Image.PreserveAspectFit
         }
 
         Text {

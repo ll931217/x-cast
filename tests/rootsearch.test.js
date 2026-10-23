@@ -128,3 +128,12 @@ test("a query with no provider fallbacks has no fallback section", () => {
 test("fallback URLs encode the query", () => {
   assert.equal(Web.searchUrl(Web.DEFAULT_ENGINES[0], " a&b c "), "https://www.google.com/search?q=a%26b%20c")
 })
+
+test("explicit primary extension shortcuts survive action decoration", () => {
+  const action = {id:"copy", title:"Copy", shortcut:"Ctrl Shift C", iconPath:"/local/icon.svg"}
+  const result = RS.actionsFor({answer:true}, [action])
+  assert.equal(result[0].shortcut, "Ctrl Shift C")
+  assert.equal(result[0].iconPath, "/local/icon.svg")
+  assert.equal(action.section, undefined)
+  assert.equal(RS.actionsFor({answer:true}, [{id:"run", title:"Run"}])[0].shortcut, "↵")
+})

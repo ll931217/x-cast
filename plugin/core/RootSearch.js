@@ -96,7 +96,7 @@ function actionsFor(candidate, own) {
   var list = own.map(function(action, i) {
     var copy = {}
     for (var k in action) copy[k] = action[k]
-    if (i === 0) { copy.shortcut = "↵"; copy.section = "primary" }
+    if (i === 0) { copy.shortcut = copy.shortcut || "↵"; copy.section = "primary" }
     return copy
   })
 

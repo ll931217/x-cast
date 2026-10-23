@@ -45,6 +45,7 @@ let currentRoot,
   callbacks = new Map(),
   searchCallback;
 let scheduled = false;
+let displayedSearch = "";
 let throttled = false,
   lastSearchAt = 0;
 const emit = (frame) => {
@@ -113,10 +114,12 @@ function publish() {
         } else callback = p.onAction;
         if (typeof callback !== "function") throw Error("Action needs onAction");
         callbacks.set(id, callback);
+        const image = p.icon === undefined ? {} : resolveIcon(p.icon);
         result.push({
           id,
           title: text(p.title) || n.type.split(".").at(-1),
-          icon: p.icon === undefined ? "" : resolveIcon(p.icon).glyph || "",
+          icon: image.glyph || "",
+          iconPath: image.icon || "",
           shortcut: shortcut(p.shortcut),
         });
       } else n.children.forEach(visit);
@@ -169,7 +172,18 @@ function publish() {
   container.children.forEach((node) => {
     walk(node);
   });
-  emit({ type: "render", rows: rows.length ? rows : empty, view });
+  const visible = rows.length ? rows : empty;
+  let bytes = Buffer.byteLength(JSON.stringify({ type: "render", rows: [], view }));
+  let count = 0;
+  for (const row of visible) {
+    bytes += Buffer.byteLength(JSON.stringify(row)) + (count ? 1 : 0);
+    if (bytes > 262144) break;
+    count++;
+  }
+  if (visible.length && !count) throw Error("A native row exceeds the frame budget");
+  for (const row of visible.slice(count)) for (const action of row.actions) callbacks.delete(action.id);
+  displayedSearch = view.searchText;
+  emit({ type: "render", rows: visible.slice(0, count), view });
 }
 function schedule() {
   if (!scheduled) {
@@ -392,10 +406,14 @@ async function main() {
           if (throttled)
             await new Promise((resolve) => setTimeout(resolve, Math.max(0, 100 - (Date.now() - lastSearchAt))));
           lastSearchAt = Date.now();
-          searchText = text(message.query);
+          const next = text(message.query);
+          const changed = next !== searchText || next !== displayedSearch;
+          searchText = next;
           searchRevision = message.revision ?? searchRevision + 1;
-          await searchCallback?.(searchText);
-          schedule();
+          if (changed) {
+            await searchCallback?.(searchText);
+            schedule();
+          }
         } else throw Error("Unknown protocol message");
         await new Promise(setImmediate);
         emit({ type: "done" });
