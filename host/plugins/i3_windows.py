@@ -131,7 +131,14 @@ class I3Windows:
         self.timer.timeout.connect(self.refresh)
 
     def enabled(self):
-        return self.api.settings(self.id).get("enabled", True) is not False
+        app = QGuiApplication.instance()
+        native_wayland = isinstance(
+            app, QGuiApplication
+        ) and app.platformName().startswith("wayland")
+        return (
+            not native_wayland
+            and self.api.settings(self.id).get("enabled", True) is not False
+        )
 
     def candidates(self):
         if not self.enabled():

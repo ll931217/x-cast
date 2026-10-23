@@ -190,6 +190,22 @@ class I3Tests(unittest.TestCase):
         self.assertEqual(self.provider.candidates(), [])
         self.assertFalse(self.api.jobs)
 
+    def test_native_wayland_never_starts_i3_polling(self):
+        class WaylandGui:
+            @staticmethod
+            def instance():
+                return WaylandGui()
+
+            def platformName(self):
+                return "wayland"
+
+        with patch.object(i3, "QGuiApplication", WaylandGui):
+            self.assertEqual(self.provider.candidates(), [])
+            self.provider.refresh()
+            self.assertEqual(self.provider.filters(), [])
+        self.assertEqual(self.api.jobs, [])
+        self.assertFalse(self.provider.timer.isActive())
+
     def test_polling_is_background_bounded_and_recovers_from_failure(self):
         with patch.object(i3, "request", side_effect=[TREE, WORKSPACES]) as request:
             self.assertEqual(self.provider.candidates(), [])

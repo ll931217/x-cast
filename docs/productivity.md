@@ -47,7 +47,8 @@ system emoji data; there is no skin-tone preference or recents store yet.
 
 ## i3 windows and workspaces
 
-Requires `i3-msg` on PATH and an accessible i3 socket. On other window managers,
+Requires X11, `i3-msg` on PATH and an accessible i3 socket. Native Wayland disables
+this provider without starting its polling timer. On other X11 window managers,
 missing tools or connection/JSON errors simply produce no rows. No IPC is sent
 on module import or registration. The first enabled candidate refresh begins a
 three-second Qt timer; at most one discovery job runs at once. Every IPC request
