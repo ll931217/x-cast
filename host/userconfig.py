@@ -76,7 +76,14 @@ def config_dir():
 
 def camelize(value):
     if isinstance(value, dict):
-        return {re.sub(r"_([a-z0-9])", lambda m: m.group(1).upper(), str(k)): camelize(v) for k, v in value.items()}
+        # Plugin configuration belongs to providers; their keys and user IDs
+        # are opaque, unlike the host's camelCase QML settings.
+        return {
+            re.sub(r"_([a-z0-9])", lambda m: m.group(1).upper(), str(k)): (
+                v if k == "plugins" else camelize(v)
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [camelize(v) for v in value]
     return value
@@ -89,17 +96,17 @@ def load(path, previous):
     except FileNotFoundError:
         return {}
     except OSError as e:
-        print("x-cast: cannot read %s: %s" % (path, e), file=sys.stderr)
+        print(f"x-cast: cannot read {path}: {e}", file=sys.stderr)
         return previous
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        print("x-cast: ignoring %s, it is not valid YAML: %s" % (path, e), file=sys.stderr)
+        print(f"x-cast: ignoring {path}, it is not valid YAML: {e}", file=sys.stderr)
         return previous
     if data is None:
         return {}
     if not isinstance(data, dict):
-        print("x-cast: ignoring %s, the top level must be a mapping" % path, file=sys.stderr)
+        print(f"x-cast: ignoring {path}, the top level must be a mapping", file=sys.stderr)
         return previous
     return camelize(data)
 
