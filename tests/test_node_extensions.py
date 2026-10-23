@@ -442,6 +442,37 @@ export default function Command() {
         self.wait(lambda: self.provider.rows[0]["title"] == "yes")
         self.api.copy.assert_called_once_with("synthetic")
 
+    @unittest.skipUnless(
+        shutil.which("node") and (ext.RUNTIME.parent / "node_modules/react").exists(),
+        "Install optional extensions dependencies",
+    )
+    def test_unchanged_search_keeps_displayed_actions_valid(self):
+        row = self.fixture()
+        self.provider.launch(row)
+        self.wait(
+            lambda: self.provider.rows and self.provider.rows[0]["title"] == "Count 1"
+        )
+        native = self.provider.rows[0]
+        self.provider.send({"type": "search", "query": "", "revision": 1})
+        self.provider.perform(native, self.provider.actions_for(native)[0]["id"], {})
+        self.wait(lambda: self.provider.rows[0]["title"] == "Count 2")
+
+    def test_frame_limit_applies_to_lines_not_combined_pipe_chunks(self):
+        events = queue.Queue(maxsize=64)
+        script = """
+import json, sys
+sys.stdin.readline()
+for _ in range(2):
+    print(json.dumps({"type":"render", "rows":[], "padding":"x" * 262080}), flush=True)
+print('{"type":"done"}', flush=True)
+"""
+        ext.supervise(
+            [sys.executable, "-c", script], {}, queue.Queue(), events, threading.Event()
+        )
+        self.assertEqual(events.get_nowait()["type"], "render")
+        self.assertEqual(events.get_nowait()["type"], "render")
+        self.assertIn("process exited", events.get_nowait()["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

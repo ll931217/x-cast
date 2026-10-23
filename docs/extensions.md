@@ -57,7 +57,8 @@ automatically. Native QML renders all rows and the action panel.
 
 The bridge runs pipes/builds/callbacks off the GUI thread, draining events with
 a Qt timer. Requests time out after 15 seconds; protocol frames are limited to
-256 KiB, native views to 500 rows, and input/event queues are bounded. Exit,
+256 KiB, native views to the first 500 rows that fit that frame budget, and
+input/event queues are bounded. Narrow search to reach later results. Exit,
 replacement and host shutdown kill the command process. This is process
 supervision, not descendant-process containment or a security boundary.
 Every active-view timer tick checks live enablement before draining effects;
@@ -105,37 +106,45 @@ Both `@raycast/api` and `@vicinae/api` alias the same clean-room adapter:
   module, or universal CommonJS package compatibility.
 - `List`, `List.Item` (string title/subtitle), `List.Section` (title),
   `List.onSearchTextChange`, controlled `searchText`, `searchBarPlaceholder`,
-  `navigationTitle` and boolean `filtering`.
+  `navigationTitle`, boolean `filtering`, native loading feedback and throttled
+  search callbacks (`throttle={true}` limits callbacks to ten per second).
 - `List.EmptyView` becomes a plain native title/description row with no extension
   actions, only when no item rows exist. There is no special empty-state layout.
-- `List.Item.icon` accepts local asset-path strings, resolved against the command
-  manifest root's `assets` folder and serialized as real absolute file paths for
-  native QML. Missing files, non-file icons, paths/symlinks escaping that folder,
-  remote URLs and icon enums fail explicitly. No assets are copied into x-cast.
+- `List.Item.icon` and action icons accept public `Icon` names, local assets and
+  supported image descriptors. Original SVGs and documented letter fallbacks
+  replace vendor artwork. `Color` and raster masks are supported; remote icons,
+  local tinting and SVG masking reject explicitly. See [presentation details](sdk-presentation.md).
 - `ActionPanel`, `ActionPanel.Section` (children only, no section captions),
   `Action` (`title`, `onAction`, including
   async callbacks); `Action.CopyToClipboard` (string `content`, optional `onCopy`);
-  `Action.OpenInBrowser` (HTTP/HTTPS `url`). Clipboard uses the host's Qt clipboard API;
+  `Action.OpenInBrowser` (HTTP/HTTPS `url`). Letter/digit shortcuts with Ctrl/Cmd,
+  Shift and Alt/Opt modifiers are displayed and dispatched natively (Cmd maps to
+  Ctrl on Linux). `Action.Paste` is offered but explicitly reports unsupported
+  automatic paste; it never silently copies instead. Clipboard uses Qt's API;
   opening uses xdg-open. Actions stay in the launcher rather than auto-closing.
 - `getPreferenceValues()` returns configured extension-name preferences. Manifest
   preference defaults, secure storage and preference editing are not implemented.
+- Persistent extension-scoped `LocalStorage`, namespaced LRU `Cache`, environment
+  paths, clipboard read/copy/clear, open, HUD, close and mutable toasts use real
+  local state/native host requests. Replies are processed while async callbacks
+  await them. See [service contracts and limitations](sdk-services.md).
 - `Detail` exposes its markdown **as plain native row subtitle text**, not a
   markdown renderer. No metadata, links, images or layout fidelity is promised.
 
 Missing imports/components fail visibly, not as inert successful stubs. Explicitly
-rejected props include icon objects/enums, accessories, item detail, selection callbacks,
+rejected props include unsupported image descriptors, accessories, item detail, selection callbacks,
 pagination and load-more. All props outside the supported subset above (plus
-React children and item IDs) fail explicitly, including layout/loading/shortcut
-props. No Form, Grid, navigation stack, dropdown,
+React children and item IDs) fail explicitly. No extension Form integration (native
+controls are tested separately), Grid, navigation stack, dropdown,
 menu-bar commands, no-view commands, launch arguments/context, SDK utilities,
-storage, OAuth, networking SDK, AI, store downloads or extension deep links.
+OAuth, networking SDK, AI, store downloads or extension deep links.
 Only `view` manifest commands are discovered. TS is transpiled, **not type-checked**;
 there are no SDK declaration files or configured TypeScript checker here.
 
 ### Native view metadata contract
 
 Render frames include `view` metadata; the provider exposes `view_info()` as
-`{searchText, searchBarPlaceholder, navigationTitle}` while a view is active, or
+`{searchText, searchBarPlaceholder, navigationTitle, isLoading}` while a view is active, or
 `{}` before any metadata/input is available and after exit/error. Search text reflects
 the controlled React prop, or the latest input for an uncontrolled list. A mounted
 list's initial controlled value is not overwritten by the root command query.
@@ -151,11 +160,14 @@ navigation title are native header metadata, not a webview or pushed navigation.
 
 The audit baseline at Vicinae extensions revision
 `0e3953058fb787d2a96e5ac0cec462440c07cd07` statically blocked all 102 entries.
-This adapter now has **one authentic tested target: number-converter**, using both
-unmodified external TSX sources and the official compiled catalog bundle. No support claim is made for
-the other 101 entries, SDK-wide compatibility, or an entire extension store.
+Authentic tested targets include **Number Converter**, using unmodified TSX and
+the official compiled catalog bundle, plus **Kaomojis** (search/copy/persistent
+favorites) and **SpongeBob Text Transformer** (search/transform/copy). Paste is
+explicitly unsupported. Case Converter remains unverified, with absent external
+dependencies and additional SDK/UI gaps. See the [catalog evidence matrix](vicinae-tested-extensions.md).
+This is not SDK-wide compatibility or support for the entire catalog.
 
-The external-source integration test verifies all four commands, blank/invalid
+The Number Converter external-source integration test verifies all four commands, blank/invalid
 input, zero, 255, 128-bit-plus values, prefixes, native metadata, original asset
 paths and copying every generated result. It hashes the source/assets before and
 after to confirm the test did not modify them. It runs offline without extension

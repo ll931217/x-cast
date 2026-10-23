@@ -917,7 +917,7 @@ OverlayWindow {
         Text {
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: window.toast ? window.toast.title + (window.toast.actions ? "   Ctrl T for actions" : "") : window.extensionView.navigationTitle || window.view.title
+          text: window.toast ? window.toast.title + (window.toast.message ? " — " + window.toast.message : "") + (window.toast.actions ? "   Ctrl T for actions" : "") : window.extensionView.navigationTitle || window.view.title
           color: window.look.foreground
           opacity: window.toast ? 0.9 : 0.6
           font.family: window.look.fontFamily
