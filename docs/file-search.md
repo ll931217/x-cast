@@ -63,12 +63,16 @@ use the defaults above and generate a notification.
 Enter **opens** the file; the action panel also offers **Reveal in File Manager**
 (opens the parent directory, without selecting a particular file) and **Copy
 Absolute Path**. Open/reveal invoke `xdg-open` with a percent-encoded `file:` URI
-as a single argv item, never a shell. Copy invokes `xclip -selection clipboard`
-with the absolute path on stdin. Both tools are existing x-cast system dependencies.
-All subprocess calls run in workers with a 15-second timeout and desktop failure
-notifications for missing programs, nonzero exits or timeouts. Successful copy
-also notifies. Dispatch closes the launcher and records a visit before completion;
-an external application's later failure cannot be detected.
+as a single argv item, never a shell. Open/reveal require `xdg-open`, run in workers
+with a 15-second timeout, and report missing programs, nonzero exits or timeouts
+through desktop failure notifications. Dispatch closes the launcher and records
+a visit before completion; an external application's later failure cannot be detected.
+
+Copy uses the host's native Qt clipboard API on the GUI thread. It works on both
+Wayland and X11 without `xclip` or a clipboard subprocess, and performs no file
+I/O. Success closes the launcher, records a visit and shows a "Copied absolute
+path" HUD. If the clipboard is unavailable, a failure toast keeps the launcher
+open without recording a visit.
 
 Actions reject paths no longer present in the current index, including after a
 configuration change. Existing displayed snapshots may expire at the next scan;

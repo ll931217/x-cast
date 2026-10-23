@@ -28,6 +28,8 @@ class FakeApi:
         self.config = settings
         self.jobs, self.notices = [], []
         self.changes = 0
+        self.copied = []
+        self.copy_error = None
 
     def settings(self, provider):
         return self.config
@@ -48,6 +50,11 @@ class FakeApi:
 
     def notify(self, style, message):
         self.notices.append((style, message))
+
+    def copy(self, text):
+        if self.copy_error:
+            raise self.copy_error
+        self.copied.append(text)
 
 
 class FileSearchTests(unittest.TestCase):
@@ -238,12 +245,12 @@ class FileSearchTests(unittest.TestCase):
         self.assertEqual(api.jobs, [])
         self.assertNotIn("private", str(api.notices))
 
-    def test_actions_are_deferred_argv_uri_and_absolute_clipboard(self):
+    def test_open_and_reveal_are_deferred_argv_uri(self):
         path = self.make("-a #;$(bad).txt")
         api, provider = self.provider()
         api.finish()
         row = provider.rows[0]
-        for action in ("open", "reveal", "copy"):
+        for action in ("open", "reveal"):
             with (
                 self.subTest(action=action),
                 patch.object(
@@ -254,20 +261,47 @@ class FileSearchTests(unittest.TestCase):
                 run.assert_not_called()
                 api.finish()
                 argv = run.call_args.args[0]
-                if action == "copy":
-                    self.assertEqual(argv, ["xclip", "-selection", "clipboard"])
-                    self.assertEqual(run.call_args.kwargs["input"], str(path).encode())
-                else:
-                    target = path.parent if action == "reveal" else path
-                    self.assertEqual(argv, ["xdg-open", target.as_uri()])
+                target = path.parent if action == "reveal" else path
+                self.assertEqual(argv, ["xdg-open", target.as_uri()])
                 self.assertNotIn("shell", run.call_args.kwargs)
         self.assertIsNone(provider.perform(row, "unknown", {}))
+
+    def test_native_copy_is_immediate_without_subprocess_or_filesystem_io(self):
+        path = self.make("absolute path.txt")
+        api, provider = self.provider()
+        api.finish()
+        with (
+            patch.object(files.subprocess, "run") as run,
+            patch.object(files.os, "scandir", side_effect=AssertionError("GUI IO")),
+            patch.object(Path, "stat", side_effect=AssertionError("GUI IO")),
+            patch("builtins.open", side_effect=AssertionError("GUI IO")),
+        ):
+            outcome = provider.perform(provider.rows[0], "copy", {})
+            run.assert_not_called()
+        self.assertEqual(api.copied, [str(path)])
+        self.assertEqual(api.jobs, [])
+        self.assertEqual(
+            outcome, {"close": True, "visit": True, "hud": "Copied absolute path"}
+        )
+
+    def test_native_copy_failure_keeps_launcher_open_without_visit(self):
+        self.make("file.txt")
+        api, provider = self.provider()
+        api.finish()
+        api.copy_error = RuntimeError("Clipboard unavailable")
+        with patch.object(files.subprocess, "run") as run:
+            outcome = provider.perform(provider.rows[0], "copy", {})
+            run.assert_not_called()
+        self.assertEqual(outcome["toast"]["style"], "failure")
+        self.assertNotIn("close", outcome)
+        self.assertNotIn("visit", outcome)
+        self.assertEqual((api.jobs, api.copied), ([], []))
 
     def test_subprocess_failures_are_reported_for_every_action(self):
         self.make("file.txt")
         api, provider = self.provider()
         api.finish()
-        for action in ("open", "reveal", "copy"):
+        for action in ("open", "reveal"):
             for failure in (
                 FileNotFoundError(),
                 subprocess.TimeoutExpired("tool", 15),

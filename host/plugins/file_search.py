@@ -235,16 +235,20 @@ class FileSearch:
                 }
             }
 
+        if action == "copy":
+            try:
+                self.api.copy(path)
+            except RuntimeError:
+                return {
+                    "toast": {"style": "failure", "title": "Could not copy file path"}
+                }
+            return {"close": True, "visit": True, "hud": "Copied absolute path"}
+
         def work():
-            if action == "copy":
-                argv, payload = ["xclip", "-selection", "clipboard"], path.encode()
-            else:
-                target = Path(path).parent if action == "reveal" else Path(path)
-                argv, payload = ["xdg-open", target.as_uri()], None
+            target = Path(path).parent if action == "reveal" else Path(path)
             result = subprocess.run(
-                argv,
-                input=payload,
-                **({} if payload is not None else {"stdin": subprocess.DEVNULL}),
+                ["xdg-open", target.as_uri()],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=15,
@@ -255,8 +259,6 @@ class FileSearch:
         def done(result):
             if result is not True:
                 self.api.notify("failure", "Could not " + action + " file path")
-            elif action == "copy":
-                self.api.notify("success", "Copied absolute path")
 
         self.api.run_in_background(work, done)
         return {"close": True, "visit": True}
