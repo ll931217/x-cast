@@ -121,7 +121,7 @@ Item {
   function openUrl(url) { Util.execArgv(["xdg-open", url]) }
 
   function copyText(text) {
-    Util.execArgv(["sh", "-c", 'printf %s "$1" | xclip -selection clipboard', "x-cast", text])
+    if (!PluginHost.copy(String(text))) throw new Error("Native clipboard is unavailable")
   }
 
   // What the built-in providers need from the host.
