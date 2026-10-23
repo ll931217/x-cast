@@ -67,6 +67,13 @@ Displayed rows retain a private snapshot of their JSON `data` and query. `action
 
 `fallbacks(query)` returns rows for the "Use "query" with..." section. Each row is a candidate dict whose `perform` gets the query in `ctx["query"]`.
 
+`view_info()` optionally returns native header metadata: `searchText`,
+`searchBarPlaceholder`, and `navigationTitle` (strings, at most 16,000 characters
+each), or `{}` when inactive. The first enabled provider with active metadata owns
+the header. Emit `api.changed()` when metadata changes. The launcher applies only
+changed search text; providers must order pending input and asynchronous renders
+so stale frames cannot rewind typing. Active views remain visible in compact mode.
+
 ## Search references over IPC
 
 `rootSearch.search` without a session remains a detached inspection: it does not alter the launcher's displayed results. Stored commands can still execute by ID. Virtual answers and fallbacks require a live opaque `ref`, not their candidate ID.
@@ -86,7 +93,7 @@ A prompt outcome includes `continuation`, `target`, `candidate` and `arguments`.
 | `api.watch(path)` | Refresh the rows when this file or folder changes. |
 | `api.changed()` | Refresh the rows now. |
 | `api.notify(style, text)` | Desktop notification. |
-| `api.copy(text)` | Put text on the clipboard (xclip). |
+| `api.copy(text)` | Put text on the native Qt clipboard (X11/Wayland); call on the UI thread. Raises when unavailable. |
 | `api.run_in_background(work, done)` | Run `work()` on a thread. `done(result)` runs on the UI thread. |
 
 Never block in `candidates`, `actions_for` or `perform`. They run on the UI thread. Use `run_in_background` for anything slow.

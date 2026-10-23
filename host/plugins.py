@@ -22,7 +22,7 @@ import threading
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 PROVIDER_ID = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -247,6 +247,30 @@ class PluginHost(QObject):
             return "[]"
 
     # ------------------------------------------------- the QML-facing surface
+
+    @Property("QVariantMap", notify=changed)
+    def activeView(self):
+        """Optional native header state; providers own input/render ordering."""
+        for pid, provider in self._providers.items():
+            hook = getattr(provider, "view_info", None)
+            if not callable(hook) or self.settings(pid).get("enabled", True) is False:
+                continue
+            try:
+                info = hook()
+                if not isinstance(info, dict):
+                    raise TypeError("view_info must return an object")
+                if not info:
+                    continue
+                result = {"providerId": pid}
+                for key in ("searchText", "searchBarPlaceholder", "navigationTitle"):
+                    if key in info:
+                        if not isinstance(info[key], str) or len(info[key]) > 16000:
+                            raise ValueError("Invalid native view text")
+                        result[key] = info[key]
+                return result
+            except Exception as error:  # noqa: BLE001 - contain plugin view metadata
+                self._failure(pid, "view_info", error)
+        return {}
 
     @Slot(result=str)
     def providers(self):

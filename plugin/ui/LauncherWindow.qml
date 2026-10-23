@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import OmaHost
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -75,6 +76,12 @@ OverlayWindow {
   property var filters: []
   property var argValues: []
   property int argFocus: -1
+  readonly property var extensionView: PluginHost.activeView
+
+  onExtensionViewChanged: {
+    if (window.shown && window.atRoot && typeof window.extensionView.searchText === "string"
+        && window.query !== window.extensionView.searchText) window.setQuery(window.extensionView.searchText)
+  }
 
   readonly property var argSpecs: window.selectedRow && window.selectedRow.argsJson ? JSON.parse(window.selectedRow.argsJson) : []
   readonly property bool hasDropdown: window.atRoot && window.filters.length > 2
@@ -84,9 +91,9 @@ OverlayWindow {
   }
 
   readonly property bool atRoot: window.stack.length === 1
-  readonly property bool compact: window.general.windowMode === "compact" && window.atRoot && !window.query
+  readonly property bool compact: window.general.windowMode === "compact" && window.atRoot && !window.query && !window.extensionView.providerId
   readonly property string placeholder: window.view.kind === "alias" ? "Type an alias, then press ↵"
-    : "Search for apps…"
+    : window.extensionView.searchBarPlaceholder || "Search for apps…"
 
   readonly property int cardWidth: Math.min(px(750), width - Style.gapsOut * 2)
   readonly property int fullHeight: Math.min(px(475), height - Style.gapsOut * 2)
@@ -106,6 +113,7 @@ OverlayWindow {
   function prepare(payload) {
     popTimer.stop()
     if (typeof payload.query === "string") window.query = payload.query
+    else if (typeof window.extensionView.searchText === "string") window.query = window.extensionView.searchText
     window.actionPanelOpen = false
     window.historyIndex = -1
     window.rebuild(true)
@@ -891,7 +899,7 @@ OverlayWindow {
         Text {
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: window.toast ? window.toast.title + (window.toast.actions ? "   Ctrl T for actions" : "") : window.view.title
+          text: window.toast ? window.toast.title + (window.toast.actions ? "   Ctrl T for actions" : "") : window.extensionView.navigationTitle || window.view.title
           color: window.look.foreground
           opacity: window.toast ? 0.9 : 0.6
           font.family: window.look.fontFamily
