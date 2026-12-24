@@ -31,6 +31,66 @@ Use the same name to replace an installed plugin. Reinstall after source edits.
 Installation and removal reload a running host. If the host is stopped, it
 reads the updated list on startup.
 
+## Convert a Raycast or Vicinae extension
+
+Start with one local extension directory containing `package.json` and
+`src/`. The converter reads source in Blood. It never runs JavaScript,
+package scripts or npm installs. It needs the SDK beside the launcher in
+`sdk/lib/` and Blood 0.0.22 on PATH to check generated packages.
+
+For example, with a checkout of [Raycast Lichess](https://github.com/raycast/extensions/tree/5a2f945e0a90333efadb897ece2d6c71bebdec82/extensions/lichess-org),
+run these commands from the x-cast root.
+
+```sh
+source_dir=../extensions/extensions/lichess-org
+bin/x-cast plugin convert "$source_dir" --check
+bin/x-cast plugin convert "$source_dir" ../lichess-blood
+```
+
+`--check` reports the supported commands without creating files. It exits
+nonzero if any command needs manual work. Conversion uses the same rule.
+For a mixed extension, add `--partial` after the output path to keep the
+supported commands. Each skipped command gets a reason in the report.
+If no commands qualify, x-cast writes nothing.
+
+Use a new output directory with an existing parent. Conversion refuses to
+overwrite previous work. It writes a self-contained Blood workspace,
+an SDK copy, editable `src/main.blood` and `conversion.txt`. It runs
+`blood check` there before reporting success. Review the generated handlers,
+URLs and any external programs before installing. Keep the original
+extension's license and attribution when distributing a port.
+
+```sh
+bin/x-cast plugin install lichess ../lichess-blood
+bin/x-cast run native-lichess:index
+```
+
+### What converts
+
+- Each command needs one matching `src/NAME.ts`, `.tsx`, `.js` or `.jsx`.
+  Use named imports from `@raycast/api` or `@vicinae/api`. The converter
+  checks the whole module and skips the command if it cannot translate a step.
+- **No-view commands** can copy text, open an HTTP(S) URL with a fixed host,
+  or show a HUD message through `notify-send`. Simple expressions support
+  string literals, constants, templates, concatenation, argument references,
+  trimming, case conversion and `encodeURIComponent`. The launcher closes
+  on success. A HUD message can accompany a copy or URL action.
+- **Arguments** support up to three text, password or dropdown fields.
+  Dropdowns show their stored values. Omitted optional inputs become empty strings.
+- **Static lists** become individual launcher commands. The converter keeps
+  titles, subtitles, keywords and ordered copy/browser actions. Section names
+  become keywords. It drops custom icons and layout. A literal item ID or key
+  becomes a command suffix. Otherwise positions determine IDs, so review
+  favorites and hotkeys after reordering items.
+- **GNOME Settings** supports the fixed panel launches used by the
+  [Vicinae extension](https://github.com/vicinaehq/extensions/tree/c27cc657ec6a16f24c8b202bfbd3d9c600fdf632/extensions/gnome-settings).
+  These commands need `gnome-control-center` at runtime. Arbitrary subprocesses
+  and shell commands are unsupported.
+
+React state, dynamic list generation, forms, storage, preferences, network
+calls, background schedules and imported helpers need a manual port.
+Use the SDK below to add missing actions to the generated package.
+
 ## Write a plugin
 
 Start with the [example](../sdk/example/src/main.blood) and the

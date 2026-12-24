@@ -9,7 +9,7 @@ The table describes current features and limitations.
 | --- | --- | --- |
 | [Quicklinks](quicklinks.md) | HTTP(S) templates, required arguments, defaults, copy and open | Graphical editor, import and export, browser selection |
 | [Emoji and i3](productivity.md) | Local emoji search and copy, window and workspace focus | Emoji recents, preferred skin tone, continuous i3 event updates |
-| [Plugins](plugins.md) | Native Blood SDK, local package installation, actions, prompts and Script Commands | No legacy Python plugin loader or Node extension runtime |
+| [Plugins](plugins.md) | Native Blood SDK, conversion of simple Raycast and Vicinae commands, local installation, actions, prompts and Script Commands | Dynamic extensions need a manual port. No Python plugin loader or Node extension runtime |
 | [Files](file-search.md) | Opt-in name and path search, open, reveal and copy path | Content search, previews, persistent index and automatic rescanning |
 | [Clipboard](clipboard.md) | Blood UI text transfers, Wayland background fallback, opt-in X11 history via XCB XFixes, exclusions, retention and optional plaintext storage | Images, source-app filters, encrypted history and automatic paste |
 | [Snippets](snippets.md) | Named templates, text arguments and clipboard, date, time and UUID placeholders | Automatic expansion, nested templates and graphical editing |

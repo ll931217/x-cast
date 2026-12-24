@@ -67,7 +67,18 @@ resources or animation. If an icon fails to load, x-cast uses a category icon.
 
 Stop the previous host before starting the new binary. Existing settings and
 history stay in the XDG directories. Python and React/Node plugins are no
-longer loaded. Port their commands with the [Blood SDK](docs/plugins.md).
+longer loaded. For Raycast or Vicinae source, check which commands can be
+[converted to Blood](docs/plugins.md#convert-a-raycast-or-vicinae-extension).
+The converter supports simple no-view commands and static lists. Dynamic
+React views and custom backend logic need a manual port.
+
+```sh
+bin/x-cast plugin convert ./my-extension --check
+bin/x-cast plugin convert ./my-extension ./my-plugin
+# Review ./my-plugin/src/main.blood before installing.
+bin/x-cast plugin install my-plugin ./my-plugin
+```
+
 Script Commands remain ordinary executables and use their own interpreters.
 
 ## Keyboard
@@ -199,6 +210,7 @@ pinned SVG package. Edits under `pkg/svg/` are overwritten on regeneration.
 The [plugin SDK](sdk/lib/src/sdk.blood) and
 [example plugin](sdk/example/src/main.blood) share a separate Blood workspace.
 
-`make integration` exercises the launcher and a compiled plugin on a private
-X11 display with software Vulkan. See the [verification guide](.agents/skills/verify-changes/SKILL.md)
+`make integration` tests the launcher, the SDK example and a converted
+extension on a private X11 display with software Vulkan.
+See the [verification guide](.agents/skills/verify-changes/SKILL.md)
 for test dependencies.

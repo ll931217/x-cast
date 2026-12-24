@@ -37,6 +37,11 @@ inspect its command response without installing it into the user's profile.
 For plugin changes also exercise a valid action, invalid input and any
 confirmation path. Keep stdout reserved for the protocol response.
 
+For converter changes, use `make integration` to exercise strict rejection,
+partial conversion, overwrite protection, standalone installation and
+clipboard actions. Check the [conversion guide](../../../docs/plugins.md#convert-a-raycast-or-vicinae-extension)
+for the supported subset. Keep upstream samples outside the repository.
+
 ## Desktop integration
 
 The isolated suite rebuilds the launcher and needs `xvfb-run`, `Xvfb`,
