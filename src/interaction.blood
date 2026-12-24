@@ -1,6 +1,6 @@
 namespace xcast
 
-priv fn paint(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
+priv fn paint(mut app: Launcher) needs { std.sys.Fs, xcast.ui.Desktop, ui.WindowHost } {
     let n = app.results.len()
     let count = if n == 0 { "" } else { "${app.selected + 1} / $n" }
     let root = app.mode == "root"

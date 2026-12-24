@@ -1,0 +1,36 @@
+namespace xcast.ui
+
+priv fn fitted(w: u64, h: u64, size: u64) -> (u64, u64) {
+    let side = std.num.max(w, h)
+    (std.num.max(1, (w * size + side / 2) / side), std.num.max(1, (h * size + side / 2) / side))
+}
+
+// Window.upload_image expects straight RGBA. Keep the unused axis transparent.
+priv fn centered(move pixels: Vec<u8>, w: u64, h: u64, size: u64) -> Vec<u8> {
+    if w == size && h == size { return move pixels }
+    let square = Vec.zeroed_u8(size * size * 4)
+    for y in 0..h {
+        let start = (((size - h) / 2 + y) * size + (size - w) / 2) * 4
+        for x in 0..w * 4 { square[start + x] = pixels[y * w * 4 + x] }
+    }
+    square
+}
+
+priv fn raster_icon(bytes: [u8], size: u64) -> Vec<u8> {
+    let source = image.decode(bytes, image.Caps { max_pixels: 4096 * 4096 }) ?? return []
+    let (w, h) = fitted(source.w.to_u64(), source.h.to_u64(), size)
+    if source.w.to_u64() == w && source.h.to_u64() == h {
+        return centered(move source.pixels, w, h, size)
+    }
+    let scaled = image.resample(source, w.to_u32(), h.to_u32(), .Lanczos) ?? return []
+    centered(move scaled.pixels, w, h, size)
+}
+
+test "PNG icons retain color and straight alpha with transparent letterboxing" {
+    let bytes = image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 128, 255, 0, 0, 128] })?
+    let icon = raster_icon(bytes.view_of(), 4)
+    assert icon.len() == 64
+    assert icon[3] == 0 && icon[63] == 0
+    assert icon[16] == 255 && icon[19] == 128 && icon[47] == 128
+    assert raster_icon(bytes.view_of()[0..12], 4).is_empty()
+}

@@ -147,7 +147,7 @@ priv fn field(item: std.json.Value, key: str) -> str {
     (item.get(key) ?? std.json.Value.Null).as_str() ?? ""
 }
 
-pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { ui.WindowHost, Desktop } {
+pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { std.sys.Fs, ui.WindowHost, Desktop } {
     let p = w.panel.colors
     let width = w.panel.width
     let fixed = if status.notice.title.is_empty() { 127.0 } else { 161.0 }
