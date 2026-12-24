@@ -25,8 +25,10 @@ current architecture.
 
 The CLI starts in `src/cli.blood`. The resident host connects the socket
 and Blood UI event loop in `src/runtime.blood`. The native X11/Wayland panel
-lives in `src/window.blood`. GdkPixbuf decodes icons. Clipboard actions use
-`xclip` on X11 or `wl-clipboard` on Wayland. Opt-in history uses XCB XFixes. Search and action routing live
+lives in `src/window.blood`. Blood decodes icons in `src/icon_decode.blood`
+with a GdkPixbuf compatibility path in `src/icons.blood`. Clipboard actions
+use Blood UI in `src/selection.blood` and `wl-clipboard` for background
+Wayland requests. Opt-in history uses XCB XFixes. Search and action routing live
 in `src/host.blood` and keyboard interaction in `src/interaction.blood`.
 Built-ins live in the catalog modules. Persistence lives in the store modules.
 

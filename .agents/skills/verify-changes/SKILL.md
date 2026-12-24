@@ -39,6 +39,10 @@ confirmation path. Keep stdout reserved for the protocol response.
 
 The isolated suite rebuilds the launcher and needs `xvfb-run`, `Xvfb`,
 `xauth`, `xdotool`, `xclip` and Mesa’s software Vulkan driver (Lavapipe).
+The test uses `xclip` as a second client. Check that a copy survives hiding
+the panel, then change the selection externally and expand a snippet.
+On Wayland, repeat with the panel focused and hidden, including a change
+of owner while another window has focus.
 If no system Lavapipe driver is found on Arch, Make verifies and unpacks
 `vulkan-swrast` locally. To specify an existing driver manifest, pass
 `ICD=/absolute/path/to/lvp.json` to Make.

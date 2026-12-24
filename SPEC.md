@@ -73,7 +73,7 @@ Consequences for Linux:
 
 ### 2.0 Native Blood launcher [D, 2026-12-24]
 
-The Blood executable serves as the CLI and the desktop host. The CLI starts a single resident process on demand and uses a local Unix socket. The host owns the native Blood UI panel, event loop, clipboard, display sessions, search, providers, execution and persistence. Blood's `pkg/ui` renders through wgpu and Vulkan on Linux. X11 history uses XCB and XFixes. Explicit clipboard actions use xclip on X11 or wl-clipboard on Wayland. The core diagnostic interface remains available for independent requests.
+The Blood executable serves as the CLI and the desktop host. The CLI starts a single resident process on demand and uses a local Unix socket. The host owns the native Blood UI panel, event loop, clipboard, display sessions, search, providers, execution and persistence. Blood's `pkg/ui` renders through wgpu and Vulkan on Linux. X11 history uses XCB and XFixes. Blood UI handles text transfers on X11 and focused Wayland panels. Unfocused Wayland actions use wl-clipboard. The Blood image and SVG packages decode icons with a GdkPixbuf fallback for unsupported artwork. The core diagnostic interface remains available for independent requests.
 
 The [native SDK](docs/plugins.md) uses versioned JSON over standard I/O. Only install trusted Blood packages. The host runs compiled ELF executables with the user's permissions. Legacy plugin runtimes are retired. User-supplied Script Commands remain external programs. Configuration and themes use YAML and the data store uses versioned JSON documents.
 
