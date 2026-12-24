@@ -1,10 +1,10 @@
 namespace xcast.ui
 
-priv fn legacy_icon(bytes: [u8], suffix: str, size: u64) -> Vec<u8> {
+priv fn legacy_icon(bytes: [u8], suffix: str, size: u64, font: Vec<u8> = []) -> Vec<u8> {
     match suffix {
         ".svgz" => {
             let doc = std.compress.gzip.decompress(bytes, 8 * 1024 * 1024) ?? return []
-            vector_icon(doc.view_of(), size)
+            vector_icon(doc.view_of(), size, font)
         }
         ".ico" => windows_icon(bytes, size)
         ".xpm" => xpm_icon(bytes, size)

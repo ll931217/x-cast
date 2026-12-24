@@ -4,8 +4,8 @@ Package {
     version: "0.1.0"
     entry: "xcast.main"
     ffi: Ffi {
-        symbols: ["pango_*", "cairo_*", "g_*", "gdk_pixbuf_*", "xcast_*", "xcb_*", "free", "memcpy"]
-        linux: Link { libs: ["pango-1.0", "pangocairo-1.0", "cairo", "glib-2.0", "gobject-2.0", "gdk_pixbuf-2.0", "xcb", "xcb-xfixes"] }
+        symbols: ["pango_*", "cairo_*", "g_*", "xcast_*", "xcb_*", "free", "memcpy"]
+        linux: Link { libs: ["pango-1.0", "pangocairo-1.0", "cairo", "glib-2.0", "gobject-2.0", "xcb", "xcb-xfixes"] }
     }
     deps: [
         Dep { name: "image" },

@@ -39,7 +39,7 @@ pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.s
     let _ = sh.font(19, "Noto Sans CJK TC", 0)
     let scale = if sh.display_at_pointer() is .Some(monitor) { std.num.clamp(monitor.scale, 1.0, 4.0) } else { 1.0 }
     let icon_size = (24.0 * scale).to_u64()
-    let icons = Icons.open(icon_size)
+    let icons = Icons.open(icon_size, assets)
     let logo = icons.logo(mut sh, assets, icon_size)
     let status = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false }
     let panel = Panel { colors: palette(.Null, 1.0), logo, status }

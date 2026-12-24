@@ -1,6 +1,5 @@
 namespace xcast.ui
 
-// GdkPixbuf handles unsupported icon formats and complex SVG artwork. Only Blood owns the window and textures.
 pub extern service Desktop {
     fn watch(pid: u32, cb: u64, data: u64) -> u32 = "g_child_watch_add"
     @c_symbol("xcast_reaped")
@@ -20,13 +19,6 @@ pub extern service Desktop {
     fn set_text(layout: u64, text: std.ffi.CStr, length: i32) = "pango_layout_set_text"
     fn measure(layout: u64, mut ink: InkBounds, logical: u64) = "pango_layout_get_pixel_extents"
     fn paint(context: u64, layout: u64) = "pango_cairo_show_layout"
-    fn icon_regular(path: std.ffi.CStr, check: i32) -> i32 = "g_file_test"
-    fn icon_load(path: std.ffi.CStr, width: i32, height: i32, fit: i32, error: u64) -> u64 = "gdk_pixbuf_new_from_file_at_scale"
-    fn icon_alpha(image: u64, substitute: i32, r: u8, g: u8, b: u8) -> u64 = "gdk_pixbuf_add_alpha"
-    fn icon_width(image: u64) -> i32 = "gdk_pixbuf_get_width"
-    fn icon_height(image: u64) -> i32 = "gdk_pixbuf_get_height"
-    fn icon_stride(image: u64) -> i32 = "gdk_pixbuf_get_rowstride"
-    fn icon_pixels(image: u64) -> u64 = "gdk_pixbuf_read_pixels"
     fn icon_copy(@ptr mut out: [u8], src: u64, count: u64) -> u64 = "memcpy"
     fn icon_unref(image: u64) = "g_object_unref"
 }

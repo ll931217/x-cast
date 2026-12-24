@@ -4,10 +4,11 @@ namespace xcast.ui
 // evicting the oldest cannot invalidate another row from the current page.
 pub struct Icons {
     priv paths: Map<str, str>
+    priv font: Vec<u8>
     priv images: Map<str, ui.ImageId> = Map.new()
 }
 
-pub fn Icons.open(size: u64) -> Icons needs { std.sys.Fs, std.sys.Env } {
+pub fn Icons.open(size: u64, assets: str = "") -> Icons needs { std.sys.Fs, std.sys.Env } {
     // Index in theme and pixel-size order once. A missing result should
     // never issue thousands of file probes on the input event loop.
     let paths = Map.new<str, str>()
@@ -21,7 +22,8 @@ pub fn Icons.open(size: u64) -> Icons needs { std.sys.Fs, std.sys.Env } {
             }
         }
     }
-    Icons { paths }
+    let font = if assets.is_empty() { [] } else { std.sys.Fs.read("$assets/fonts/openmono-brand-700.ttf") ?? [] }
+    Icons { paths, font }
 }
 
 priv fn icon_stem(name: str) -> str {
@@ -39,39 +41,14 @@ priv fn file_icon(provider: str, name: str) -> bool {
         path.ends_with(".jpg") || path.ends_with(".jpeg")
 }
 
-priv fn compatibility_icon(path: str, size: u64) -> Vec<u8> needs { Desktop, std.mem.Arena } {
-    let file = std.ffi.CStr.from_str(path) ?? return []
-    if Desktop.icon_regular(file, 1) == 0 { return [] }
-    let image = Desktop.icon_load(file, size.to_i32(), size.to_i32(), 1, 0)
-    if image == 0 { return [] }
-    defer Desktop.icon_unref(image)
-    let rgba = Desktop.icon_alpha(image, 0, 0, 0, 0)
-    if rgba == 0 { return [] }
-    defer Desktop.icon_unref(rgba)
-    let w = Desktop.icon_width(rgba).to_u64()
-    let h = Desktop.icon_height(rgba).to_u64()
-    let stride = Desktop.icon_stride(rgba).to_u64()
-    let data = Desktop.icon_pixels(rgba)
-    if data == 0 || w > size || h > size || stride < w * 4 { return [] }
-    // The last row may omit stride padding. Center non-square art in a
-    // transparent square, retaining straight alpha for Window.upload_image.
-    let pixels = Vec.zeroed_u8(size * size * 4)
-    for y in 0..h {
-        let start = (((size - h) / 2 + y) * size + (size - w) / 2) * 4
-        let _ = Desktop.icon_copy(mut pixels.items.slice_mut(start, start + w * 4), data + y * stride, w * 4)
-    }
-    pixels
-}
-
-priv fn icon_pixels(path: str, size: u64, symbolic: bool) -> Vec<u8> needs { std.sys.Fs, Desktop, std.mem.Arena } {
+priv fn icon_pixels(path: str, size: u64, symbolic: bool, font: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(path, 8 * 1024 * 1024) ?? return []
     let lower = path.lower()
-    let pixels = if lower.ends_with(".svg") { vector_icon(bytes.view_of(), size) }
-        else if lower.ends_with(".svgz") { legacy_icon(bytes.view_of(), ".svgz", size) }
+    let pixels = if lower.ends_with(".svg") { vector_icon(bytes.view_of(), size, font) }
+        else if lower.ends_with(".svgz") { legacy_icon(bytes.view_of(), ".svgz", size, font) }
         else if lower.ends_with(".ico") { legacy_icon(bytes.view_of(), ".ico", size) }
         else if lower.ends_with(".xpm") { legacy_icon(bytes.view_of(), ".xpm", size) }
         else { raster_icon(bytes.view_of(), size) }
-    if pixels.is_empty() { pixels = compatibility_icon(path, size) }
     if pixels.is_empty() { return [] }
     if symbolic {
         for i in 0..size * size {
@@ -83,14 +60,14 @@ priv fn icon_pixels(path: str, size: u64, symbolic: bool) -> Vec<u8> needs { std
     pixels
 }
 
-priv fn resolve_icon(paths: Map<str, str>, name: str, size: u64) -> Vec<u8> needs { std.sys.Fs, Desktop, std.mem.Arena } {
-    if name.starts_with("/") { return icon_pixels(name, size, false) }
+priv fn resolve_icon(paths: Map<str, str>, name: str, size: u64, font: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
+    if name.starts_with("/") { return icon_pixels(name, size, false, font) }
     let stem = icon_stem(name)
     if paths.get_view(stem) is .Some(path) {
-        return icon_pixels(path, size, stem.ends_with("-symbolic"))
+        return icon_pixels(path, size, stem.ends_with("-symbolic"), font)
     }
     let plain = std.text.strip_suffix(stem, "-symbolic") ?? return []
-    icon_pixels(paths.get_view(plain) ?? return [], size, false)
+    icon_pixels(paths.get_view(plain) ?? return [], size, false, font)
 }
 
 priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64, emoji: bool = false) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost, Desktop } {
@@ -100,9 +77,8 @@ priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64, emo
         icons.images.insert(key, existing)
         return existing
     }
-    let pixels = provide { std.mem.Arena } {
-        if emoji { emoji_pixels(name, size) } else { resolve_icon(icons.paths, name, size) }
-    }
+    let pixels = if emoji { provide { std.mem.Arena } { emoji_pixels(name, size) } }
+        else { resolve_icon(icons.paths, name, size, icons.font) }
     if icons.images.len() >= 128 {
         let first = icons.images.keys_view()[0].clone()
         if icons.images.shift_remove(first) is .Some(old) { sh.release_image(old) }
@@ -112,9 +88,9 @@ priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64, emo
     id
 }
 
-pub fn Icons.logo(mut icons: Icons, mut sh: ui.Window, assets: str, size: u64) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost, Desktop } {
+pub fn Icons.logo(mut icons: Icons, mut sh: ui.Window, assets: str, size: u64) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
     // The brand persists for the window lifetime, outside the evictable result cache.
-    let pixels = provide { std.mem.Arena } { icon_pixels("$assets/x-cast.svg", size, false) }
+    let pixels = icon_pixels("$assets/x-cast.svg", size, false, icons.font)
     if pixels.is_empty() { return ui.ImageId.none() }
     sh.upload_image(pixels.view_of(), size, size)
 }
