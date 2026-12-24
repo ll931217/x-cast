@@ -1,6 +1,6 @@
 namespace xcast.ipc
 
-// A connection carries one request. Keep stalled peers out of the GTK event loop.
+// A connection carries one request. Keep stalled peers out of the Blood UI event loop.
 priv const MAX_CLIENTS: u64 = 16
 priv const MAX_REQUEST: u64 = 1_048_576
 priv const MAX_REPLY: u64 = 16_777_216

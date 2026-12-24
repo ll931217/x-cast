@@ -1,6 +1,6 @@
 namespace xcast.keys
 
-test "GTK navigation uses the selected keymap and keeps the filter shortcut scoped to root" {
+test "Launcher navigation uses the selected keymap and keeps the filter shortcut scoped to root" {
     assert navigation("vim-motions", 107, true) == 65362
     assert navigation("vim-motions", 75, true) == 75
     assert navigation("vim-motions", 108, false) == 65293

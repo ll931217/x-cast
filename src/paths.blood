@@ -83,7 +83,7 @@ pub fn request(json: str) -> str fails { std.json.Bad } {
     }
 }
 
-test "a custom config directory wins for the CLI, native installer and GTK host" {
+test "a custom config directory wins for the CLI, native installer and native host" {
     let data = r#"[{"HOME":"/h","X_CAST_CONFIG_DIR":"/custom/","XDG_CONFIG_HOME":"/cfg"}]"#
     assert request("{\"op\":\"config\",\"args\":$data}")? == r#""/custom""#
     assert request("{\"op\":\"resolve\",\"args\":$data}")?.contains("/custom/theme.yaml")

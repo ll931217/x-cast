@@ -1,6 +1,6 @@
 namespace xcast.keys
 
-// Only navigation events intercepted by the GTK key-press handler reach here.
+// Only navigation events intercepted by the Blood key handler reach here.
 // Translate Ctrl bindings to the same actions as the physical navigation keys.
 pub fn navigation(mode: str, key: u64, root: bool) -> u64 {
     let vim = mode == "vim-motions"
