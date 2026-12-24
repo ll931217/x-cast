@@ -24,11 +24,13 @@ const component = (name) => (props) =>
   React.createElement(name, props, props.children, ["List.Item", "Detail"].includes(name) ? props.actions : null);
 export const List = component("List");
 List.Item = component("List.Item");
+List.Item.Detail = component("List.Item.Detail");
 List.Section = component("List.Section");
 List.EmptyView = component("List.EmptyView");
 export const ActionPanel = component("ActionPanel");
 ActionPanel.Section = component("ActionPanel.Section");
 export const Action = component("Action");
+Action.Style = Object.freeze({ Regular: "regular", Destructive: "destructive" });
 Action.CopyToClipboard = component("Action.CopyToClipboard");
 Action.Paste = component("Action.Paste");
 Action.OpenInBrowser = component("Action.OpenInBrowser");
@@ -36,6 +38,10 @@ export const Detail = component("Detail");
 let extensionRoot,
   searchText = "",
   searchRevision = 0;
+// Native commands have a single view. Completing it returns to root search.
+export async function popToRoot() {
+  emit({ type: "complete" });
+}
 export async function getFrontmostApplication() {
   throw Error("Frontmost application lookup is unavailable on this desktop");
 }
@@ -84,6 +90,7 @@ function publish() {
   let sequence = 0;
   const rows = [];
   const empty = [];
+  let showDetail = false;
   let view = {
     searchText,
     searchBarPlaceholder: "",
@@ -117,7 +124,7 @@ function publish() {
         const image = p.icon === undefined ? {} : resolveIcon(p.icon);
         result.push({
           id,
-          title: text(p.title) || n.type.split(".").at(-1),
+          title: (p.style === Action.Style.Destructive ? "⚠ " : "") + (text(p.title) || n.type.split(".").at(-1)),
           icon: image.glyph || "",
           iconPath: image.icon || "",
           shortcut: shortcut(p.shortcut),
@@ -130,6 +137,7 @@ function publish() {
   function walk(node, section = "") {
     const p = node.props;
     if (node.type === "List") {
+      showDetail = p.isShowingDetail === true;
       searchCallback = p.onSearchTextChange;
       throttled = p.throttle === true;
       view = {
@@ -154,10 +162,12 @@ function publish() {
     }
     if (node.type === "List.Item" || node.type === "Detail") {
       if (rows.length >= 500) return;
+      const detail = showDetail ? p.detail?.props.markdown : "";
       rows.push({
         id: `view-${version}-${rows.length}`,
         title: text(p.title) || (node.type === "Detail" ? "Detail" : "Item"),
-        subtitle: text(node.type === "Detail" ? p.markdown : p.subtitle),
+        subtitle: text(node.type === "Detail" ? p.markdown : p.subtitle ?? detail),
+        ...(p.keywords ? { keywords: text(p.keywords.join(" ")) } : {}),
         section,
         icon: assetPath(p.icon),
         actions: actions(node),
@@ -206,20 +216,31 @@ const supported = {
     "filtering",
     "isLoading",
     "throttle",
+    "isShowingDetail",
   ],
-  "List.Item": ["id", "title", "subtitle", "actions", "icon"],
+  "List.Item": ["detail", "keywords", "id", "title", "subtitle", "actions", "icon"],
+  "List.Item.Detail": ["markdown"],
   "List.Section": ["title"],
   "List.EmptyView": ["title", "description"],
   Detail: ["title", "markdown", "actions"],
   ActionPanel: [],
   "ActionPanel.Section": [],
-  Action: ["title", "onAction", "icon", "shortcut"],
+  Action: ["style", "title", "onAction", "icon", "shortcut"],
   "Action.CopyToClipboard": ["title", "content", "onCopy", "icon", "shortcut"],
   "Action.Paste": ["title", "content", "icon", "shortcut"],
   "Action.OpenInBrowser": ["title", "url", "icon", "shortcut"],
 };
 function validate(type, props) {
   if (!Object.hasOwn(supported, type)) throw Error(`Unsupported component: ${type}`);
+  if (props.style !== undefined && !Object.values(Action.Style).includes(props.style))
+    throw Error("Unsupported action style");
+  if (props.keywords !== undefined &&
+      (!Array.isArray(props.keywords) || !props.keywords.every((word) => typeof word === "string")))
+    throw Error("List.Item keywords must be strings");
+  if (type === "List.Item" && props.detail != null) {
+    if (props.detail.type !== List.Item.Detail) throw Error("Expected List.Item.Detail");
+    validate("List.Item.Detail", props.detail.props);
+  }
   for (const key of Object.keys(props)) {
     if (key !== "children" && !supported[type].includes(key) && props[key] !== undefined)
       throw Error(`Unsupported ${type} prop: ${key}`);
@@ -247,7 +268,7 @@ function validate(type, props) {
     )
       throw Error(`${type}.${key} must be a callback`);
     if (
-      ["filtering", "isLoading", "throttle"].includes(key) &&
+      ["filtering", "isLoading", "throttle", "isShowingDetail"].includes(key) &&
       props[key] !== undefined &&
       typeof props[key] !== "boolean"
     )

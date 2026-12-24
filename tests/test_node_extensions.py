@@ -111,6 +111,15 @@ class ExtensionTests(unittest.TestCase):
             "disabled", self.provider.perform(row, "launch", {})["toast"]["title"]
         )
 
+    def test_invalid_render_row_is_rejected_before_filtering(self):
+        for row in (None, {"keywords": 42}):
+            with self.subTest(row=row):
+                self.provider.error = ""
+                self.provider.events.put({"type": "render", "rows": [row]})
+                self.provider.poll()
+                self.assertIn("Invalid render row", self.provider.error)
+                self.assertEqual(self.provider.rows, [])
+
     def test_old_render_cannot_rewind_newer_search_metadata(self):
         self.provider.active = {
             "title": "Controlled",
@@ -404,6 +413,39 @@ export default function Command() {
         self.provider.perform(native, self.provider.actions_for(native)[0]["id"], {})
         self.wait(lambda: self.provider.rows[0]["subtitle"] == "Updated")
         self.provider.stop()
+
+    @unittest.skipUnless(
+        shutil.which("node") and (ext.RUNTIME.parent / "node_modules/react").exists(),
+        "Install optional extensions dependencies",
+    )
+    def test_list_detail_keyword_search_and_return_to_root(self):
+        row = self.fixture("""
+import { List, Action, ActionPanel, popToRoot } from "@vicinae/api";
+export default function Command() {
+  return <List isShowingDetail>
+    <List.Item title="Item" keywords={["Alias"]} detail={<List.Item.Detail markdown="Body" />}
+      actions={<ActionPanel>
+        <Action title="Reset" style={Action.Style.Destructive} onAction={popToRoot} />
+      </ActionPanel>} />
+  </List>;
+}
+""")
+        self.api.run_in_background.side_effect = self.background
+        self.provider.launch(row)
+        self.wait(lambda: bool(self.provider.rows))
+        native = self.provider.rows[0]
+        self.assertEqual(self.provider.answers("alias")[1:], [native])
+        self.assertEqual(self.provider.answers("unmatched")[1:], [])
+        self.wait(
+            lambda: self.provider.view.get("revision") == self.provider.search_revision
+        )
+        native = self.provider.rows[0]
+        self.assertEqual(native["subtitle"], "Body")
+        action = self.provider.actions_for(native)[0]
+        self.assertEqual(action["title"], "⚠ Reset")
+        self.provider.perform(native, action["id"], {})
+        self.wait(lambda: self.provider.active is None)
+        self.assertEqual(self.provider.answers(""), [])
 
     def test_restart_isolates_worker_channels(self):
         row = self.fixture()

@@ -294,12 +294,13 @@ class NodeExtensions:
             ]
         # Activating a root-search match must expose the new view immediately;
         # the launcher retains its previous query until the user edits it.
+        needle = effective.casefold()
         rows = [
             row
             for row in self.rows
             if not self.view.get("filtering", True)
-            or effective.casefold()
-            in (row["title"] + " " + row.get("subtitle", "")).casefold()
+            or needle in (row["title"] + " " + row.get("subtitle", "")).casefold()
+            or needle in row["data"].get("keywords", "").casefold()
         ]
         return header + rows
 
@@ -458,6 +459,12 @@ class NodeExtensions:
                     rows = frame["rows"]
                     if not isinstance(rows, list) or len(rows) > 500:
                         raise ValueError("Invalid render rows")
+                    if any(
+                        not isinstance(row, dict)
+                        or not isinstance(row.get("keywords", ""), str)
+                        for row in rows
+                    ):
+                        raise TypeError("Invalid render row or keywords")
                     self.rows = [
                         {
                             "id": row["id"],
@@ -465,7 +472,10 @@ class NodeExtensions:
                             "subtitle": row.get("subtitle", ""),
                             "section": row.get("section", ""),
                             "icon": row.get("icon", ""),
-                            "data": {"actions": row["actions"]},
+                            "data": {
+                                "actions": row["actions"],
+                                "keywords": row.get("keywords", ""),
+                            },
                         }
                         for row in rows
                     ]

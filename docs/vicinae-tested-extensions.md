@@ -81,14 +81,15 @@ are not part of this source digest.
 
 ## Recorded verification status
 
-Integration execution: **2 passed, 1 skipped**. Kaomojis search, exact copy, and
-persistent favorite addition/removal pass across fresh Node processes. SpongeBob
-search, transformation, genuine local image, exact copy and explicit paste
-rejection pass. Case Converter is not verified: its four external dependencies
-are absent, and its detail/style/navigation surface still needs integration.
-Pre/post source hashes remain unchanged. The matrix lists target prerequisites,
-not a claim that every API listed is already implemented. Native form controls
-are separately tested but not yet connected to extension commands.
+All three pinned commands passed the integration tests with their dependencies
+installed. Case Converter copied the expected multiline text and retained a
+pinned case across restarts. The tests verified source hashes before and after
+execution.
 
-No project Python type-checker is configured for this test; `py_compile` checks
-syntax only and is not a static type check.
+The native list uses detail markdown as plain text when a subtitle is absent.
+It searches keywords and prefixes destructive actions with a warning symbol.
+A separate fixture verifies that `popToRoot()` ends the active extension view.
+Native form controls are tested separately and remain disconnected from
+extension commands.
+
+The project has no Python type-checker. `py_compile` checks syntax only.
