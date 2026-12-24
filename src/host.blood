@@ -9,6 +9,7 @@ priv struct Target {
 }
 
 priv struct Launcher {
+    clips: xcast.clips.History
     window: xcast.ui.Window
     state: xcast.store.State
     items: Vec<std.json.Value>
@@ -66,6 +67,7 @@ priv fn lookup(app: Launcher, data: std.json.Value) -> Target fails { Problem } 
 
 priv fn menu(item: std.json.Value) -> Vec<std.json.Value> {
     let provider = text(item, "provider")
+    if provider == "clipboard-history" { return xcast.clips.actions(item) }
     let own = if provider.starts_with("native-") { rows(field(item, "actions")) }
         else { xcast.catalog.actions(item) }
     let data = put(put(.Null, "candidate", item), "own", .List(own.items))
@@ -116,7 +118,9 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
         return record_prompt(mut app, move target, prompt)
     }
     let provider = text(target.item, "provider")
-    let result = if provider.starts_with("native-") {
+    let result = if provider == "clipboard-history" {
+        xcast.clips.perform(mut app.clips, target.item, target.action, confirmed)
+    } else if provider.starts_with("native-") {
         native_action(app.dir, target.item, target.action, target.args, target.query, confirmed)
     } else if confirmed {
         xcast.catalog.perform_confirmed(target.item, target.action, target.args, target.query)
@@ -128,7 +132,7 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     if !copy.is_empty() && !xcast.ui.copy(copy) { fail Problem { message: "Clipboard unavailable" } }
     let url = text(result, "url")
     if !url.is_empty() && !launch_url(url) { fail Problem { message: "Cannot open URL" } }
-    if flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
+    if provider != "clipboard-history" && flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
     result
 }
 

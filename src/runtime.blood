@@ -1,18 +1,27 @@
 namespace xcast
 
+priv fn sync_clips(mut app: Launcher) {
+    while !app.items.is_empty() && text(app.items[app.items.len() - 1], "provider") == "clipboard-history" {
+        let _ = app.items.pop() ?? break
+    }
+    for item in xcast.clips.candidates(app.clips) { app.items.push(item.clone()) }
+}
+
 priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } {
     app.items = xcast.catalog.load(app.state.config)
     plugins(app.dir, mut app.items)
+    sync_clips(mut app)
     app.sessions.clear()
     app.pending = Target {}
     style(app)
     if app.window.shown() { root_panel(mut app) }
 }
 
-priv fn handle(mut app: Launcher, line: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
+priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
         app.state = xcast.store.load()
+        xcast.clips.reconfigure(mut app.clips, app.state.config)
         refresh(mut app)
         return "ok"
     }
@@ -64,16 +73,22 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
     }
 }
 
-priv fn host(p: Paths) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
+priv fn host(p: Paths) -> u8 needs { xcast.clips.GtkClipboard, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
     let .Some(window) = xcast.ui.open() else { fail Problem { message: "Cannot connect to the desktop display" } }
     let .Some(server) = xcast.ipc.listen(p.socket) else { fail Problem { message: "Cannot listen on ${p.socket}" } }
     defer xcast.ipc.close(move server)
-    let app = Launcher { window, started: std.sys.Clock.now(), dir: "${p.config}/native", state: xcast.store.load(), items: [] }
+    let state = xcast.store.load()
+    let clips = xcast.clips.load(state.config)
+    let app = Launcher { window, clips, started: std.sys.Clock.now(), dir: "${p.config}/native", state, items: [] }
     refresh(mut app)
     loop {
+        if xcast.clips.poll(mut app.clips) {
+            sync_clips(mut app)
+            if app.window.shown() && app.mode == "root" { update(mut app) }
+        }
         tick(mut app)
         if xcast.ipc.poll(mut server) is .Some(line) {
-            if line == "quit" { xcast.ipc.reply(mut server, "ok"); return 0 }
+            if line == "quit" { xcast.clips.stop(mut app.clips); xcast.ipc.reply(mut server, "ok"); return 0 }
             let reply = handle(mut app, line) catch {
                 Problem { message } => "{\"ok\":false,\"error\":${std.json.encode(message)}}"
             }
