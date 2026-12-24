@@ -73,7 +73,7 @@ priv fn calculate(data: std.json.Value, action: str) -> std.json.Value needs { s
 }
 
 // Resolve only requested values and only after the plugin validates arguments.
-priv fn snippet(input: str) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Fs, std.sys.Process } {
+priv fn snippet(input: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let first = parse(xcast.snippets.request("$input}"))
     if first.get_view("need").is_none() { return first }
     let needed = std.json.decode<Vec<str>>(field(first, "need").encode()) ?? return .Null
@@ -96,7 +96,7 @@ priv fn snippet(input: str) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Fs, 
     parse(xcast.snippets.request("$input,\"tokens\":${tokens.finish().encode()}}"))
 }
 
-priv fn expand(data: std.json.Value, args: Vec<str>, action: str, link: bool) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Fs, std.sys.Process } {
+priv fn expand(data: std.json.Value, args: Vec<str>, action: str, link: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let input = "{\"op\":\"expand\",\"data\":${data.encode()},\"values\":${std.json.encode(args)}"
     let result = if link { parse(xcast.quicklinks.request("$input}")) } else { snippet(input) }
     if result.get_view("toast").is_some() { return result }

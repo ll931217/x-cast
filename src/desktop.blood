@@ -2,6 +2,9 @@ namespace xcast.ui
 
 // GdkPixbuf is a standalone image codec. Only Blood owns the window and textures.
 pub extern service Desktop {
+    fn watch(pid: u32, cb: u64, data: u64) -> u32 = "g_child_watch_add"
+    @c_symbol("xcast_reaped")
+    fn reaped_cb() -> std.ffi.CFn<fn(u32, i32, u64)>
     fn dispatch(context: u64, block: i32) -> i32 = "g_main_context_iteration"
     fn icon_regular(path: std.ffi.CStr, check: i32) -> i32 = "g_file_test"
     fn icon_load(path: std.ffi.CStr, width: i32, height: i32, fit: i32, error: u64) -> u64 = "gdk_pixbuf_new_from_file_at_scale"
@@ -14,3 +17,11 @@ pub extern service Desktop {
     fn icon_unref(image: u64) = "g_object_unref"
 }
 
+
+// The main context reaps exactly the PID detached by the launcher.
+@c_fn("xcast_reaped")
+pub fn reaped(_pid: u32, _status: i32, _data: u64) {}
+
+pub fn track_child(pid: u32) needs { Desktop } {
+    if pid != 0 { let _ = Desktop.watch(pid, Desktop.reaped_cb().raw(), 0) }
+}

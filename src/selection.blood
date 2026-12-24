@@ -1,11 +1,16 @@
 namespace xcast.ui
 
+priv fn wayland() -> bool needs { std.sys.Env } {
+    !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+}
+
 // xclip serves the selection after its reader exits. Do not pass private
 // text on argv or let its long-lived owner inherit our IPC output pipes.
-pub fn copy(text: str) -> bool needs { std.sys.Process } {
+pub fn copy(text: str) -> bool needs { std.sys.Process, std.sys.Env } {
     if text.contains("\0") { return false }
-    let cmd = std.sys.command("xclip")
-    cmd.args = ["-selection", "clipboard", "-in"]
+    let native = wayland()
+    let cmd = std.sys.command(if native { "wl-copy" } else { "xclip" })
+    if !native { cmd.args = ["-selection", "clipboard", "-in"] }
     cmd.timeout_ns = 2_000_000_000
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
@@ -18,9 +23,10 @@ pub fn copy(text: str) -> bool needs { std.sys.Process } {
 }
 
 // Only explicit snippet expansion reads the clipboard outside history.
-pub fn clipboard_text() -> Option<str> needs { std.sys.Process } {
-    let cmd = std.sys.command("xclip")
-    cmd.args = ["-selection", "clipboard", "-out"]
+pub fn clipboard_text() -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let native = wayland()
+    let cmd = std.sys.command(if native { "wl-paste" } else { "xclip" })
+    cmd.args = if native { ["--no-newline", "--type", "text"] } else { ["-selection", "clipboard", "-out"] }
     cmd.timeout_ns = 2_000_000_000
     let result = std.sys.run_bytes(cmd, 8_388_608) ?? return .None
     if result.status != .Code(0) || result.truncated || result.timed_out { return .None }
