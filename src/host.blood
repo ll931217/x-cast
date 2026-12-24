@@ -199,7 +199,12 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
             let ms = (std.sys.Clock.now() - app.started) / 1000000
             json("{\"ready\":true,\"version\":\"0.1.0\",\"desktop\":\"blood\",\"appLibrary\":true,\"uptimeMs\":$ms,\"candidates\":${app.items.len()}}")
         }
-        "system.copyText" => { if !app.window.copy_text(text(data, "text")) { fail Problem { message: "Cannot copy" } }; .Null }
+        "system.copyText" => {
+            // An empty string clears the native selection. Require an explicit string.
+            let value = field(data, "text").as_str() ?? fail Problem { message: "Expected clipboard text" }
+            if !app.window.copy_text(value) { fail Problem { message: "Cannot copy" } }
+            .Null
+        }
         "system.openUrl" => { if !launch_url(text(data, "url")) { fail Problem { message: "Cannot open URL" } }; .Null }
         "rootSearch.openSession" => {
             if app.sessions.len() >= 32 { fail Problem { message: "Too many result sessions" } }

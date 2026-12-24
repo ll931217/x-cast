@@ -109,6 +109,8 @@ priv fn checks(bin: str, pid: u32, home: str) needs { std.sys.Process, std.sys.C
     let _ = rpc(bin, "system.copyText", r#"{"text":"copy via IPC"}"#, true)?
     clipboard("copy via IPC")?
     let _ = rpc(bin, "system.copyText", r#"{"text":"reject\u0000me"}"#, false)?
+    let _ = rpc(bin, "system.copyText", "{}", false)?
+    let _ = rpc(bin, "system.copyText", r#"{"text":42}"#, false)?
     clipboard("copy via IPC")?
     snapshots(bin)?
     clipboard("Hello, world!")?
