@@ -5,11 +5,13 @@ with a GTK 3 window. Search desktop applications, switch i3 windows, open
 quicklinks, copy snippets or emoji, and run local commands. Ranking uses past
 launches and the queries that led to them.
 
+![x-cast showing numbered application results with Firefox selected](docs/screenshots/hero.png)
+
 ## Build and run
 
-Use Blood 0.0.22 and the GTK 3 development libraries. The executable links
-against GTK 3, GDK 3, GLib and GObject. Run these commands from your desktop
-session in the repository root.
+Use Blood 0.0.22 and development libraries for GTK 3, GDK 3, GdkPixbuf,
+GLib, GObject and Fontconfig. Run these commands from your desktop session
+in the repository root.
 
 ```sh
 blood build
@@ -29,6 +31,12 @@ the previous `bindsym $mod+d` line when adding the binding. Reload i3 to
 activate it. For other desktops, bind the absolute path to `bin/x-cast toggle`
 in your shortcut settings. See [Wayland setup](docs/wayland.md).
 
+Keep `assets/` beside the compiled `xcast` executable when moving it.
+The launcher loads its icon and registers Anton and OpenMono privately for
+its own process. The [font files](assets/fonts) come from
+[Blood’s typefaces](https://github.com/anomalyco/blood/tree/625e8c74f8938a2f727e59770f5039bdccac9a8c/site/vendor/landing-base/public/fonts)
+and include both SIL Open Font licenses.
+
 ## Upgrading from the earlier host
 
 Stop the previous host before starting the new binary. Existing settings and
@@ -40,10 +48,11 @@ Script Commands remain ordinary executables and use their own interpreters.
 
 | Keys | Action |
 | --- | --- |
-| ↑ or ↓ | Select a result |
+| ↑ or ↓ | Select a result or scroll a confirmation |
+| Page Up or Page Down | Move by one page |
 | Enter | Run the selected action, supply required arguments or accept a prompt |
 | Tab or Shift+Tab | Move to the next or previous result |
-| Ctrl+K | Open actions, including favorites and aliases |
+| Ctrl+K | Open actions, including favorites and aliases (Ctrl+Shift+K with Vim navigation) |
 | Ctrl+P | Choose a search filter |
 | Ctrl+1 through Ctrl+9 | Pick a visible result |
 | Ctrl+, | Open settings, including theme presets and Manage Commands |
@@ -102,18 +111,28 @@ fallbacks:
   `script-commands` to disable it. See [Blood plugins and Script Commands](docs/plugins.md)
   to add commands of your own.
 
-Use `theme.yaml` for colors and body text size. To import a local Alacritty
-palette, set `from_alacritty` to its TOML file. Explicit colors take priority.
+### Appearance
+
+New profiles use the Blood theme. To switch an existing profile, press
+**Ctrl+,**, type **Blood** and press **Enter**. Selecting a preset replaces
+the current palette and clears any Alacritty import. The position indicator
+and selection transitions follow GTK’s animation setting.
+
+Edit `theme.yaml` to override the defaults below. To import a local
+Alacritty palette, set `from_alacritty` to its TOML file. Explicit colors
+take priority.
 
 ```yaml
 colors:
-  background: "#1a1b26"
-  text: "#c0caf5"
-  selected_text: "#7aa2f7"
-  selected_background: "#2a2e45"
-  border: "#3b4261"
+  background: "#0a0a0a"
+  text: "#ffffff"
+  selected_text: "#ff465a"
+  selected_background: "#281216"
+  border: "#303030"
+  error: "#ff6170"
 font:
-  body: 14
+  family: OpenMono Kinky
+  body: 15
 ```
 
 ## CLI
