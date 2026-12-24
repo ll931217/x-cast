@@ -1,0 +1,30 @@
+namespace xcast.convert
+
+test "analysis rejects ambiguous files, symlinks and duplicate IDs" {
+    provide { std.sys.MemFs } {
+        let row = r#"{"name":"hello","title":"Hello","mode":"no-view"}"#
+        let command = r#"import { Clipboard } from "@raycast/api"; export default () => Clipboard.copy("@vicinae/api");"#
+        std.sys.Fs.make_dir_all("/ext/src")?
+        std.sys.write_text("/ext/package.json", "{\"commands\":[$row]}")?
+        std.sys.write_text("/other.ts", command)?
+        std.sys.Fs.symlink("/other.ts", "/ext/src/hello.ts")?
+        assert analyze("/ext")?.count == 0
+        std.sys.write_text("/ext/src/hello.js", command)?
+        assert analyze("/ext")?.report.contains("ambiguous")
+        std.sys.Fs.remove("/ext/src/hello.ts")?
+        let plan = analyze("/ext")?
+        assert plan.count == 1 && plan.source.contains("@vicinae/api")
+        std.sys.write_text("/ext/package.json", "{\"commands\":[$row,$row]}")?
+        assert (try analyze("/ext")).is_err()
+    }
+}
+
+test "generated catalog cannot be closed by a title or interpolation" {
+    let row = r###"{"name":"launch","title":"\"# $$name","mode":"no-view"}"###
+    let spec = command_spec(std.json.Value.parse(row)?, "Sample")?
+    let effect = Effect { copy: [Part { text: "$$name" }] }
+    let fragment = emit(Entry { spec, port: Port { items: [Item { actions: [effect] }] } })?
+    let code = program([fragment])?
+    assert code.contains("\\u0023") && code.contains("copy: \"$$$$name\"")
+    assert !code.contains("open_settings") && !code.contains("std.sys.command")
+}

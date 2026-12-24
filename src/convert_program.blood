@@ -69,8 +69,10 @@ priv fn program(fragments: Vec<Fragment>) -> str fails { Rejected } {
         panel = panel || fragment.panel
         codec = codec || fragment.codec
     }
-    let data = "[${std.text.join(rows, ",")}]"
-    let out = "namespace converted\n\npriv const CATALOG: str = ${quoted_code(data)}\n"
+    // One readable JSON row per command. Escape hash signs in JSON so
+    // extension text can never close the Blood raw string.
+    let data = std.text.join(rows, ",\n    ").replace("#", "\\u0023")
+    let out = "namespace converted\n\npriv const CATALOG: str = r#\"[\n    $data\n]\"#\n"
     if panel { out.push(SETTINGS) }
     if codec { out.push(COMPONENT) }
     out.push(DISPATCH)

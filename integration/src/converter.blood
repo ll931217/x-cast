@@ -37,7 +37,7 @@ priv fn converted_plugin(bin: str, home: str) needs { std.sys.Fs, std.sys.Proces
     }
     cmd.args.push("--partial")
     let result = run(bin, cmd.args.clone(), 90_000_000_000)?
-    if !result.contains("2 native commands, 1 source commands skipped") {
+    if !result.contains("2 native commands, 1 source command skipped") {
         fail Problem { message: "Unexpected conversion report: $result" }
     }
     let before = std.sys.Fs.read("$dest/src/main.blood")?

@@ -79,7 +79,9 @@ priv fn analyze(dir: str) -> Plan needs { std.sys.Fs } fails { Rejected } {
     }
     plan.count = ids.len()
     if panels { plan.report.push("Requires gnome-control-center on PATH\n") }
-    plan.report.push("${plan.count} native commands, ${plan.skipped} source commands skipped\n")
+    let native_label = if plan.count == 1 { "command" } else { "commands" }
+    let skipped_label = if plan.skipped == 1 { "command" } else { "commands" }
+    plan.report.push("${plan.count} native $native_label, ${plan.skipped} source $skipped_label skipped\n")
     if !fragments.is_empty() { plan.source = program(fragments)? }
     plan
 }
@@ -101,6 +103,7 @@ priv fn write_package(binary: str, output: str, plan: Plan) needs { std.sys.Fs, 
     std.sys.write_text("$output/conversion.txt", plan.report)?
     let cmd = std.sys.command("blood")
     cmd.cwd = output.clone()
+    cmd.timeout_ns = 90_000_000_000
     cmd.args = ["check"]
     let checked = std.sys.Process.run_status(cmd)?
     if checked.status != .Code(0) { fail Rejected { message: "generated plugin failed blood check\n${checked.stdout}${checked.stderr}" } }
