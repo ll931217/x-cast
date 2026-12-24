@@ -282,9 +282,6 @@ priv fn doctor(p: Paths) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Proce
     log.check("desktop endpoint (WAYLAND_DISPLAY or DISPLAY set)", !display.is_empty())
     if env("WAYLAND_DISPLAY", "").is_empty() {
         log.check("xdotool (i3 window identity)", std.sys.which("xdotool", .AllowScripts).is_some())
-        log.check("xclip (clipboard actions)", std.sys.which("xclip", .AllowScripts).is_some())
-    } else {
-        log.check("wl-copy and wl-paste (clipboard actions)", std.sys.which("wl-copy", .AllowScripts).is_some() && std.sys.which("wl-paste", .AllowScripts).is_some())
     }
     log.check("xdg-open (web search rows)", std.sys.which("xdg-open", .AllowScripts).is_some())
     log.check("notify-send (notices while hidden)", std.sys.which("notify-send", .AllowScripts).is_some())

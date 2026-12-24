@@ -109,7 +109,7 @@ priv fn launch_url(url: str) -> bool needs { std.sys.Process, xcast.ui.Desktop }
     }
 }
 
-priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
+priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let id = text(target.item, "id")
     if field(field(app.state.commands, id), "enabled").as_bool() == .Some(false) { fail Problem { message: "Command is disabled" } }
     let options = menu(target.item)
@@ -131,14 +131,14 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
         xcast.clips.perform(mut app.clips, target.item, target.action, confirmed)
     } else if provider.starts_with("native-") {
         native_action(app.dir, target.item, target.action, target.args, target.query, confirmed)
-    } else if confirmed {
-        xcast.catalog.perform_confirmed(target.item, target.action, target.args, target.query)
-    } else { xcast.catalog.perform(target.item, target.action, target.args, target.query) }
+    } else {
+        xcast.catalog.perform(target.item, target.action, target.args, target.query, confirmed) { app.window.clipboard_text() }
+    }
     if !result.is_object() { fail Problem { message: "Command failed or returned an invalid result" } }
     if !text(result, "error").is_empty() { fail Problem { message: text(result, "error") } }
     if result.get_view("prompt") is .Some(prompt) { return record_prompt(mut app, move target, prompt) }
     let copy = text(result, "copy")
-    if !copy.is_empty() && !xcast.ui.copy(copy) { fail Problem { message: "Clipboard unavailable" } }
+    if !copy.is_empty() && !app.window.copy_text(copy) { fail Problem { message: "Clipboard unavailable" } }
     let url = text(result, "url")
     if !url.is_empty() && !launch_url(url) { fail Problem { message: "Cannot open URL" } }
     if provider != "clipboard-history" && flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
@@ -154,7 +154,7 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     public_result.finish()
 }
 
-priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
+priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let target = lookup(app, data)?
     for key in ["action", "continuation"] {
         if data.get_view(key) is .Some(value) && !value.is_str() {
@@ -181,7 +181,7 @@ priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Val
     execute_target(mut app, move target, confirmed)?
 }
 
-priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
+priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let link = json(xcast.links.request("{\"op\":\"parse\",\"args\":[${std.json.encode(url)}]}"))
     if link.is_null() { return json(r#"{"unsupported":true}"#) }
     let pool = app.items.filter { item => field(field(app.state.commands, text(item, "id")), "enabled").as_bool() != .Some(false) }
@@ -191,7 +191,7 @@ priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.
     perform_request(mut app, request)?
 }
 
-priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
+priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let session = text(data, "session")
     match method {
         "system.healthPing" => .Null
@@ -199,7 +199,7 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
             let ms = (std.sys.Clock.now() - app.started) / 1000000
             json("{\"ready\":true,\"version\":\"0.1.0\",\"desktop\":\"blood\",\"appLibrary\":true,\"uptimeMs\":$ms,\"candidates\":${app.items.len()}}")
         }
-        "system.copyText" => { if !xcast.ui.copy(text(data, "text")) { fail Problem { message: "Cannot copy" } }; .Null }
+        "system.copyText" => { if !app.window.copy_text(text(data, "text")) { fail Problem { message: "Cannot copy" } }; .Null }
         "system.openUrl" => { if !launch_url(text(data, "url")) { fail Problem { message: "Cannot open URL" } }; .Null }
         "rootSearch.openSession" => {
             if app.sessions.len() >= 32 { fail Problem { message: "Too many result sessions" } }

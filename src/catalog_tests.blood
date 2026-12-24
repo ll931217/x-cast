@@ -8,12 +8,12 @@ test "configured providers produce launchable rows and reject unknown actions" {
         let found = load(config)
         assert found.len() == 4
         assert text(found[0], "id") == "app:term"
-        assert text(perform(found[0], "copy-id", [], ""), "copy") == "term.desktop"
-        assert field(perform(found[1], "open", [], ""), "settings").as_bool() == .Some(true)
+        assert text(perform(found[0], "copy-id", [], "", false, { => .None }), "copy") == "term.desktop"
+        assert field(perform(found[1], "open", [], "", false, { => .None }), "settings").as_bool() == .Some(true)
         assert text(found[2], "id") == "quicklinks:search"
-        assert text(perform(found[2], "open", ["a/b"], ""), "url") == "https://example.org/a%2Fb"
-        assert text(perform(found[3], "copy", ["Ann"], ""), "copy") == "Hi Ann"
-        assert field(perform(found[3], "open", [], ""), "toast").is_object()
+        assert text(perform(found[2], "open", ["a/b"], "", false, { => .None }), "url") == "https://example.org/a%2Fb"
+        assert text(perform(found[3], "copy", ["Ann"], "", false, { => .None }), "copy") == "Hi Ann"
+        assert field(perform(found[3], "open", [], "", false, { => .None }), "toast").is_object()
     }
 }
 
@@ -26,10 +26,10 @@ test "file actions reject stale entries and honor the index limit across overlap
         let found: Vec<std.json.Value> = []
         index_files(mut found, parse(r#"{"roots":["/files","/files/doc"],"max_files":1}"#))
         assert found.len() == 1
-        assert text(perform(found[0], "open", [], ""), "url") == "file:///files/doc/a%20b"
-        assert text(perform(found[0], "copy", [], ""), "copy") == "/files/doc/a b"
+        assert text(perform(found[0], "open", [], "", false, { => .None }), "url") == "file:///files/doc/a%20b"
+        assert text(perform(found[0], "copy", [], "", false, { => .None }), "copy") == "/files/doc/a b"
         std.sys.Fs.remove("/files/doc/a b")?
-        assert field(perform(found[0], "open", [], ""), "toast").is_object()
+        assert field(perform(found[0], "open", [], "", false, { => .None }), "toast").is_object()
     }
 }
 
@@ -37,7 +37,7 @@ test "calculator only remembers copied answers and suppresses duplicate history"
     provide { xcast.ui.Desktop, std.sys.MemFs, std.sys.Env.Empty, std.sys.SystemProcess } {
         let first = answers("2+3", .Null)
         assert answers("3*4", .Null).len() == 1
-        assert text(perform(first[0], "copy-equation", [], ""), "copy") == "2+3 = 5"
+        assert text(perform(first[0], "copy-equation", [], "", false, { => .None }), "copy") == "2+3 = 5"
         assert answers("2+3", .Null).len() == 1
         let second = answers("3*4", .Null)
         assert second.len() == 2 && text(second[1], "title") == "5"

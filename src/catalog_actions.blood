@@ -73,13 +73,13 @@ priv fn calculate(data: std.json.Value, action: str) -> std.json.Value needs { s
 }
 
 // Resolve only requested values and only after the plugin validates arguments.
-priv fn snippet(input: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn snippet(input: str, clipboard: () -> Option<str>) -> std.json.Value needs { std.sys.Fs, std.sys.Process } {
     let first = parse(xcast.snippets.request("$input}"))
     if first.get_view("need").is_none() { return first }
     let needed = std.json.decode<Vec<str>>(field(first, "need").encode()) ?? return .Null
     let tokens = std.json.object()
     if needed.contains("clipboard") {
-        let value = xcast.ui.clipboard_text() ?? return failure("Could not read clipboard")
+        let value = clipboard() ?? return failure("Could not read clipboard")
         tokens.push("clipboard", .Str(value))
     }
     if needed.contains("uuid") {
@@ -96,9 +96,9 @@ priv fn snippet(input: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, s
     parse(xcast.snippets.request("$input,\"tokens\":${tokens.finish().encode()}}"))
 }
 
-priv fn expand(data: std.json.Value, args: Vec<str>, action: str, link: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn expand(data: std.json.Value, args: Vec<str>, action: str, link: bool, clipboard: () -> Option<str>) -> std.json.Value needs { std.sys.Fs, std.sys.Process } {
     let input = "{\"op\":\"expand\",\"data\":${data.encode()},\"values\":${std.json.encode(args)}"
-    let result = if link { parse(xcast.quicklinks.request("$input}")) } else { snippet(input) }
+    let result = if link { parse(xcast.quicklinks.request("$input}")) } else { snippet(input, clipboard) }
     if result.get_view("toast").is_some() { return result }
     let value = result.as_str() ?? return failure(text(result, "error"))
     if action == "copy" { return copied(value, if link { "Copied URL" } else { "Copied snippet" }, true) }
@@ -132,7 +132,7 @@ priv fn application(candidate: std.json.Value, action: str) -> std.json.Value ne
     failure("Could not launch application")
 }
 
-priv fn dispatch(candidate: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn perform(candidate: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool, clipboard: () -> Option<str>) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let allowed = false
     for item in actions(candidate) {
         if text(item, "id") == action { allowed = true }
@@ -155,17 +155,9 @@ priv fn dispatch(candidate: std.json.Value, action: str, args: Vec<str>, query: 
         "file-search" => file_action(id, data, action)
         "i3-windows" => focus(id, data)
         "emoji-picker" => parse(xcast.emoji.request("{\"op\":\"perform\",\"action\":\"copy\",\"enabled\":true,\"id\":${std.json.encode(id)},\"emoji\":${data.encode()}}"))
-        "quicklinks" => expand(data, args, action, true)
-        "snippets" => expand(data, args, action, false)
+        "quicklinks" => expand(data, args, action, true, clipboard)
+        "snippets" => expand(data, args, action, false, clipboard)
         "calculator" => calculate(data, action)
         _ => failure("Unknown provider")
     }
-}
-
-pub fn perform(candidate: std.json.Value, action: str, args: Vec<str>, query: str) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    dispatch(candidate, action, args, query, false)
-}
-
-pub fn perform_confirmed(candidate: std.json.Value, action: str, args: Vec<str>, query: str) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    dispatch(candidate, action, args, query, true)
 }
