@@ -7,6 +7,7 @@ priv struct Application {
     genericName: str
     keywords: Vec<str>
     icon: str
+    startupWMClass: str = ""
     exec: str
     terminal: bool
     noDisplay: bool = false
@@ -78,6 +79,7 @@ priv fn read_entry(path: str, id: str, desktops: Vec<str>) -> Option<Application
         id: id.clone(), name: keys.lookup("Name") ?? id.clone()
         genericName: keys.lookup("GenericName") ?? ""
         keywords: words.split(";").filter { word => !word.is_empty() }
+        startupWMClass: keys.lookup("StartupWMClass") ?? ""
         icon: keys.lookup("Icon") ?? "", exec: keys.lookup("Exec") ?? ""
         terminal: std.text.lower(keys.lookup("Terminal") ?? "") == "true"
     })

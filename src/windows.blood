@@ -7,6 +7,7 @@ priv struct Row {
     subtitle: str
     keywords: Vec<str>
     category: str
+    icon: str
     type_label: str
     data: Map<str, std.json.Value>
 }
@@ -47,6 +48,8 @@ priv fn window(node: std.json.Cursor, workspace: str) -> Option<Row> {
         id: "window-$id"
         title: node.str_or("name", "Untitled window") ?? "Untitled window"
         subtitle: "$app · $workspace"
+        // A window may suggest a themed icon, never a file to read.
+        icon: if app.contains("/") { "" } else { app.lower() }
         keywords: ["window", app, workspace.clone()]
         category: "i3-windows"
         type_label: "Window"
@@ -68,6 +71,7 @@ priv fn workspace(item: std.json.Cursor) -> Option<Row> {
         subtitle: output
         keywords: ["workspace", name]
         category: "i3-workspaces"
+        icon: "view-grid-symbolic"
         type_label: "Workspace"
         data
     })

@@ -87,6 +87,8 @@ priv fn capture(program: str, move args: Vec<str>) -> Option<str> needs { std.sy
 
 priv fn flatten(tree: std.json.Value, parent: u64, mut nodes: Vec<std.json.Value>) {
     if nodes.len() >= 20_000 || !tree.is_object() { return }
+    // Status bars live under dockarea nodes and cannot be focused as apps.
+    if text(tree, "type") == "dockarea" { return }
     let item = std.json.object()
     item.push("parent", std.json.Value.from_u64(parent))
     for key in ["type", "name", "window", "id", "window_properties", "app_id"] {

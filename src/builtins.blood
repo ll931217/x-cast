@@ -16,6 +16,7 @@ priv struct Application {
     typeLabel: str = "Application"
     appId: str
     iconName: str
+    startupWMClass: str
     rootSearch: Visibility = Visibility { when: "always" }
 }
 
@@ -66,6 +67,7 @@ priv fn application(entry: std.json.Value) -> Application {
         bundleId: id.clone()
         appId: move id
         iconName: field(entry, "icon")
+        startupWMClass: field(entry, "startupWMClass")
     }
 }
 

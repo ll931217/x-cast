@@ -7,9 +7,47 @@ priv fn sync_clips(mut app: Launcher) {
     for item in xcast.clips.candidates(app.clips) { app.items.push(item.clone()) }
 }
 
+// Resolve i3 classes against the same desktop files used for launch results.
+// Keep the focus payload untouched. Only desktop entries can supply file paths.
+priv fn window_icons(mut items: Vec<std.json.Value>) {
+    let classes = Map.new<str, str>()
+    let names = Map.new<str, str>()
+    let windows: Vec<u64> = []
+    for i in 0..items.len() {
+        match text(items[i], "provider") {
+            "apps" => {
+                let item = items[i]
+                let icon = text(item, "iconName")
+                if icon.is_empty() { continue }
+                let class_name = text(item, "startupWMClass").lower()
+                if !class_name.is_empty() { classes.insert(class_name, icon.clone()) }
+                names.insert(text(item, "appId").lower(), icon.clone())
+                names.insert(text(item, "title").lower(), icon)
+            }
+            "i3-windows" => { if text(items[i], "category") == "i3-windows" { windows.push(i) } }
+            _ => {}
+        }
+    }
+    for i in windows {
+        let key = text(items[i], "iconName")
+        let icon = classes.lookup(key) ?? names.lookup(key) ?? names.lookup(text(items[i], "title").lower()) ?? continue
+        items[i] = put(items[i], "iconName", .Str(icon))
+    }
+}
+
+test "i3 window icons prefer StartupWMClass then desktop ID without changing focus targets" {
+    let items = rows(json(r#"[{"provider":"apps","appId":"browser","title":"Web","startupWMClass":"org.Example","iconName":"/opt/app/browser.png"},{"provider":"i3-windows","category":"i3-windows","iconName":"org.example","data":{"id":42,"kind":"window"}},{"provider":"i3-windows","category":"i3-windows","iconName":"browser"},{"provider":"i3-windows","category":"i3-workspaces","iconName":"view-grid-symbolic"}]"#))
+    window_icons(mut items)
+    assert text(items[1], "iconName") == "/opt/app/browser.png"
+    assert field(items[1], "data") == json(r#"{"id":42,"kind":"window"}"#)
+    assert text(items[2], "iconName") == "/opt/app/browser.png"
+    assert text(items[3], "iconName") == "view-grid-symbolic"
+}
+
 priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } {
     app.items = xcast.catalog.load(app.state.config)
     plugins(app.dir, mut app.items)
+    window_icons(mut app.items)
     sync_clips(mut app)
     app.sessions.clear()
     app.pending = Target {}
@@ -28,6 +66,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
         }
     }
     for item in xcast.catalog.refresh(app.state.config) { app.items.push(item.clone()) }
+    window_icons(mut app.items)
     sync_clips(mut app)
 }
 
