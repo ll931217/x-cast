@@ -1,0 +1,51 @@
+namespace xcast.execution
+
+test "a continuation must keep its original target kind and value" {
+    assert request(r#"{"op":"start","target":{"ref":"a"},"previous":{"ref":"a"}}"#).contains(r#""primary":false"#)
+    for target in [r#"{"id":"a"}"#, r#"{"ref":"b"}"#, r#"{"id":"a","ref":"a"}"#, r#"{"ref":""}"#, "{}"] {
+        let reply = request("{\"op\":\"start\",\"target\":$target,\"previous\":{\"ref\":\"a\"}}")
+        assert reply.contains("error")
+    }
+}
+
+test "only the first primary action can be chosen implicitly" {
+    let plan = select_action(std.json.Value.parse(r#"{"args":[],"actions":[{"id":"open"},{"id":"delete"}]}"#)?)?
+    assert plan.action == "open" && !plan.explicit && !plan.confirmed
+    assert request(r#"{"op":"select","args":[],"actions":[]}"#).contains("No primary action")
+    assert request(r#"{"op":"select","args":[42],"action":"run"}"#).contains("Expected argument strings")
+}
+
+test "confirmation is bound to action, arguments, and provider identity" {
+    let resume = r#"{"op":"select","args":["A"],"live":{"id":"one","provider":"p","sameIdentity":true},"previous":{"prompt":"confirmation","id":"one","provider":"p","action":"copy","args":["A"]}}"#
+    assert request(resume).contains(r#""confirmed":true"#)
+    assert request(resume.replace("confirmation", "arguments")).contains(r#""confirmed":false"#)
+    assert request(resume.replace(r#""live":"#, r#""action":"run","live":"#)).contains(r#""confirmed":false"#)
+    assert request(resume.replace(r#"["A"],"live""#, r#"["B"],"live""#)).contains(r#""confirmed":false"#)
+    assert request(resume.replace("true", "false")).contains("identity changed")
+}
+
+test "only generic actions bypass required arguments" {
+    let check = r#"{"op":"arguments","generic":false,"specs":[{"optional":true},{}],"args":[""]}"#
+    assert request(check).contains(r#""kind":"arguments""#)
+    assert request(check.replace("false", "true")) == "{}"
+    assert request(check.replace(r#"[""]"#, r#"["","given"]"#)) == "{}"
+}
+
+test "prompt state is bounded" {
+    assert request(r#"{"op":"prompt","sequence":417,"count":127}"#).contains("execution-417")
+    assert request(r#"{"op":"prompt","sequence":418,"count":128}"#).contains("Too many pending prompts")
+}
+
+test "generic fallback requires an explicit action and absent provider outcome" {
+    assert request(r#"{"op":"outcome","explicit":true}"#) == r#"{"generic":true}"#
+    assert request(r#"{"op":"outcome","explicit":false}"#).contains("primary action")
+    assert request(r#"{"op":"outcome","explicit":true,"outcome":null}"#).contains("error")
+}
+
+test "only a fully valid nonprompt outcome may record a visit" {
+    let check = r#"{"op":"outcome","outcome":{"visit":true,"toast":{"style":"success","title":"OK","actions":[{"title":"Copy","copy":"text"}]}}}"#
+    assert request(check) == r#"{"visit":true}"#
+    assert request(check.replace(r#""text""#, "null")).contains("Invalid toast action")
+    assert request(check.replace("success", "info")).contains("Invalid toast")
+    assert request(r#"{"op":"outcome","outcome":{"prompt":{"kind":"confirmation"},"visit":false}}"#).contains("Invalid prompt")
+}

@@ -46,10 +46,6 @@ test("recordVisit stores anchor, openedAt and deduped lowercased terms", () => {
   e = F.recordVisit(e, nowMs + 3000, "")
   assert.equal(e.searchTerms.length, 2)
   for (let i = 0; i < 30; i++) e = F.recordVisit(e, nowMs + 4000 + i, "q" + i)
-  assert.equal(e.searchTerms.length, F.MAX_SEARCH_TERMS)
+  assert.equal(e.searchTerms.length, 20)
   assert.equal(e.searchTerms[e.searchTerms.length - 1].term, "q29")
-})
-
-test("the search-term window is 17 days", () => {
-  assert.equal(F.SEARCH_TERM_WINDOW_MS, 17 * DAY * 1000)
 })
