@@ -4,8 +4,8 @@ Package {
     version: "0.1.0"
     entry: "xcast.main"
     ffi: Ffi {
-        symbols: ["gtk_*", "gdk_*", "g_*", "gdk_pixbuf_*", "xcast_*", "FcConfig*", "X*", "xcb_*", "free", "memcpy", "waitpid"]
-        linux: Link { libs: ["gtk-3", "gdk-3", "glib-2.0", "gobject-2.0", "fontconfig", "gdk_pixbuf-2.0", "X11", "Xrandr", "xcb", "xcb-xfixes"] }
+        symbols: ["g_*", "gdk_pixbuf_*", "xcast_*", "xcb_*", "free", "memcpy"]
+        linux: Link { libs: ["glib-2.0", "gobject-2.0", "gdk_pixbuf-2.0", "xcb", "xcb-xfixes"] }
     }
     deps: [
         Dep { name: "yaml" },

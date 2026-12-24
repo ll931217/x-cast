@@ -1,6 +1,6 @@
 namespace xcast
 
-priv fn paint(mut app: Launcher) needs { xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn paint(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
     let n = app.results.len()
     let count = if n == 0 { "" } else { "${app.selected + 1} / $n" }
     let root = app.mode == "root"
@@ -21,11 +21,11 @@ priv fn paint(mut app: Launcher) needs { xcast.ui.Gtk, xcast.ui.Desktop, ui.Wind
     app.window.render(app.results, app.selected, status)
 }
 
-priv fn style(mut app: Launcher) needs { xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn style(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
     app.window.style(app.state.theme, field(app.state.general, "uiZoom").as_f64() ?? 1.0)
 }
 
-priv fn preferences(mut app: Launcher) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn preferences(mut app: Launcher) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     let list: Vec<std.json.Value> = []
     for item in rows(json(xcast.schema.request(r#"{"op":"generalFields"}"#) ?? "[]")) {
         let current = field(app.state.general, text(item, "key"))
@@ -47,7 +47,7 @@ priv fn argument(app: Launcher) -> std.json.Value {
     specs.at(i.to_u64()) ?? .Null
 }
 
-priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     app.selected = 0
     if app.mode == "root" {
         app.query = app.input.clone()
@@ -87,7 +87,7 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
     paint(mut app)
 }
 
-priv fn panel(mut app: Launcher, mode: str, input: str, hint: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn panel(mut app: Launcher, mode: str, input: str, hint: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     app.input = input.clone()
     app.mode = mode.clone()
     app.notice = xcast.ui.Notice {}
@@ -95,13 +95,13 @@ priv fn panel(mut app: Launcher, mode: str, input: str, hint: str) needs { std.s
     update(mut app)
 }
 
-priv fn root_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn root_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     let q = app.query.clone()
     app.target = Target {}
     panel(mut app, "root", q, "Search apps and commands…")
 }
 
-priv fn dismiss(mut app: Launcher) needs { xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn dismiss(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
     app.resume_until = 0
     app.window.hide()
     app.window.input("", "", false)
@@ -114,7 +114,7 @@ priv fn dismiss(mut app: Launcher) needs { xcast.ui.Gtk, xcast.ui.Desktop, ui.Wi
     app.results.clear()
 }
 
-priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     if !app.window.shown() { return }
     let seconds = field(app.state.general, "popToRootTimeout").as_u64() ?? 90
     if seconds == 0 || (app.mode != "root" && app.mode != "settings" && app.mode != "filters") {
@@ -126,12 +126,12 @@ priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Gtk, xcast
     app.window.hide()
 }
 
-priv fn settings_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn settings_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     app.window.show(text(app.state.general, "windowPresentationMode"))
     panel(mut app, "settings", "", "Settings · Select a preference to change it")
 }
 
-priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     let prompt = field(result, "prompt")
     if !prompt.is_null() {
         app.target = app.pending.clone()
@@ -156,7 +156,7 @@ priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, s
     paint(mut app)
 }
 
-priv fn save_preference(mut app: Launcher, row: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn save_preference(mut app: Launcher, row: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if app.mode == "commands" {
         let patch = put(put(.Null, "commandId", field(row, "id")), "enabled", .Bool(text(row, "subtitle") == "Disabled"))
         let _ = service(mut app, "settings.updateCommandSettings", patch)?
@@ -180,7 +180,7 @@ priv fn save_preference(mut app: Launcher, row: std.json.Value) needs { std.sys.
     if index < app.results.len() { app.selected = index; paint(mut app) }
 }
 
-priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let row = app.results.get_cloned(app.selected) ?? std.json.Value.Null
     if row.is_null() && app.mode != "arguments" && app.mode != "alias" && app.mode != "confirmation" { return }
     match app.mode {
@@ -216,7 +216,7 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
     effect(mut app, result)
 }
 
-priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if event == 1000000 { dismiss(mut app); return }
     if event >= 1000100 {
         if app.mode == "confirmation" { return }

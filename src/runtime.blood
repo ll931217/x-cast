@@ -44,7 +44,7 @@ test "i3 window icons prefer StartupWMClass then desktop ID without changing foc
     assert text(items[3], "iconName") == "view-grid-symbolic"
 }
 
-priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } {
     app.items = xcast.catalog.load(app.state.config)
     plugins(app.dir, mut app.items)
     window_icons(mut app.items)
@@ -56,7 +56,7 @@ priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
 }
 
 // Keep file and emoji indexes intact while refreshing volatile desktop rows.
-priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } {
     let i = app.items.len()
     while i > 0 {
         i -= 1
@@ -70,7 +70,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
     sync_clips(mut app)
 }
 
-priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
         app.state = xcast.store.load()
@@ -113,7 +113,7 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     "{\"ok\":true,\"data\":${result.encode()}}"
 }
 
-priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } {
+priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } {
     let event = app.window.next()
     if !app.window.shown() {
         if app.resume_until != 0 && std.sys.Clock.now() >= app.resume_until { dismiss(mut app) }
@@ -143,9 +143,9 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
     }
 }
 
-priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let dir = std.path.parent(p.binary) ?? "."
-    let .Some(window) = xcast.ui.open("$dir/assets") else { fail Problem { message: "Cannot connect to the desktop display" } }
+    let .Some(window) = xcast.ui.open("$dir/assets") else { fail Problem { message: "Cannot open Blood UI. Check the desktop display and Vulkan driver." } }
     let .Some(server) = xcast.ipc.listen(p.socket) else { fail Problem { message: "Cannot listen on ${p.socket}" } }
     defer xcast.ipc.close(move server)
     let state = xcast.store.load()
