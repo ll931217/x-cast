@@ -1,0 +1,175 @@
+namespace xcast.settings
+
+priv struct Invalid { message: str }
+
+priv fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? .Null
+}
+
+priv fn text(obj: std.json.Value, key: str) -> str {
+    let .Some(value) = obj.get_view(key) else { return "" }
+    value.as_str() ?? ""
+}
+
+@derive(std.Json)
+priv struct Command {
+    id: str
+    title: str
+    typeLabel: str
+    provider: str
+    enabled: bool
+    alias: str
+    favorite: bool
+}
+
+priv fn list_commands(rows: Vec<std.json.Value>, commands: Map<str, std.json.Value>) -> Vec<Command> {
+    let items: Vec<Command> = []
+    for row in rows {
+        let id = text(row, "id")
+        let saved = commands.get(id) ?? .Null
+        items.push(Command {
+            id
+            title: text(row, "title")
+            typeLabel: text(row, "typeLabel")
+            provider: text(row, "provider")
+            enabled: field(saved, "enabled").as_bool() != .Some(false)
+            alias: text(saved, "alias")
+            favorite: field(saved, "favoriteOrder").is_number()
+        })
+    }
+    items
+}
+
+@derive(std.Json)
+priv struct Provider { id: str, commands: u64 }
+
+priv fn list_providers(order: Vec<str>, providers: Vec<str>) -> Vec<Provider> {
+    let counts = Map.new<str, u64>()
+    for id in providers {
+        let n = counts.get(id) ?? 0
+        counts.insert(id.clone(), n + 1)
+    }
+    let result: Vec<Provider> = []
+    for id in order { result.push(Provider { id: id.clone(), commands: counts.get(id) ?? 0 }) }
+    result
+}
+
+priv fn type_name(value: std.json.Value) -> str {
+    if value.is_bool() { return "boolean" }
+    if value.is_number() { return "number" }
+    if value.is_str() { return "string" }
+    "object"
+}
+
+// Validate the whole patch before telling the host to publish any change.
+// Config overrides apply only on read and never enter the stored document.
+priv fn general(input: std.json.Value) -> std.json.Value fails { Invalid } {
+    if field(input, "loaded").as_bool() != .Some(true) { fail Invalid { message: "settings not loaded" } }
+    if field(input, "readOnly").as_bool() == .Some(true) {
+        let why = text(input, "lastError")
+        let reason = if why.is_empty() { "written by a newer build" } else { why.clone() }
+        fail Invalid { message: "settings are read-only: $reason" }
+    }
+    let current = field(input, "current")
+    let patch = field(input, "patch")
+    if patch.is_array() && patch.len() > 0 { fail Invalid { message: "Unknown general setting 0" } }
+    if patch is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let value = current.get_view(key) ?? fail Invalid { message: "Unknown general setting $key" }
+            let expected = type_name(value)
+            if type_name(values.get(i)) != expected {
+                fail Invalid { message: "Setting $key must be a $expected" }
+            }
+        }
+    }
+    let result = std.json.object()
+    if current is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            result.push(key, patch.get(key) ?? values.get(i).clone())
+        }
+    }
+    result.finish()
+}
+
+// Match ECMAScript whitespace, including the byte order mark but not NEL.
+// The host provides full Unicode lowercase, which may expand one scalar.
+priv fn alias(raw: str) -> str fails { Invalid } {
+    let value = ""
+    let gap = false
+    for c in raw.chars() {
+        if c == 65279 || (c != 133 && std.text.is_whitespace(c)) {
+            gap = !value.is_empty()
+            continue
+        }
+        if gap { fail Invalid { message: "An alias cannot contain spaces" } }
+        std.text.push_scalar(mut value, c)
+    }
+    value
+}
+
+priv fn unique_alias(id: str, name: str, commands: std.json.Value, titles: std.json.Value) -> () fails { Invalid } {
+    if name.is_empty() { return }
+    if commands is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let other = keys.get(i)
+            if other == id || text(values.get(i), "alias") != name { continue }
+            let title = text(titles, other)
+            let label = if title.is_empty() { other.clone() } else { title.clone() }
+            fail Invalid { message: "Alias “$name” is already used by $label" }
+        }
+    }
+}
+
+priv fn meaningful(value: std.json.Value) -> bool {
+    !value.is_null() && value.as_str_view() != .Some("")
+}
+
+priv fn update_command(input: std.json.Value) -> std.json.Value fails { Invalid } {
+    let id = text(input, "id")
+    if field(input, "known").as_bool() != .Some(true) { fail Invalid { message: "Unknown command $id" } }
+    let commands = field(input, "commands")
+    let saved = field(commands, id)
+    let result = std.json.object()
+    let keep = false
+    if saved is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if (key == "alias" || key == "enabled") && input.get_view(key).is_some() { continue }
+            result.push(key, values.get(i))
+            if meaningful(values.get(i)) { keep = true }
+        }
+    }
+    if input.get_view("alias") is .Some(raw) {
+        if raw.is_str() {
+            let name = alias(raw.as_str_view() ?? "")?
+            unique_alias(id, name, commands, field(input, "titles"))?
+            if !name.is_empty() { keep = true }
+            result.push("alias", .Str(name))
+        }
+    }
+    if field(input, "enabled").as_bool() == .Some(false) {
+        result.push("enabled", .Bool(false))
+        keep = true
+    }
+    if !keep { return .Null }
+    result.finish()
+}
+
+priv fn dispatch(input: std.json.Cursor) -> str fails { std.json.Bad, Invalid } {
+    match input.field("op")?.as_str()? {
+        "listCommands" => std.json.encode(list_commands(input.field("rows")?.decode()?, input.field("commands")?.decode()?))
+        "listProviders" => std.json.encode(list_providers(input.field("order")?.decode()?, input.field("providers")?.decode()?))
+        "updateGeneralSettings" => "{\"general\":${general(input.decode()?)?.encode()}}"
+        "updateCommandSettings" => "{\"next\":${update_command(input.decode()?)?.encode()}}"
+        _ => fail Invalid { message: "Unknown settings operation" }
+    }
+}
+
+pub fn request(json: str) -> str {
+    try { dispatch(std.json.Cursor.new(json))? } catch {
+        Invalid { message } => "{\"error\":${std.json.encode(message)}}"
+        std.json.Bad { .. } => r#"{"error":"Invalid settings request"}"#
+    }
+}

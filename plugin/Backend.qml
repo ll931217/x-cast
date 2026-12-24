@@ -187,16 +187,33 @@ Item {
     })
   }
 
-  function updateCommand(id, mutator) {
+  function settingsRequest(payload) {
+    var result = JSON.parse(Quickshell.core("settings", JSON.stringify(payload)))
+    if (result.error) throw new Error(result.error)
+    return result
+  }
+
+  function updateCommand(id, patch, known) {
+    var commands = settingsStore.doc.commands
+    var titles = Object.create(null)
+    if (patch.alias) {
+      for (var key in commands) {
+        var candidate = backend.candidatesById[key]
+        if (candidate) titles[key] = candidate.title
+      }
+    }
+    // Use the JS engine for full Unicode casing and JS string coercion.
+    var next = backend.settingsRequest({
+      op: "updateCommandSettings", id: id, known: known, commands: commands, titles: titles,
+      alias: patch.alias === undefined ? undefined : (patch.alias ? String(patch.alias).toLowerCase() : null),
+      enabled: patch.enabled
+    }).next
     settingsStore.update(function(doc) {
-      var current = doc.commands[id] || {}
-      var next = mutator(JSON.parse(JSON.stringify(current)))
-      var empty = true
-      for (var k in next) if (next[k] !== null && next[k] !== undefined && next[k] !== "") empty = false
-      if (empty) delete doc.commands[id]
+      if (next === null) delete doc.commands[id]
       else doc.commands[id] = next
     })
     backend.emit("settings.commandSettingsChanged", { commandId: id })
+    return settingsStore.doc.commands[id] || {}
   }
 
   // One action on one row. Returns what the UI should do next:
@@ -232,13 +249,13 @@ Item {
       case "set-alias":
         return { push: { kind: "alias", commandId: id, title: "Alias for " + candidate.title, value: candidate.alias } }
       case "remove-alias":
-        backend.updateCommand(id, function(s) { delete s.alias; return s })
+        backend.updateCommand(id, { alias: null }, true)
         return { toast: { style: "success", title: "Alias removed" } }
       case "reset-ranking":
         frecencyStore.update(function(doc) { delete doc.items[id] })
         return { toast: { style: "success", title: "Ranking reset" } }
       case "disable":
-        backend.updateCommand(id, function(s) { s.enabled = false; return s })
+        backend.updateCommand(id, { enabled: false }, true)
         return { toast: { style: "success", title: candidate.title + " disabled" } }
     }
     throw new Error("Unknown action " + action)
@@ -298,32 +315,28 @@ Item {
         if (!settingsStore.loaded) throw new Error("settings not loaded")
         return backend.effectiveGeneral()
       },
-      // Partial update; only known keys with a matching type are accepted.
       updateGeneralSettings: function(data) {
-        if (!settingsStore.loaded) throw new Error("settings not loaded")
-        if (settingsStore.readOnly) throw new Error("settings are read-only: " + (settingsStore.lastError || "written by a newer build"))
-        var patch = data && typeof data === "object" ? data : {}
-        var current = settingsStore.doc.general
-        for (var key in patch) {
-          if (current[key] === undefined) throw new Error("Unknown general setting " + key)
-          if (typeof patch[key] !== typeof current[key]) throw new Error("Setting " + key + " must be a " + typeof current[key])
-        }
-        settingsStore.update(function(doc) { for (var k in patch) doc.general[k] = patch[k] })
+        var result = backend.settingsRequest({
+          op: "updateGeneralSettings", loaded: settingsStore.loaded, readOnly: settingsStore.readOnly,
+          lastError: settingsStore.lastError, current: settingsStore.loaded && settingsStore.doc.general, patch: data
+        })
+        settingsStore.update(function(doc) { doc.general = result.general })
         backend.emit("settings.generalSettingsChanged", settingsStore.doc.general)
         return settingsStore.doc.general
       },
-      // Every command including disabled ones, for the settings window.
+      // Keep opaque provider data out of the settings payload.
       listCommands: function() {
-        var commands = settingsStore.doc.commands
-        return backend.candidates.map(function(c) {
-          var s = commands[c.id] || {}
-          return { id: c.id, title: c.title, typeLabel: c.typeLabel || "", provider: c.provider || "",
-                   enabled: s.enabled !== false, alias: s.alias || "", favorite: typeof s.favoriteOrder === "number" }
+        return backend.settingsRequest({
+          op: "listCommands", commands: settingsStore.doc.commands,
+          rows: backend.candidates.map(function(c) {
+            return { id: c.id, title: c.title, typeLabel: c.typeLabel, provider: c.provider }
+          })
         })
       },
       listProviders: function() {
-        return backend.providerRegistry.order.map(function(id) {
-          return { id: id, commands: backend.candidates.filter(function(c) { return c.provider === id }).length }
+        return backend.settingsRequest({
+          op: "listProviders", order: backend.providerRegistry.order,
+          providers: backend.candidates.map(function(c) { return c.provider })
         })
       },
       getAllCommandSettings: function() { return settingsStore.doc.commands },
@@ -331,21 +344,7 @@ Item {
       // {commandId, alias?, enabled?}; null clears a field. [O name]
       updateCommandSettings: function(data) {
         var id = String(data && data.commandId || "")
-        if (!backend.candidatesById[id]) throw new Error("Unknown command " + id)
-        if (data.alias !== undefined && data.alias !== null) {
-          var alias = String(data.alias).trim().toLowerCase()
-          if (/\s/.test(alias)) throw new Error("An alias cannot contain spaces")
-          var commands = settingsStore.doc.commands
-          for (var other in commands) {
-            if (other !== id && commands[other].alias === alias && alias) throw new Error("Alias “" + alias + "” is already used by " + ((backend.candidatesById[other] || {}).title || other))
-          }
-        }
-        backend.updateCommand(id, function(s) {
-          if (data.alias !== undefined) { if (data.alias) s.alias = String(data.alias).trim().toLowerCase(); else delete s.alias }
-          if (data.enabled !== undefined) { if (data.enabled === false) s.enabled = false; else delete s.enabled }
-          return s
-        })
-        return settingsStore.doc.commands[id] || {}
+        return backend.updateCommand(id, data || {}, Object.prototype.hasOwnProperty.call(backend.candidatesById, id))
       }
     })
 

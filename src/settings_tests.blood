@@ -1,0 +1,49 @@
+namespace xcast.settings
+
+test "command list includes disabled rows and favorite order zero" {
+    let reply = request(r#"{"op":"listCommands","rows":[{"id":"a","title":"A","provider":"p"},{"id":"b","title":"B"}],"commands":{"a":{"enabled":false,"alias":"go","favoriteOrder":0}}}"#)
+    let rows = std.json.Cursor.new(reply).decode<Vec<Command>>()?
+    assert rows.len() == 2 && rows[0].id == "a" && rows[1].id == "b"
+    assert rows[0].alias == "go" && rows[0].favorite && !rows[0].enabled
+    assert rows[1].enabled && !rows[1].favorite && rows[1].typeLabel.is_empty()
+}
+
+test "provider counts preserve registration order and empty providers" {
+    let rows = list_providers(["c", "a", "b"], ["a", "b", "b", "other"])
+    assert rows[0].id == "c" && rows[0].commands == 0
+    assert rows[1].id == "a" && rows[1].commands == 1
+    assert rows[2].id == "b" && rows[2].commands == 2
+}
+
+test "general patches validate all fields and keep unmodified settings" {
+    let input = r#"{"op":"updateGeneralSettings","loaded":true,"current":{"windowMode":"expanded","uiZoom":1},"patch":{"windowMode":"compact","uiZoom":1.2}}"#
+    assert request(input) == r#"{"general":{"windowMode":"compact","uiZoom":1.2}}"#
+    assert request(input.replace(r#","uiZoom":1.2"#, "")).contains(r#""uiZoom":1}"#)
+    assert request(input.replace("1.2", "true")).contains("Setting uiZoom must be a number")
+    assert request(input.replace(r#""uiZoom":1.2"#, r#""unknown":true"#)).contains("Unknown general setting unknown")
+}
+
+test "general settings guard the store before validating patches" {
+    let input = r#"{"op":"updateGeneralSettings","loaded":true,"readOnly":true,"lastError":"broken","patch":{"unknown":true}}"#
+    assert request(input).contains("settings are read-only: broken")
+    assert request(input.replace("broken", "")).contains("settings are read-only: written by a newer build")
+    assert request(input.replace("true", "false")).contains("settings not loaded")
+}
+
+test "command edits preserve unrelated keys and clear default states" {
+    let input = r#"{"op":"updateCommandSettings","known":true,"id":"a","commands":{"a":{"alias":"test","enabled":false,"favoriteOrder":0}},"enabled":true,"alias":null}"#
+    assert request(input) == r#"{"next":{"favoriteOrder":0}}"#
+    assert request(input.replace(r#","favoriteOrder":0"#, "")) == r#"{"next":null}"#
+    assert request(input.replace("true", "false")).contains("Unknown command a")
+    let update = r#"{"op":"updateCommandSettings","known":true,"id":"a","commands":{},"enabled":false,"alias":"  go  "}"#
+    assert request(update) == r#"{"next":{"alias":"go","enabled":false}}"#
+}
+
+test "aliases reject interior whitespace and collisions with active and missing commands" {
+    let input = r#"{"op":"updateCommandSettings","id":"a","known":true,"commands":{"b":{"alias":"go"}},"titles":{"b":"Browser"},"alias":"go"}"#
+    assert request(input).contains("Alias “go” is already used by Browser")
+    assert request(input.replace("Browser", "")).contains("Alias “go” is already used by b")
+    assert request(input.replace("go", "a　b")).contains("An alias cannot contain spaces")
+    assert request(input.replace(r#""id":"a""#, r#""id":"b""#)) == r#"{"next":{"alias":"go"}}"#
+    assert alias(" foo　")? == "foo"
+}
