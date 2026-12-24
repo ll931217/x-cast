@@ -83,7 +83,7 @@ priv fn snapshots(bin: str) needs { std.sys.Process }
     let _ = rpc(bin, "rootSearch.closeSession", "{\"session\":$session}", true)?
 }
 
-priv fn checks(bin: str, pid: u32) needs { std.sys.Process, std.sys.Clock }
+priv fn checks(bin: str, pid: u32, home: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs }
     fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
     catalog(bin)?
     let _ = cli(bin, ["search", "replace this query"])?
@@ -93,6 +93,23 @@ priv fn checks(bin: str, pid: u32) needs { std.sys.Process, std.sys.Clock }
     let value = rpc(bin, "rootSearch.performAction", r#"{"id":"snippets:hello"}"#, true)?
     if value.get_view("copy").is_some() { fail Problem { message: "Private snippet leaked in RPC response" } }
     clipboard("Hi 42")?
+    // The panel is hidden. Another client takes ownership, then the snippet
+    // must read that offer and serve the expanded result back to a new client.
+    let sample = "你好 🩸\nsecond line\n"
+    std.sys.write_text("$home/selection", sample)?
+    let cmd = std.sys.command("xclip")
+    cmd.args = ["-selection", "clipboard", "-quiet", "-in", "$home/selection"]
+    let owner = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    defer std.sys.IoChild.abort(move owner)
+    clipboard(sample)?
+    let _ = rpc(bin, "rootSearch.performAction", r#"{"id":"snippets:hello"}"#, true)?
+    clipboard("Hi $sample")?
+    let _ = rpc(bin, "system.copyText", r#"{"text":"copy via IPC"}"#, true)?
+    clipboard("copy via IPC")?
+    let _ = rpc(bin, "system.copyText", r#"{"text":"reject\u0000me"}"#, false)?
+    clipboard("copy via IPC")?
     snapshots(bin)?
     clipboard("Hello, world!")?
 }
