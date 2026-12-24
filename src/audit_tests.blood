@@ -1,0 +1,63 @@
+namespace xcast.audit
+
+priv const EXAMPLE: str = r#"{"op":"extension","directory":"sample","manifest":{"commands":[{"name":"run","preferences":[{"required":true,"name":"token"}]},{"name":"bg","mode":"no-view"}],"dependencies":{"react":"1","@vicinae/api":"1","fuse.js":"1"},"preferences":[{"required":true}]},"files":["license.txt","COPYING","README"],"sources":[],"support":{"exports":[],"props":{}}}"#
+
+test "manifest inventory defaults, preferences, licenses and mode blockers" {
+    let entry = extension(std.json.Cursor.new(EXAMPLE))?
+    assert entry.name.as_str_view() == .Some("sample")
+    assert entry.license.is_null()
+    assert entry.commands[0].mode == "view"
+    assert entry.required_preferences == ["?", "token"]
+    assert entry.dependencies_to_review == ["fuse.js"]
+    assert entry.license_files == ["COPYING", "license.txt"]
+    assert entry.blockers.unsupported_modes == ["no-view"]
+    assert entry.status == BLOCKED
+}
+
+test "SDK aliases do not leak across files or become components via type imports" {
+    let a = std.json.Cursor.new(r#"{"declarations":[{"module":"@vicinae/api","unnamed":false,"bindings":[{"name":"List","local":"L","typed":false},{"name":"Props","local":"P","typed":true}]}],"members":{"L":[".Item",".Item"]},"tags":[{"name":"L.Item","attrs":["icon"],"spread":true},{"name":"P","attrs":[],"spread":false}],"signals":["network"],"dynamic":true}"#)
+    let b = std.json.Cursor.new(r#"{"declarations":[],"members":{"L":[".Other"]},"tags":[{"name":"L.Other","attrs":["title"],"spread":false}],"signals":["network"],"dynamic":false}"#)
+    let inv = Inventory {}
+    collect(mut inv, a.decode()?)
+    collect(mut inv, b.decode()?)
+    assert sorted(inv.imports) == ["List"]
+    assert sorted(inv.types) == ["Props"]
+    assert sorted(inv.members) == ["List.Item"]
+    assert sorted(inv.props) == ["List.Item.icon"]
+    assert sorted(inv.signals) == ["network"]
+    assert sorted(inv.uncertainty) == ["dynamic import or require", "spread SDK component props"]
+}
+
+test "unknown components are distinct from unknown properties" {
+    let inv = Inventory {}
+    inv.imports.insert("List")
+    inv.components.insert("List.Item")
+    inv.components.insert("List.Other")
+    inv.props.insert("List.Item.icon")
+    inv.props.insert("List.Other.icon")
+    let support = std.json.Cursor.new(r#"{"exports":[],"props":{"List.Item":["title"]}}"#).decode<Support>()?
+    let result = blockers(inv, [], support)
+    assert result.missing_imports == ["List"]
+    assert result.missing_components == ["List.Other"]
+    assert result.unsupported_props == ["List.Item.icon"]
+}
+
+test "aggregate counts are per extension and ordered by frequency then name" {
+    let one = extension(std.json.Cursor.new(EXAMPLE))?
+    one.api_imports = ["A", "B", "C"]
+    one.blockers.missing_imports = ["A"]
+    one.environment_signals = ["network"]
+    let two = extension(std.json.Cursor.new(EXAMPLE.replace("no-view", "view")))?
+    assert two.status == UNPROVEN
+    two.api_imports = ["C"]
+    let result = summary([one, two])
+    assert result.extensions == 2 && result.named_api_imports == 4 && result.commands == 4
+    assert result.command_modes.encode() == r#"{"no-view":1,"view":3}"#
+    assert result.api_import_extension_counts.encode() == r#"{"C":2,"A":1,"B":1}"#
+    assert result.missing_import_extension_counts.encode() == r#"{"A":1}"#
+    assert result.extensions_with_environment_signals == 1 && result.extensions_with_static_blockers == 1
+}
+
+test "an empty catalog cannot produce a successful report" {
+    assert request(r#"{"op":"summary","extensions":[]}"#).contains("Expected catalog/extensions/*/package.json")
+}

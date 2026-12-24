@@ -5,10 +5,16 @@ import hashlib
 import json
 import re
 import subprocess
-from collections import Counter
+import sys
 from pathlib import Path
 
-API_MODULES = {"@vicinae/api", "@raycast/api"}
+# The CLI can be run from outside the checkout as a standalone script.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from host.native import invoke
+finally:
+    sys.path.pop(0)
+
 SOURCE_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
 TOKEN = re.compile(
     r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`'
@@ -113,108 +119,66 @@ def runtime_support(path):
     return {"exports": sorted(set(exports)), "props": props, "modes": ["view"]}
 
 
-def audit_extension(root, support):
-    manifest = json.loads((root / "package.json").read_text())
-    api_imports, type_imports, members, components = set(), set(), set(), set()
-    props, external, environment, uncertainty = set(), set(), set(), set()
-    source_files = sorted(
-        p
-        for p in (root / "src").rglob("*")
-        if p.suffix in SOURCE_SUFFIXES and p.is_file()
-    )
-    for path in source_files:
-        source = uncomment(path.read_text(errors="replace"))
-        aliases = {}
-        for module, bindings, remainder in imports(source):
-            if module not in API_MODULES:
-                if not module.startswith((".", "/")):
-                    external.add(module)
-                continue
-            if remainder:
-                uncertainty.add("non-named SDK import")
-            for original, local, typed in bindings:
-                (type_imports if typed else api_imports).add(original)
-                if not typed:
-                    aliases[local] = original
-        for local, original in aliases.items():
-            for match in re.finditer(
-                rf"\b{re.escape(local)}((?:\.[A-Za-z_$][\w$]*)+)", source
-            ):
-                members.add(original + match[1])
-        for tag, attributes, spread in jsx_tags(source):
-            base, *tail = tag.split(".")
-            if base not in aliases:
-                continue
-            component = ".".join([aliases[base], *tail])
-            components.add(component)
-            props.update(f"{component}.{attr}" for attr in attributes)
-            if spread:
-                uncertainty.add("spread SDK component props")
-        for label, pattern in {
-            "process/environment": r"\bprocess\.(?:env|platform|arch)\b",
-            "subprocess/system commands": r"(?:node:)?child_process|\b(?:execSync|execFile|spawnSync|spawn)\s*\(",
-            "filesystem": r"['\"](?:node:)?fs(?:/promises)?['\"]",
-            "network": r"\bfetch\s*\(|https?://|['\"](?:axios|node-fetch|got|undici)['\"]",
-            "D-Bus": r"dbus|DBus",
-        }.items():
-            if re.search(pattern, source):
-                environment.add(label)
-        if re.search(r"\brequire\s*\(|\bimport\s*\(", source):
-            uncertainty.add("dynamic import or require")
-    missing_imports = sorted(api_imports - set(support["exports"]))
-    missing_components = sorted(components - set(support["props"]))
-    missing_props = sorted(
-        prop
-        for prop in props
-        if (component := prop.rsplit(".", 1)[0]) in support["props"]
-        and prop.rsplit(".", 1)[1] not in support["props"][component]
-    )
-    commands = manifest.get("commands", [])
-    unsupported_modes = sorted(
-        {c.get("mode", "view") for c in commands} - set(support.get("modes", ["view"]))
-    )
-    dependencies = sorted(
-        set(manifest.get("dependencies", {})) - API_MODULES - {"react", "react-dom"}
-    )
-    required_preferences = sorted(
-        p.get("name", "?")
-        for p in manifest.get("preferences", [])
-        + [p for c in commands for p in c.get("preferences", [])]
-        if p.get("required")
-    )
-    blockers = {
-        "missing_imports": missing_imports,
-        "missing_components": missing_components,
-        "unsupported_props": missing_props,
-        "unsupported_modes": unsupported_modes,
-    }
+ENVIRONMENT = {
+    "process/environment": r"\bprocess\.(?:env|platform|arch)\b",
+    "subprocess/system commands": r"(?:node:)?child_process|\b(?:execSync|execFile|spawnSync|spawn)\s*\(",
+    "filesystem": r"['\"](?:node:)?fs(?:/promises)?['\"]",
+    "network": r"\bfetch\s*\(|https?://|['\"](?:axios|node-fetch|got|undici)['\"]",
+    "D-Bus": r"dbus|DBus",
+}
+
+
+def scan_source(path):
+    """Extract syntax only. Blood resolves aliases and SDK usage per source file."""
+    source = uncomment(path.read_text(errors="replace"))
+    declarations = []
+    members = {}
+    for module, bindings, remainder in imports(source):
+        declarations.append(
+            {
+                "module": module,
+                "unnamed": bool(remainder),
+                "bindings": [
+                    {"name": name, "local": local, "typed": typed}
+                    for name, local, typed in bindings
+                ],
+            }
+        )
+        for _, local, typed in bindings:
+            if not typed and local not in members:
+                members[local] = re.findall(
+                    rf"\b{re.escape(local)}((?:\.[A-Za-z_$][\w$]*)+)", source
+                )
     return {
-        "directory": root.name,
-        "name": manifest.get("name", root.name),
-        "license": manifest.get("license"),
-        "license_files": sorted(
-            p.name
-            for p in root.iterdir()
-            if p.name.upper().startswith(("LICENSE", "COPYING"))
-        ),
-        "commands": [
-            {"name": c.get("name"), "mode": c.get("mode", "view")} for c in commands
+        "declarations": declarations,
+        "members": members,
+        "tags": [
+            {"name": name, "attrs": sorted(attrs), "spread": spread}
+            for name, attrs, spread in jsx_tags(source)
         ],
-        "source_files": len(source_files),
-        "api_imports": sorted(api_imports),
-        "type_imports": sorted(type_imports),
-        "api_member_uses": sorted(members),
-        "component_props": sorted(props),
-        "external_imports": sorted(external),
-        "dependencies_to_review": dependencies,
-        "environment_signals": sorted(environment),
-        "required_preferences": required_preferences,
-        "blockers": blockers,
-        "uncertainty": sorted(uncertainty),
-        "status": "static-blockers"
-        if any(blockers.values())
-        else "no-detected-static-blockers-NOT-runtime-proof",
+        "signals": [
+            key for key, pattern in ENVIRONMENT.items() if re.search(pattern, source)
+        ],
+        "dynamic": bool(re.search(r"\brequire\s*\(|\bimport\s*\(", source)),
     }
+
+
+def audit_extension(root, support):
+    return invoke(
+        "audit",
+        {
+            "op": "extension",
+            "support": support,
+            "directory": root.name,
+            "manifest": json.loads((root / "package.json").read_text()),
+            "files": [p.name for p in root.iterdir()],
+            "sources": [
+                scan_source(p)
+                for p in sorted((root / "src").rglob("*"))
+                if p.suffix in SOURCE_SUFFIXES and p.is_file()
+            ],
+        },
+    )
 
 
 def audit(catalog, support):
@@ -222,48 +186,17 @@ def audit(catalog, support):
         audit_extension(p.parent, support)
         for p in sorted((catalog / "extensions").glob("*/package.json"))
     ]
-    if not extensions:
-        raise ValueError("Expected catalog/extensions/*/package.json")
+    result = invoke("audit", {"op": "summary", "extensions": extensions})
     commit = subprocess.run(
         ["git", "-C", str(catalog), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
         check=False,
     )
-    counts = Counter(api for e in extensions for api in e["api_imports"])
-    missing = Counter(
-        api for e in extensions for api in e["blockers"]["missing_imports"]
-    )
-    modes = Counter(c["mode"] for e in extensions for c in e["commands"])
     return {
-        "audit_kind": "STATIC source text inventory; NOT compilation, execution, security review or compatibility proof",
+        **result,
         "source_commit": commit.stdout.strip() if commit.returncode == 0 else None,
         "support": support,
-        "limitations": [
-            "Regex/brace scanning, not TypeScript parsing; comments in regex literals and template interpolation may confuse it.",
-            "All src files included (even unreachable scripts); no dependency graph or transitive package audit.",
-            "Members are inventory only: exported namespace does not prove member/enum semantics or valid prop values.",
-            "Computed access, namespace imports, re-exports, dynamic code and spread props need manual inspection.",
-            "Environment signals include URL literals; absence does not prove independence or safety.",
-        ],
-        "summary": {
-            "extensions": len(extensions),
-            "commands": sum(modes.values()),
-            "command_modes": dict(sorted(modes.items())),
-            "named_api_imports": sum(len(e["api_imports"]) for e in extensions),
-            "api_import_extension_counts": dict(
-                sorted(counts.items(), key=lambda x: (-x[1], x[0]))
-            ),
-            "missing_import_extension_counts": dict(
-                sorted(missing.items(), key=lambda x: (-x[1], x[0]))
-            ),
-            "extensions_with_environment_signals": sum(
-                bool(e["environment_signals"]) for e in extensions
-            ),
-            "extensions_with_static_blockers": sum(
-                e["status"] == "static-blockers" for e in extensions
-            ),
-        },
         "extensions": extensions,
     }
 
