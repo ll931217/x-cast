@@ -1,0 +1,99 @@
+namespace xcast.convert
+
+test "Raycast no-view clipboard preserves Unicode and argument operations" {
+    let source = r##"import { Clipboard, showHUD as hud, type LaunchProps, closeMainWindow } from "@raycast/api";
+        export default async function Command(props: LaunchProps<{name: string}>): Promise<void> {
+            const greet = "Hi" + ' 👋 ';
+            await Clipboard.copy(`${greet}${props.arguments.name.trim().toUpperCase()}!\n$5`);
+            await hud('Copied!');
+            await closeMainWindow();
+        }"##
+    let result = script(source, "@raycast/api", ["name"])
+    assert result.reason == ""
+    let effect = result.items[0].actions[0]
+    assert effect.copy.len() == 4
+    assert effect.copy[0].text == "Hi" && effect.copy[1].text == " 👋 "
+    assert effect.copy[2].arg == "name" && effect.copy[2].ops == ["trim", "upper"]
+    assert effect.copy[3].text == "!\n$5" && effect.hud[0].text == "Copied!"
+}
+
+test "Vicinae imports, aliases, destructuring and URI components" {
+    let source = r##"import { open as browse } from '@vicinae/api'
+        const base = 'https://example.com/?q='
+        export default async function ({arguments: args}: LaunchProps<Arguments.Search>) {
+            /* await Clipboard.copy('ignored') */
+            const {query: q} = args
+            return browse(base + encodeURIComponent(q.toLowerCase()))
+        }"##
+    let result = script(source, "@vicinae/api", ["query"])
+    assert result.reason == ""
+    let url = result.items[0].actions[0].url
+    assert url.len() == 2 && url[0].text == "https://example.com/?q="
+    assert url[1].arg == "query" && url[1].ops == ["lower", "encode"]
+}
+
+test "nested argument destructuring and escaped literals remain data" {
+    let source = r##"import { showHUD } from "@raycast/api";
+        export default function({ arguments: { name } }) {
+            showHUD(`\u2764 \${literal} ${name}`)
+        }"##
+    let result = script(source, "@raycast/api", ["name"])
+    assert result.reason == ""
+    let parts = result.items[0].actions[0].hud
+    assert parts.len() == 2 && parts[0].text == r"❤ ${literal} " && parts[1].arg == "name"
+}
+
+test "no-view port refuses partial translations and unsafe effects" {
+    let prefix = r#"import { Clipboard, open } from "@raycast/api"; export default async function Command(props) {"#
+    let separator = std.json.decode<str>(r#""\u2028""#)?
+    for body in [
+        "Clipboard.copy('ok'); // $separator extra()\n",
+        "await Clipboard.copy('ok'); await extra()",
+        "if (flag) Clipboard.copy('conditional')",
+        "Clipboard.copy(props.arguments.unknown)",
+        "Clipboard.copy('a'); Clipboard.copy('b')",
+        "Clipboard.copy(await fetch('https://example.org'))",
+        "Clipboard.copy('hi', { concealed: true })",
+        "const Clipboard = 'fake'; Clipboard.copy('test')",
+        r"Clipboard.copy(`${props.arguments.q.length}`)",
+        "Clipboard.copy('ok'); } injected(); {",
+        "/* Clipboard.copy('comment') */",
+        "open('file:///tmp/private')",
+        "Clipboard.copy('bad)",
+        "Clipboard.copy(((((((((((((((((((((((((((((((((((((((((('test')"
+    ] {
+        let result = script("$prefix$body}", "@raycast/api", ["q"])
+        assert result.items.is_empty() && !result.reason.is_empty()
+    }
+}
+
+test "GNOME action recognizes only a fixed program and a single literal panel" {
+    let source = r##"import { closeMainWindow } from "@vicinae/api";
+        import { spawn } from "node:child_process";
+        export default () => {
+            closeMainWindow();
+            spawn(`gnome-control-center`, ["wifi"]);
+        }"##
+    let result = script(source, "@vicinae/api", [])
+    assert result.reason == "" && result.items[0].actions[0].panel == "wifi"
+    for bad in [
+        source.replace("node:child_process", "@vicinae/api"),
+        source.replace("wifi", "--help"),
+        source.replace("wifi", "two words"),
+        source.replace("gnome-control-center", "sh"),
+        source.replace("gnome-control-center", r"gnome-control-center${extra}"),
+        source.replace("]", ", 'another']"),
+        source.replace("spawn(`", "spawn('gnome-control-center', ['mouse']); spawn(`")
+    ] {
+        assert !script(bad, "@vicinae/api", []).reason.is_empty()
+    }
+}
+
+test "URL calls can return directly but cannot follow a terminated return" {
+    let source = r##"import { open } from "@raycast/api";
+        export default function OpenDocs() { return open("https://example.org/docs"); }"##
+    let result = script(source, "@raycast/api", [])
+    assert result.reason == "" && result.items[0].actions[0].url[0].text == "https://example.org/docs"
+    assert !script(source.replace("return ", "return\n"), "@raycast/api", []).reason.is_empty()
+    assert script(source.replace("function OpenDocs()", "async () =>"), "@raycast/api", []).reason.is_empty()
+}

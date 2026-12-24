@@ -110,7 +110,7 @@ priv fn Jsx.keywords(mut p: Jsx) -> Vec<str> fails { JsxProblem } {
 
 // Only accept a complete module consisting of API imports and a pure list.
 // A rejected command must never expose an earlier item or partial action.
-pub fn view(source: str, api: str, args: Vec<str>) -> Port {
+priv fn view(source: str, api: str, args: Vec<str>) -> Port {
     if !args.is_empty() { return Port { reason: "static lists cannot use command arguments" } }
     if source.len() > 1024 * 1024 { return Port { reason: "JSX source exceeds 1 MiB" } }
     let parser = Jsx { source: source.clone() }

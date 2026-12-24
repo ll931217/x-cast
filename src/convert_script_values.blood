@@ -1,0 +1,94 @@
+namespace xcast.convert
+
+// Limit expansion over the whole module. Repeated const references can
+// otherwise grow exponentially even with a short source file.
+priv fn js_append(mut p: ScriptReader, mut out: Vec<Part>, parts: Vec<Part>) fails { ScriptError } {
+    for part in parts {
+        let size = part.text.len() + part.arg.len() + 64 + 16 * part.ops.len()
+        if size > p.budget || out.len() >= 256 { fail js_issue(p, "String expansion exceeds conversion limit") }
+        p.budget -= size
+        out.push(part.clone())
+    }
+}
+
+priv fn js_literal(mut p: ScriptReader, depth: u64) -> Vec<Part> fails { ScriptError } {
+    let quote = js_peek(p)
+    p.pos += 1
+    let parts: Vec<Part> = []
+    loop {
+        let text = js_chunk(mut p, quote)?
+        if !text.is_empty() { js_append(mut p, mut parts, [Part { text }])? }
+        if js_peek(p) == quote {
+            p.pos += 1
+            if parts.is_empty() { parts.push(Part {}) }
+            return parts
+        }
+        p.pos += 2
+        let value = js_expr(mut p, depth + 1)?
+        js_expect(mut p, "}")?
+        js_append(mut p, mut parts, value)?
+    }
+}
+
+priv fn js_transform(p: ScriptReader, mut parts: Vec<Part>, op: str) fails { ScriptError } {
+    if parts.len() != 1 || parts[0].ops.len() >= 8 { fail js_issue(p, "Transform requires one simple value") }
+    parts[0].ops.push(op.clone())
+}
+
+priv fn js_argument(p: ScriptReader, name: str) -> Vec<Part> fails { ScriptError } {
+    if !p.args.contains(name) { fail js_issue(p, "Unknown manifest argument '$name'") }
+    [Part { arg: name.clone() }]
+}
+
+priv fn js_argument_source(mut p: ScriptReader, name: str) fails { ScriptError } {
+    if p.props == name {
+        js_expect(mut p, ".")?
+        js_expect(mut p, "arguments")?
+    } else if p.arg_object != name { fail js_issue(p, "Unsupported variable '$name'") }
+}
+
+priv fn js_atom(mut p: ScriptReader, depth: u64) -> Vec<Part> fails { ScriptError } {
+    js_skip(mut p)?
+    let ch = js_peek(p)
+    if ch == '"' || ch == '\'' || ch == '`' { return js_literal(mut p, depth)? }
+    if js_take(mut p, "(")? {
+        let value = js_expr(mut p, depth+1)?
+        js_expect(mut p, ")")?
+        return value
+    }
+    let name = js_ident(mut p)?
+    if name == "encodeURIComponent" {
+        js_expect(mut p, "(")?
+        let value = js_expr(mut p, depth+1)?
+        js_expect(mut p, ")")?
+        js_transform(p, mut value, "encode")?
+        return value
+    }
+    if p.values.lookup(name) is .Some(value) { return value }
+    js_argument_source(mut p, name)?
+    js_expect(mut p, ".")?
+    let arg = js_ident(mut p)?
+    js_argument(p, arg)?
+}
+
+priv fn js_expr(mut p: ScriptReader, depth: u64 = 0) -> Vec<Part> fails { ScriptError } {
+    if depth > 16 { fail js_issue(p, "Expression nested too deeply") }
+    let parts: Vec<Part> = []
+    loop {
+        let value = js_atom(mut p, depth)?
+        while js_take(mut p, ".")? {
+            let method = js_ident(mut p)?
+            let op = match method {
+                "trim" => "trim"
+                "toUpperCase" => "upper"
+                "toLowerCase" => "lower"
+                _ => fail js_issue(p, "Unsupported string method '$method'")
+            }
+            js_expect(mut p, "(")?
+            js_expect(mut p, ")")?
+            js_transform(p, mut value, op)?
+        }
+        js_append(mut p, mut parts, value)?
+        if !js_take(mut p, "+")? { return parts }
+    }
+}

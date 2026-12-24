@@ -1,0 +1,219 @@
+namespace xcast.convert
+
+priv fn js_binding(mut p: ScriptReader) -> str fails { ScriptError } {
+    let key = js_ident(mut p)?
+    if key == "encodeURIComponent" || key == p.props || key == p.arg_object ||
+        p.values.contains(key) || p.symbols.contains(key) {
+        fail js_issue(p, "Unsupported shadowed binding '$key'")
+    }
+    key
+}
+
+priv fn js_import(mut p: ScriptReader) fails { ScriptError } {
+    let type_only = js_take(mut p, "type")?
+    let start = p.symbols.len()
+    js_expect(mut p, "{")?
+    while !js_take(mut p, "}")? {
+        let is_type = type_only || js_take(mut p, "type")?
+        let symbol = js_ident(mut p)?
+        let name = if js_take(mut p, "as")? { js_binding(mut p)? } else { symbol.clone() }
+        if p.symbols.contains(name) || name == "encodeURIComponent" { fail js_issue(p, "Ambiguous API import") }
+        p.symbols.insert(name, if is_type { "type" } else { symbol })
+        if !js_take(mut p, ",")? { js_expect(mut p, "}")?; break }
+    }
+    js_expect(mut p, "from")?
+    let module = js_module_name(mut p)?
+    if module == "node:child_process" {
+        if p.api != "@vicinae/api" || p.symbols.len() != start + 1 ||
+            p.symbols.keys_view()[start] != "spawn" || p.symbols.lookup("spawn") != .Some("spawn") {
+            fail js_issue(p, "Only a direct GNOME settings spawn import is supported")
+        }
+        p.symbols.insert("spawn", "gnome-panel")
+    } else if module != p.api { fail js_issue(p, "Unsupported module import") }
+    let _ = js_take(mut p, ";")?
+}
+
+// Accept type references and plain argument records. Do not skip arbitrary
+// syntax between a colon and a ')' as that could hide parameter defaults.
+priv fn js_type(mut p: ScriptReader, depth: u64 = 0) fails { ScriptError } {
+    if depth > 8 { fail js_issue(p, "Type annotation too deeply nested") }
+    if js_take(mut p, "{")? {
+        while !js_take(mut p, "}")? {
+            let _ = js_ident(mut p)?
+            let _ = js_take(mut p, "?")?
+            js_expect(mut p, ":")?
+            js_type(mut p, depth+1)?
+            let _ = js_take(mut p, ";")? || js_take(mut p, ",")?
+        }
+        return
+    }
+    let _ = js_ident(mut p)?
+    while js_take(mut p, ".")? { let _ = js_ident(mut p)? }
+    if js_take(mut p, "<")? {
+        js_type(mut p, depth+1)?
+        js_expect(mut p, ">")?
+    }
+}
+
+priv fn js_fields(mut p: ScriptReader) fails { ScriptError } {
+    while !js_take(mut p, "}")? {
+        let key = js_ident(mut p)?
+        let name = if js_take(mut p, ":")? { js_binding(mut p)? } else { key.clone() }
+        if name == p.props || name == p.arg_object || p.symbols.contains(name) ||
+            p.values.contains(name) || name == "encodeURIComponent" {
+            fail js_issue(p, "Conflicting argument binding '$name'")
+        }
+        let value = js_argument(p, key)?
+        p.values.insert(name, value)
+        if !js_take(mut p, ",")? { js_expect(mut p, "}")?; break }
+    }
+}
+
+priv fn js_parameters(mut p: ScriptReader) fails { ScriptError } {
+    js_expect(mut p, "(")?
+    if !js_take(mut p, ")")? {
+        if js_take(mut p, "{")? {
+            js_expect(mut p, "arguments")?
+            js_expect(mut p, ":")?
+            if js_take(mut p, "{")? { js_fields(mut p)? }
+            else { p.arg_object = js_binding(mut p)? }
+            let _ = js_take(mut p, ",")?
+            js_expect(mut p, "}")?
+        } else { p.props = js_binding(mut p)? }
+        if js_take(mut p, ":")? { js_type(mut p)? }
+        let _ = js_take(mut p, ",")?
+        js_expect(mut p, ")")?
+    }
+    if js_take(mut p, ":")? { js_type(mut p)? }
+}
+
+priv fn js_const(mut p: ScriptReader) fails { ScriptError } {
+    if js_take(mut p, "{")? {
+        js_fields(mut p)?
+        js_expect(mut p, "=")?
+        let name = js_ident(mut p)?
+        js_argument_source(mut p, name)?
+    } else {
+        let key = js_binding(mut p)?
+        if js_take(mut p, ":")? { js_expect(mut p, "string")? }
+        js_expect(mut p, "=")?
+        let parts = js_expr(mut p)?
+        p.values.insert(key, parts)
+    }
+    let _ = js_take(mut p, ";")?
+}
+
+// This is a closed application-specific translation, never an executable
+// or argv supplied to a generic subprocess action.
+priv fn js_panel(mut p: ScriptReader) -> str fails { ScriptError } {
+    js_skip(mut p)?
+    if js_peek(p) != '`' && js_peek(p) != '"' && js_peek(p) != '\'' { fail js_issue(p, "Expected literal GNOME executable") }
+    let program = js_peek(p)
+    p.pos += 1
+    if js_chunk(mut p, program)? != "gnome-control-center" || js_peek(p) != program {
+        fail js_issue(p, "Unsupported executable")
+    }
+    p.pos += 1
+    js_expect(mut p, ",")?
+    js_expect(mut p, "[")?
+    let panel = js_module_name(mut p)?
+    js_expect(mut p, "]")?
+    if panel.is_empty() || panel.starts_with("-") || panel.len() > 64 { fail js_issue(p, "Invalid GNOME panel") }
+    for ch in panel.chars() {
+        if ch != '-' && (ch < 'a' || ch > 'z') { fail js_issue(p, "Invalid GNOME panel") }
+    }
+    panel
+}
+
+priv fn js_call(mut p: ScriptReader, mut effect: Effect) fails { ScriptError } {
+    let _ = js_take(mut p, "await")?
+    let local = js_ident(mut p)?
+    let method = p.symbols.lookup(local) ?? fail js_issue(p, "Unsupported statement '$local'")
+    if method == "Clipboard" {
+        js_expect(mut p, ".")?
+        js_expect(mut p, "copy")?
+    }
+    js_expect(mut p, "(")?
+    if method == "gnome-panel" {
+        if !effect.panel.is_empty() || !effect.url.is_empty() || !effect.copy.is_empty() || !effect.hud.is_empty() {
+            fail js_issue(p, "GNOME panel must be the only action")
+        }
+        effect.panel = js_panel(mut p)?
+    } else if method != "closeMainWindow" {
+        if !effect.panel.is_empty() { fail js_issue(p, "GNOME panel must be the only action") }
+        let value = js_expr(mut p)?
+        if value.len() == 1 && value[0].arg.is_empty() && value[0].text.is_empty() {
+            fail js_issue(p, "Empty action value")
+        }
+        match method {
+            "Clipboard" => {
+                if !effect.copy.is_empty() || !effect.url.is_empty() { fail js_issue(p, "Multiple actions") }
+                effect.copy = move value
+            }
+            "open" => {
+                if !effect.copy.is_empty() || !effect.url.is_empty() { fail js_issue(p, "Multiple actions") }
+                if !value[0].ops.is_empty() || !(value[0].text.starts_with("https://") || value[0].text.starts_with("http://")) {
+                    fail js_issue(p, "Only HTTP(S) links with a literal scheme are supported")
+                }
+                effect.url = move value
+            }
+            "showHUD" => {
+                if !effect.hud.is_empty() { fail js_issue(p, "Multiple HUD messages") }
+                effect.hud = move value
+            }
+            _ => fail js_issue(p, "Unsupported API call '$method'")
+        }
+        let _ = js_take(mut p, ",")?
+    }
+    js_expect(mut p, ")")?
+    let _ = js_take(mut p, ";")?
+}
+
+priv fn js_module(mut p: ScriptReader) -> Effect fails { ScriptError } {
+    while js_take(mut p, "import")? { js_import(mut p)? }
+    while js_take(mut p, "const")? { js_const(mut p)? }
+    js_expect(mut p, "export")?
+    js_expect(mut p, "default")?
+    let _ = js_take(mut p, "async")?
+    let arrow = !js_take(mut p, "function")?
+    js_skip(mut p)?
+    if !arrow && js_peek(p) != '(' { let _ = js_binding(mut p)? }
+    js_parameters(mut p)?
+    if arrow { js_expect(mut p, "=>")? }
+    let effect = Effect {}
+    if js_take(mut p, "{")? {
+        while !js_take(mut p, "}")? {
+            if js_take(mut p, "const")? { js_const(mut p)?; continue }
+            let final = js_take(mut p, "return")?
+            if final {
+                let start = p.pos
+                js_skip(mut p)?
+                let gap = p.source[start..p.pos]
+                if gap.contains("\n") || gap.contains("\r") { fail js_issue(p, "Line break after return") }
+            }
+            js_call(mut p, mut effect)?
+            if final { js_expect(mut p, "}")?; break }
+        }
+    } else if arrow { js_call(mut p, mut effect)? }
+    else { fail js_issue(p, "Expected function body") }
+    let _ = js_take(mut p, ";")?
+    js_skip(mut p)?
+    if p.pos != p.source.len() { fail js_issue(p, "Unsupported trailing code") }
+    if effect.panel.is_empty() && effect.copy.is_empty() && effect.url.is_empty() && effect.hud.is_empty() {
+        fail js_issue(p, "No supported clipboard, URL or HUD action")
+    }
+    effect
+}
+
+priv fn script(source: str, api: str, args: Vec<str>) -> Port {
+    if source.len() > 524288 { return Port { reason: "Command source exceeds 512 KiB" } }
+    // U+2028 and U+2029 also end JavaScript line comments and trigger
+    // automatic semicolon insertion. Do not mistake following code for trivia.
+    for ch in source.chars() {
+        if ch == 0x2028 || ch == 0x2029 { return Port { reason: "Unsupported Unicode line separator" } }
+    }
+    if api != "@raycast/api" && api != "@vicinae/api" { return Port { reason: "Unknown extension API" } }
+    let reader = ScriptReader { source: source.clone(), api: api.clone(), args: args.clone() }
+    let effect = js_module(mut reader) catch { err => return Port { reason: err.reason } }
+    Port { items: [Item { actions: [effect] }] }
+}
