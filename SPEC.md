@@ -4,7 +4,7 @@
 **Target:** a clean-room, feature-equivalent launcher for **Arch Linux**, Wayland first (Hyprland → KDE → GNOME), with an X11 fallback.
 **Scope:** all Raycast features **except AI** (AI Chat, Quick AI, AI Commands, MCP, Screen Awareness, Browser-context-for-AI, "Ask X" commands, Dictate-to-AI, Remote).
 
-This file is the plan. Claude Code should read it first. The `reference/` folder holds the detailed evidence (verbatim schemas, method lists, wire formats), and this spec points into it by section.
+This document preserves the original design and research. Section 2.0 describes the current implementation. Earlier proposals throughout the rest of this document are historical. See [the setup guide](README.md) and [current feature limits](docs/feature-roadmap.md). Claude Code should read it first. The `reference/` folder holds the detailed evidence (verbatim schemas, method lists, wire formats), and this spec points into it by section.
 
 | File | Contents |
 |---|---|
@@ -71,11 +71,11 @@ Consequences for Linux:
 
 ## 2. Target architecture [D]
 
-### 2.0 Blood core and native Qt host [D, 2026-12-24]
+### 2.0 Native Blood launcher [D, 2026-12-24]
 
-The compiled `xcast` executable serves two roles. `bin/x-cast` invokes the CLI, which controls the PySide6 host through the existing local socket. The host starts a private `xcast core` child on first use. It sends one method name, a space and a JSON value per line over a socket pair. Each reply is one JSON value. The host serializes requests from Qt and background workers and starts a new child if the previous one exited.
+The Blood executable serves as the CLI and the desktop host. The CLI starts a single resident process on demand and uses a local Unix socket. The host owns the GTK 3 window, event loop, clipboard, display sessions, search, providers, execution and persistence. GTK calls use Blood FFI. The core diagnostic interface remains available for independent requests.
 
-Blood owns ranking, history, provider data normalization, command policy, settings, theme resolution and extension metadata. Provider changes replace the search catalog in batches. Filters and searches refer to the completed revision. If the child restarts, the Qt adapter resends the current catalog. The Qt host retains live callbacks, displayed result references, desktop operations and persistence. Python plugins and optional Node extensions retain their runtime APIs.
+The [native SDK](docs/plugins.md) uses versioned JSON over standard I/O. Only install trusted Blood packages. The host runs compiled ELF executables with the user's permissions. Legacy plugin runtimes are retired. User-supplied Script Commands remain external programs. Configuration and themes use YAML and the data store uses versioned JSON documents.
 
 #### Historical Quickshell design [D, 2026-10-19]
 

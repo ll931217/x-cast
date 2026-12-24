@@ -2,7 +2,7 @@
 
 Copy actions use GTK's regular clipboard. Paste the result in the destination
 application yourself. A snippet containing `{clipboard}` reads the clipboard
-through `xclip` when you run it, independently of history capture.
+through GTK when you run it, independently of history capture.
 
 ## Enable history
 

@@ -51,6 +51,6 @@ stacking policies.
   `setup hotkeys`.
 - GTK provides regular clipboard copy. Wayland may restrict clipboard access
   while the launcher lacks focus. The `{clipboard}` snippet placeholder uses
-  the X11 utility `xclip` and depends on XWayland clipboard sharing.
+  the same GTK clipboard as copy actions.
 - Check focus, remapping and cross-application paste in the target session.
   A successful ping only verifies communication with the host.

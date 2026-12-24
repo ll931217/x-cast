@@ -29,6 +29,13 @@ the previous `bindsym $mod+d` line when adding the binding. Reload i3 to
 activate it. For other desktops, bind the absolute path to `bin/x-cast toggle`
 in your shortcut settings. See [Wayland setup](docs/wayland.md).
 
+## Upgrading from the earlier host
+
+Stop the previous host before starting the new binary. Existing settings and
+history stay in the XDG directories. Python and React/Node plugins are no
+longer loaded. Port their commands with the [Blood SDK](docs/plugins.md).
+Script Commands remain ordinary executables and use their own interpreters.
+
 ## Keyboard
 
 | Keys | Action |
@@ -86,7 +93,7 @@ fallbacks:
   URL-encoded. `xdg-open` handles URLs and files. Omit `fallbacks` to use
   Google and DuckDuckGo, or set `fallbacks: []` to disable web search rows.
 - Snippets can include `{date}`, `{time}`, `{datetime}`, `{uuid}` and
-  `{clipboard}`. The clipboard placeholder uses `xclip`. See
+  `{clipboard}`. GTK reads the clipboard only when that placeholder is used or history capture is enabled. See
   [clipboard access and history](docs/clipboard.md).
 - Emoji search uses local Unicode or rofi-emoji data when available and a
   smaller built-in list otherwise. Switching windows and workspaces needs
