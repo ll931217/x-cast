@@ -32,9 +32,9 @@ Spec legend: **[O]** observed in Raycast, **[I]** inferred, **[D]** design decis
 - If the reference docs don't answer a question, choose a sensible value, mark it `[I]` or `[D]` in a code comment, and keep going. Raycast.app is not on the Omarchy machine. Re-running the reverse-engineering only works on the Mac where `/Applications/Raycast.app` lives.
 - The working name is **`x-cast`**: plugin id `typecraft.x-cast`, CLI `x-cast`, IPC target `x-cast`, layer namespace `x-cast`, URL scheme `x-cast://` (later). Also register `raycast://` for extension deep links (SPEC §5.5).
 
-## Architecture: a Qt host for X11 (i3)
+## Architecture with Blood and Qt
 
-`plugin/` is QML plus plain JS. `host/` runs it under PySide6 on any X11 window manager, with `host/qml/qs/*` and `host/qsshim.py` standing in for the Quickshell types `plugin/` imports. There is no Omarchy, Hyprland, Wayland or Quickshell dependency. **Keep dependencies near zero:** PySide6-Essentials and PyYAML (both in `pyproject.toml`, installed with `uv sync` into `.venv/`; `uv.lock` is locked against pypi.org, so run `uv lock --no-config` if your uv config points at a mirror) plus system `nc`, `xclip`, `xdg-open`, `notify-send`. Ask before adding more.
+`src/` holds the Blood CLI and application logic. Build with Blood 0.0.22 and Clang 16+ before running the launcher or its tests. `host/native.py` connects Qt to a private `xcast core` worker. `plugin/` is QML plus JavaScript adapters. `host/` runs it under PySide6 on any X11 window manager, with `host/qml/qs/*` and `host/qsshim.py` standing in for the Quickshell types `plugin/` imports. There is no Omarchy, Hyprland, Wayland or Quickshell dependency. **Keep dependencies near zero:** PySide6-Essentials and PyYAML (both in `pyproject.toml`, installed with `uv sync` into `.venv/`; `uv.lock` is locked against pypi.org, so run `uv lock --no-config` if your uv config points at a mirror) plus system `nc`, `xdg-open`, `notify-send`. Ask before adding more.
 
 Gotchas:
 - A Python `QQuickImageProvider` deadlocks (Qt loads images on its own thread while the main thread holds the GIL), so icons are `file://` URLs from `host/apps.py`.
@@ -46,18 +46,19 @@ Gotchas:
 
 ```
 SPEC.md, reference/      # the spec (Raycast behaviour); the Tauri/Node and Omarchy parts of it are history
+src/                     # Blood CLI, search, providers, settings, themes and extension policy
 plugin/                  # the launcher UI and backend, host-agnostic QML
   Launcher.qml           #   entry point: show/hide/toggle, ShellIpc "x-cast"
   Backend.qml            #   in-process backend: stores, method registry, actions
   ui/, services/         #   launcher window, rows, action panel; JsonStore
-  core/*.js              #   pure logic, no Qt imports, shared by QML and node tests (module.exports guard)
+  core/*.js              #   Qt callbacks, session state and adapters shared with Node tests
 host/                    # the X11 host
   main.py                #   app, QML engine, control socket
   qsshim.py              #   Quickshell API on plain Qt (Process, FileView, ...)
   apps.py                #   desktop entries, icon index, window placement
   userconfig.py          #   config.yaml and theme.yaml, live reload
   qml/qs/{Commons,Ui}    #   Style, Color, Util, ShellIpc, OverlayWindow, BorderSurface
-bin/x-cast               # bash CLI over the control socket
+bin/x-cast               # symlink to the compiled Blood executable ../xcast
 tests/*.test.js          # node --test unit tests for plugin/core
 tests/smoke.sh           # live check against the running host
 ```
@@ -67,7 +68,8 @@ Rules for `plugin/core/*.js`: one self-contained file per module (QML `import "x
 ## Commands
 
 ```sh
-node --test tests/*.test.js        # unit tests (a bare `tests/` directory argument fails on Node 24)
+blood test && blood check && blood lint && blood build
+node --test tests/*.test.js tests/*.test.mjs
 tests/smoke.sh                     # live checks: doctor, IPC, search, show latency
 bin/x-cast host                    # run the host in the foreground
 bin/x-cast setup i3                # symlink the CLI, bind $mod+d
@@ -75,7 +77,7 @@ bin/x-cast toggle | show | hide
 bin/x-cast call <method> [json]    # any backend method, e.g. system.info
 ```
 
-Options: `~/.config/x-cast/config.yaml` (behaviour, search fallbacks) and `theme.yaml` (colors, fonts). Both are written with defaults on first run and reload on save. `plugin/core/Schema.js` validates `config.yaml`; `host/qml/qs/Commons/{Color,Style}.qml` read `theme.yaml`.
+Options: `~/.config/x-cast/config.yaml` (behaviour, search fallbacks) and `theme.yaml` (colors, fonts). Both are written with defaults on first run and reload on save. `src/schema.blood` validates `config.yaml`; `host/qml/qs/Commons/{Color,Style}.qml` read `theme.yaml`.
 
 Testing on the live desktop: don't synthesize keystrokes (`xdotool`) unless the launcher is open and `xdotool getactivewindow` equals `xdotool search --class x-cast`. The window opens on the screen under the pointer.
 
@@ -100,12 +102,14 @@ and missing test tooling are in `.agents/skills/verify-changes/SKILL.md`.
 
 ## Status
 
+The Blood core now handles CLI operations, search, ranking, actions, settings, theme validation and provider policy. Qt, Python plugin hooks and the optional Node runtime still own their respective UI and runtime objects. The milestones below document earlier releases.
+
 Renamed **raylinux → oma-launcher → oma-cast** on 2026-10-19, then **oma-cast → x-cast** on 2026-10-20 when the X11/i3 host was added (CLI `x-cast`, socket `x-cast.sock`, XDG dirs `x-cast`). The root search icon is a Nerd Font glyph; `theme.yaml` picks the font.
 
 **Phase 1 (Quickshell build): done**, with the gaps listed below. **Phase 0: done.** Omarchy 4.0.0.alpha, Quickshell 0.3.2, Hyprland 0.56.2.
 
 Works:
-- **Root search** ported from ref 02 §4.2–4.6 (`core/Ranker.js`, `core/Frecency.js`, golden tests). Sections (`core/RootSearch.js`):
+- **Root search** ported from ref 02 §4.2–4.6 (`src/ranker.blood`, `src/history.blood`, golden tests). Sections (`core/RootSearch.js`):
   - empty root: Favorites, Suggestions (frecency > 1, top 6), Commands, Applications
   - query: Results, then `Use "<q>" with…` (Google, DuckDuckGo fallbacks)
 - **Providers:** apps from `shell.appLibrary`, the whole Omarchy menu (about 400 items, with breadcrumbs, guards, ✓ state and font/power-profile provider rows), and the built-in "Omarchy Menu".
@@ -139,7 +143,7 @@ Testing lesson: the query survives hide/show until pop-to-root. A live test must
 **x-cast on X11 (2026-10-20, branch `i3-x11-host`).** All Omarchy options are gone: no Omarchy menu provider, `omarchy-*` actions, Hyprland shortcut or manifest. App search, aliases, favorites, frecency, the action panel and `Ctrl+K` work as before. New: the PySide6 host, `$mod+d` binding via `x-cast setup i3`, `config.yaml` and `theme.yaml`.
 Plugins (2026-10-20): Python files in `~/.config/x-cast/plugins/*.py` and `host/plugins/` register providers (`host/plugins.py`, `plugin/core/{Providers,ExternalProvider}.js`, `docs/plugins.md`). Bundled (always loaded from `host/plugins/`): Script Commands and Calculator (`answers()` rows above the results). Also done: argument pills (Tab), vim motions, Ctrl+P type filter, Ctrl+T toast actions, settings window (`plugin/ui/SettingsWindow.qml`, `x-cast settings`). Tests: `node --test tests/*.test.js` and `uv run python -m unittest discover -s tests -p 'test_*.py'`.
 Plugins can be added, turned off and removed from the settings window (`PluginHost.install/remove/setEnabled`, state in `plugin-state.json`, `plugins: {id: {enabled: false}}` in config.yaml locks it).
-Also done: plugin dropdown filters (`filters()` + `category`), Script Commands inline mode and `needsConfirmation`, per-command hotkeys (`x-cast setup hotkeys`, `host/hotkeys.py`), `x-cast://` links and `x-cast import` (`host/rayconfig.py`, general settings only; encrypted exports refused to avoid an AES dependency), SIGTERM now flushes the stores.
+Also done: plugin dropdown filters (`filters()` + `category`), Script Commands inline mode and `needsConfirmation`, per-command hotkeys (`x-cast setup hotkeys`, `src/hotkeys.blood`), `x-cast://` links and `x-cast import` (`src/rayconfig.blood`, general settings only; encrypted exports refused to avoid an AES dependency), SIGTERM now flushes the stores.
 Appearance settings in `plugin/ui/ThemeSettingsPage.qml` stage palette, color, font, layout and Alacritty changes. `host/themes.py` validates, previews and atomically saves `theme.yaml`. Preview and persistence share the same resolution logic and check both the resolved path and file contents. Theme changes need `tests/test_themes.py` plus the offscreen Qt integration checks.
 Architecture deepening (2026-10-20): `core/Results.js` owns displayed snapshots; `core/Execution.js` shares action selection, prompts and visit accounting across rows, direct runs and links. QML still wires dependencies and owns presentation. For provider output, prompt or search-reference changes, read `docs/plugins.md`; verify JS/Python behavior plus `.venv/bin/python tests/qml-integration.py` (isolated offscreen Qt).
 Not done: importing quicklinks, snippets, notes and clipboard history from `.rayconfig` (x-cast has no such features), Raycast extensions behind `raycast://` links (no extension runtime; links resolve to local commands by slug, `plugin/core/Links.js`), a hotkey recorder in the settings window. Verified live on i3/xrdp: Enter-launch, `active-screen`, pills, filter, vim keys, toast actions, settings window. `plugin/core/Paths.js` still lists directories for later phases.

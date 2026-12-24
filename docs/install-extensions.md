@@ -74,7 +74,8 @@ expected value before extraction, but is not a signature or automatic trust chec
 
 ## Requirements, limits and errors
 
-- Python 3.11+, standard library only; no Python GUI dependencies are needed.
+- Run `blood build` in the project root to build the CLI and bundle validator.
+- The installer uses Python 3.11+ and the standard library for HTTPS and ZIP handling.
   The CLI prefers the project virtualenv, falling back to `python3`.
 - Linux with libc/kernel support for `renameat2`; unsupported systems fail safely.
 - ZIP only, stored or deflated entries, with a root manifest or a single
@@ -92,8 +93,9 @@ expected value before extraction, but is not a signature or automatic trust chec
 Offline verification:
 
 ```sh
+blood test src/bundles.blood && blood check && blood lint && blood build
 python3 -m unittest discover -s tests -p test_extension_install.py
 ruff check host/extension_install.py tests/test_extension_install.py
 python3 -m py_compile host/extension_install.py tests/test_extension_install.py
-bash -n bin/x-cast
+bin/x-cast extension install --help
 ```

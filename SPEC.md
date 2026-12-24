@@ -71,7 +71,13 @@ Consequences for Linux:
 
 ## 2. Target architecture [D]
 
-### 2.0 Quickshell build (current) [D, 2026-10-19]
+### 2.0 Blood core and native Qt host [D, 2026-12-24]
+
+The compiled `xcast` executable serves two roles. `bin/x-cast` invokes the CLI, which controls the PySide6 host through the existing local socket. The host starts a private `xcast core` child on first use. It sends one method name, a space and a JSON value per line over a socket pair. Each reply is one JSON value. The host serializes requests from Qt and background workers and starts a new child if the previous one exited.
+
+Blood owns ranking, history, provider data normalization, command policy, settings, theme resolution and extension metadata. Provider changes replace the search catalog in batches. Filters and searches refer to the completed revision. If the child restarts, the Qt adapter resends the current catalog. The Qt host retains live callbacks, displayed result references, desktop operations and persistence. Python plugins and optional Node extensions retain their runtime APIs.
+
+#### Historical Quickshell design [D, 2026-10-19]
 
 **This supersedes the Tauri + Node design below for Omarchy.** Omarchy's desktop (bar, menus, launcher, notifications, lock screen) runs in one long-lived Quickshell process, `omarchy-shell`, whose features are plugins. x-cast is one more plugin there, built the way Omarchy builds its own menu and emoji picker. The reasons:
 - **No external dependencies.** No Tauri, WebKitGTK, Node runtime, npm packages or native SQLite modules. It needs only what Omarchy already ships: Quickshell, Qt, bash, socat and Hyprland.

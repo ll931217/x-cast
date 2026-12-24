@@ -37,7 +37,7 @@ Six themes from `theme.yaml` (the palettes are in `docs/capture.sh`):
 
 ## Install
 
-Build the CLI with [Blood](https://github.com/anomalyco/blood) 0.0.22 and Clang 16 or newer. The Qt host still needs Python 3.11+, `nc` (netcat-openbsd), `xdg-open` and `notify-send`. Copy uses Qt's native clipboard on both X11 and Wayland.
+Build the CLI and search engine with [Blood](https://github.com/anomalyco/blood) 0.0.22 and Clang 16 or newer. The Qt host still needs Python 3.11+, `nc` (netcat-openbsd), `xdg-open` and `notify-send`. Copy uses Qt's native clipboard on both X11 and Wayland.
 
 ```sh
 git clone https://github.com/ll931217/x-cast.git && cd x-cast
@@ -125,13 +125,22 @@ x-cast doctor
 
 ## Develop
 
-The command line lives in `src/cli.blood`. Run `blood build` after changing it or pulling updates. The tracked `bin/x-cast` symlink points to the generated `xcast` executable at the repository root. Keep the executable there so it can find the virtual environment and host scripts when invoked from another directory.
+Run `blood build` after changing any Blood source or pulling updates. The tracked `bin/x-cast` symlink points to the generated `xcast` executable at the repository root. Keep the executable there so it can find the virtual environment and host scripts. Restart a running host after rebuilding so it picks up the new core.
+
+- `src/cli.blood` handles the command line, setup and communication with the desktop host.
+- `src/core.blood` dispatches requests for search, ranking, history, settings, themes, provider rows, actions and extension handling. The host runs one private `xcast core` process and replaces its candidate catalog when providers change. With clipboard history enabled, searchable text is part of that in-memory catalog.
+- `host/` runs PySide6, file watchers, desktop operations and Python plugins. `plugin/` holds the QML interface, live JavaScript callbacks and display sessions. `extensions/` provides the optional Node and React runtime for trusted extensions.
+
+Build before running the Python or Node tests. Both suites call the executable.
 
 ```sh
 blood test && blood check && blood lint && blood build
 node --test tests/*.test.js tests/*.test.mjs
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python tests/qml-integration.py  # isolated offscreen Qt; no live desktop needed
+.venv/bin/python tests/features-ui.py
+.venv/bin/python tests/extension-form-ui.py
+.venv/bin/python tests/extension-outcomes-ui.py
 tests/smoke.sh                # live check against the running host (shows and hides the window, never types)
 docs/capture.sh               # regenerate docs/screenshots with a throwaway host (types into the launcher after checking focus)
 ```

@@ -1,6 +1,6 @@
 ---
 name: verify-changes
-description: Verify Python providers, JS search logic, and native QML changes in x-cast.
+description: Verify the Blood core, Python providers, JavaScript adapters and native QML changes in x-cast.
 ---
 
 # Verify x-cast changes
@@ -8,13 +8,18 @@ description: Verify Python providers, JS search logic, and native QML changes in
 Use the repo's `.venv/bin/python`; dependencies are in `pyproject.toml`.
 The automatic handbook detector incorrectly suggests pytest: tests use unittest.
 
+Run `blood test && blood check && blood lint && blood build` from the repository root.
+The CLI and the Python, Node and Qt tests use the generated `xcast` executable.
+Rebuild it after editing Blood sources.
+
 1. Run changed Python test modules by name:
    `.venv/bin/python -m unittest discover -s tests -p 'test_<feature>.py'`.
 2. Before landing a phase run regressions:
    - `.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`
-   - `node --test tests/*.test.js`
+   - `node --test tests/*.test.js tests/*.test.mjs`
    - `.venv/bin/python tests/qml-integration.py` (isolated offscreen native Qt).
    - `.venv/bin/python tests/features-ui.py` (real TSX → native UI interaction).
+   - `.venv/bin/python tests/extension-form-ui.py` and `.venv/bin/python tests/extension-outcomes-ui.py`.
 3. Run `ruff check <changed-python-files>` and
    `ruff format --check <changed-python-files>`; preserve unrelated user changes.
 4. No static Python/JS type-checker is configured. Run
