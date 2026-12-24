@@ -1,0 +1,85 @@
+namespace xcast
+
+priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } {
+    app.items = xcast.catalog.load(app.state.config)
+    plugins(app.dir, mut app.items)
+    app.sessions.clear()
+    app.pending = Target {}
+    style(app)
+    if app.window.shown() { root_panel(mut app) }
+}
+
+priv fn handle(mut app: Launcher, line: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
+    if line == "ping" { return "ok" }
+    if line == "reload" {
+        app.state = xcast.store.load()
+        refresh(mut app)
+        return "ok"
+    }
+    if line == "hide" || (line == "toggle" && app.window.shown()) { dismiss(mut app); return "ok" }
+    if line == "settings" { settings_panel(mut app); return "ok" }
+    if line == "show" || line == "toggle" || line.starts_with("search ") || line == "search" {
+        app.query = std.text.strip_prefix(line, "search ") ?? ""
+        app.filter = ""
+        app.window.show()
+        root_panel(mut app)
+        return "ok"
+    }
+    let run_id = std.text.strip_prefix(line, "run ") ?? ""
+    let call = std.text.strip_prefix(line, "call ") ?? ""
+    let method = if !run_id.is_empty() { "rootSearch.performAction" } else { std.text.splitn(call, " ", 2)[0].clone() }
+    let payload = if (try std.text.split_once(call, " ")) is .Ok(parts) { parts.after.trim() } else { "" }
+    let data = if !run_id.is_empty() { put(.Null, "id", .Str(run_id)) }
+        else if payload.is_empty() { json("{}") }
+        else { std.json.Value.parse(payload) ?? fail Problem { message: "Invalid JSON payload" } }
+    let result = service(mut app, method, data)?
+    if method == "rootSearch.performAction" || method == "rootSearch.openLink" {
+        if result.get_view("prompt").is_some() && (line.starts_with("run ") || method == "rootSearch.openLink") {
+            effect(mut app, result)
+        } else if flag(result, "settings") { settings_panel(mut app) }
+        else if flag(result, "close") { dismiss(mut app) }
+    }
+    if method.starts_with("settings.update") || method == "rootSearch.performAction" {
+        style(app)
+        if app.window.shown() && app.mode == "root" { update(mut app) }
+    }
+    "{\"ok\":true,\"data\":${result.encode()}}"
+}
+
+priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } {
+    let event = app.window.next()
+    if !app.window.shown() { return }
+    if app.window.active() { app.focused = true }
+    else if app.focused && !flag(app.state.options, "keepVisibleOnFocusLoss") { dismiss(mut app); return }
+    let q = app.window.query()
+    if app.input != q {
+        app.notice = ""
+        app.input = q
+        update(mut app)
+    }
+    if event != 0 {
+        keypress(mut app, event) catch {
+            Problem { message } => { app.notice = message; paint(app) }
+        }
+    }
+}
+
+priv fn host(p: Paths) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
+    let .Some(window) = xcast.ui.open() else { fail Problem { message: "Cannot connect to the desktop display" } }
+    let .Some(server) = xcast.ipc.listen(p.socket) else { fail Problem { message: "Cannot listen on ${p.socket}" } }
+    defer xcast.ipc.close(move server)
+    let app = Launcher { window, started: std.sys.Clock.now(), dir: "${p.config}/native", state: xcast.store.load(), items: [] }
+    refresh(mut app)
+    loop {
+        tick(mut app)
+        if xcast.ipc.poll(mut server) is .Some(line) {
+            if line == "quit" { xcast.ipc.reply(mut server, "ok"); return 0 }
+            let reply = handle(mut app, line) catch {
+                Problem { message } => "{\"ok\":false,\"error\":${std.json.encode(message)}}"
+            }
+            xcast.ipc.reply(mut server, reply)
+        } else {
+            std.sys.Clock.sleep(std.time.millis(if app.window.shown() { 6 } else { 16 }))
+        }
+    }
+}

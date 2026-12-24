@@ -1,8 +1,7 @@
 namespace xcast
 
 priv struct Paths {
-    repo: str
-    python: str
+    binary: str
     socket: str
     config: str
     binding: str
@@ -21,17 +20,13 @@ priv fn paths() -> Paths needs { std.sys.Env, std.sys.Process } fails { std.sys.
     let data = env("XDG_DATA_HOME", "$home/.local/share")
     let runtime = env("XDG_RUNTIME_DIR", "/tmp")
     let binary = std.sys.Process.self_path()?
-    // A normal build lives at the package root. "blood run" uses the store.
-    let dir = std.path.parent(binary) ?? "."
-    let repo = std.text.strip_suffix(dir, "/.blood/store-main/run") ?? dir
     Paths {
-        python: "$repo/.venv/bin/python"
+        binary
         socket: "$runtime/x-cast.sock"
         config: env("X_CAST_CONFIG_DIR", "$config/x-cast")
         binding: "$config/i3/config"
         bin: "$home/.local/bin/x-cast"
         desktop: "$data/applications/x-cast-open.desktop"
-        repo
     }
 }
 
@@ -59,28 +54,8 @@ priv fn run(program: str, move args: Vec<str>) -> str needs { std.sys.Process } 
     result.stdout
 }
 
-// Replace the CLI so the foreground host receives signals directly.
-priv fn execute(program: str, move args: Vec<str>) needs { std.sys.Env, std.sys.ProcSys } fails { Problem } {
-    let argv: Vec<str> = [program.clone()]
-    for arg in args { argv.push(arg.clone()) }
-    std.sys.exec_replace(program, argv, std.sys.Env.snapshot()) catch {
-        std.os.Errno { code } => fail Problem { message: "cannot execute $program (errno $code)" }
-    }
-}
-
-priv fn ready(p: Paths) -> bool needs { std.sys.Process } {
-    succeeds("nc", ["-U", "-z", p.socket.clone()])
-}
-
-priv fn start(p: Paths) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
-    if std.sys.which(p.python, .BinaryOnly).is_none() {
-        fail Problem { message: "no ${p.python}; run: uv sync" }
-    }
-    // Qt removes stale sockets itself. Never remove an unrelated file.
-    if std.sys.Fs.exists(p.socket)? && !succeeds("test", ["-S", p.socket.clone()]) {
-        fail Problem { message: "not a socket: ${p.socket}" }
-    }
-    let cmd = command(p.python, ["${p.repo}/host/main.py"])
+priv fn start(p: Paths) needs { std.os.Libc, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let cmd = command(p.binary, ["host"])
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null,
         own_group: false, reset_sigpipe: true, detached: true
@@ -95,41 +70,20 @@ priv fn start(p: Paths) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.
     }
     for _ in 0..50 {
         std.sys.Clock.sleep(std.time.millis(100))
-        if ready(p) { return }
+        if xcast.ipc.ready(p.socket) { return }
     }
     fail Problem { message: "the host did not start; run 'x-cast host' to see why" }
 }
 
-priv fn exchange(p: Paths, request: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Problem } {
-    let cmd = command("nc", ["-U", "-q0", p.socket.clone()])
-    if request == "ping" { cmd.timeout_ns = 3_000_000_000 }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Capture, stderr: .Capture,
-        own_group: false, reset_sigpipe: true
-    })?
-    child.write_all("$request\n") catch {
-        e => {
-            std.sys.IoChild.abort(move child)
-            fail e
-        }
-    }
-    let result = std.sys.IoChild.close(move child)?
-    if result.status != .Code(0) { fail Problem { message: "socket request failed: ${result.stderr.trim()}" } }
-    result.stdout
-}
-
-priv fn ipc(p: Paths, request: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn ipc(p: Paths, request: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, Problem } {
     if request.contains("\n") || request.contains("\r") { fail Problem { message: "expected one line for the socket request" } }
-    if !ready(p) {
-        if std.sys.which("nc", .AllowScripts).is_none() {
-            fail Problem { message: "install openbsd-netcat to contact the host" }
-        }
+    if !xcast.ipc.ready(p.socket) {
         // Concurrent shortcuts must share a single host on cold start.
         std.sys.Fs.with_lock("${p.socket}.lock", .Exclusive) {
-            if !ready(p) { start(p)? }
+            if !xcast.ipc.ready(p.socket) { start(p)? }
         }?
     }
-    exchange(p, request)?
+    xcast.ipc.send(p.socket, request) ?? fail Problem { message: "Socket request failed" }
 }
 
 priv fn decode(text: str) -> str {
@@ -185,7 +139,7 @@ priv fn report(summary: xcast.rayconfig.Summary) -> str {
     text
 }
 
-priv fn import_settings(p: Paths, file: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem, std.json.Bad } {
+priv fn import_settings(p: Paths, file: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem, std.json.Bad } {
     if !succeeds("test", ["-f", file.clone()]) { fail Problem { message: "usage: x-cast import <file.rayconfig>" } }
     let summary = xcast.rayconfig.read(file) catch {
         xcast.rayconfig.Error { message } => fail Problem { message }
@@ -199,7 +153,7 @@ priv fn import_settings(p: Paths, file: str) -> str needs { std.sys.Process, std
     report(summary)
 }
 
-priv fn open_link(p: Paths, link: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem, std.json.Bad } {
+priv fn open_link(p: Paths, link: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem, std.json.Bad } {
     if link.ends_with(".rayconfig") && !link.starts_with("x-cast://") {
         if link.starts_with("file://") { return import_settings(p, decode(link[7..link.len()]))? }
         return import_settings(p, link)?
@@ -237,7 +191,7 @@ priv fn install_link(p: Paths) needs { std.sys.Fs, std.sys.Process } fails { std
     if std.sys.Fs.exists(p.bin)? && std.sys.Fs.stat(p.bin)?.kind != .Symlink {
         fail Problem { message: "refusing to replace ${p.bin}" }
     }
-    let _ = run("ln", ["-sfnT", "--", "${p.repo}/bin/x-cast", p.bin.clone()])?
+    let _ = run("ln", ["-sfnT", "--", p.binary.clone(), p.bin.clone()])?
 }
 
 priv fn with_binding(original: str, bin: str) -> str {
@@ -322,17 +276,13 @@ priv fn Diagnostics.check(mut log: Diagnostics, label: str, ok: bool) {
     log.text.push("  $mark  $label\n")
 }
 
-priv fn doctor(p: Paths) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn doctor(p: Paths) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let log = Diagnostics {}
     let display = env("WAYLAND_DISPLAY", env("DISPLAY", ""))
     log.check("desktop endpoint (WAYLAND_DISPLAY or DISPLAY set)", !display.is_empty())
-    log.check("python env at ${p.python} (uv sync)", std.sys.which(p.python, .BinaryOnly).is_some())
-    log.check("PySide6 and PyYAML import", succeeds(p.python, ["-c", "import PySide6, yaml"]))
-    log.check("nc (socket client)", std.sys.which("nc", .AllowScripts).is_some())
     log.check("xdg-open (web search rows)", std.sys.which("xdg-open", .AllowScripts).is_some())
-    log.check("native Qt clipboard (X11/Wayland)", succeeds(p.python, ["-c", "from PySide6.QtGui import QGuiApplication"]))
     log.check("notify-send (notices while hidden)", std.sys.which("notify-send", .AllowScripts).is_some())
-    let ping = try { exchange(p, "ping")?.trim() == "ok" } catch { std.sys.IoError { .. } => false, Problem { .. } => false }
+    let ping = (xcast.ipc.send(p.socket, "ping") ?? "").trim() == "ok"
     log.check("host answers on ${p.socket}", ping)
     for file in ["config.yaml", "theme.yaml"] {
         let path = "${p.config}/$file"
@@ -354,8 +304,9 @@ priv fn usage(config: str) -> str {
           search <text>          Open the launcher with a query
           open <link>            Handle x-cast://run/<id>, x-cast://settings, x-cast://search?q=..., raycast://extensions/<owner>/<ext>/<command>, or a .rayconfig file
           import <file>          Import general settings from a Raycast .rayconfig export
-          extension install <vicinae-url|owner/name> [--sha256 HEX]
-                                 Safely download extension files; never enable or execute code
+          plugin install NAME DIRECTORY [ENTRY]   Build and install a trusted Blood plugin
+          plugin remove NAME     Remove an installed Blood plugin
+          reload | quit          Reload configuration or shut down the host
           setup i3               Bind $$mod+d to the launcher in ~/.config/i3/config
           setup hotkeys          Bind the keys under hotkeys: in config.yaml to commands (i3)
           setup links            Register x-cast:// and .rayconfig with the desktop
@@ -370,28 +321,22 @@ priv fn help(arg: str) -> bool {
 }
 
 priv fn dispatch(p: Paths, args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, xcast.ui.Gtk }
     fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
     let action = args.get_cloned(0) ?? ""
     let arg = args.get_cloned(1) ?? ""
     let output = match action {
         "core" => return core()?
         "doctor" => return doctor(p)?
-        "host" => {
-            execute(p.python, ["${p.repo}/host/main.py"])?
-            ""
+        "host" => return host(p)?
+        "script-worker" => { xcast.catalog.worker(); return 0 }
+        "plugin" => {
+            let result = manage(p, args)?
+            if xcast.ipc.ready(p.socket) { let _ = ipc(p, "reload")? }
+            result
         }
-        "extension" => {
-            let syntax = "x-cast extension install <vicinae-url|owner/name> [--sha256 HEX]"
-            if help(arg) { "Usage: $syntax\n" } else {
-                if arg != "install" { fail Problem { message: "usage: $syntax" } }
-                let python = std.sys.which(p.python, .BinaryOnly) ?? std.sys.which("python3", .AllowScripts) ?? ""
-                let tail: Vec<str> = ["${p.repo}/host/extension_install.py"]
-                for i in 2..args.len() { tail.push(args[i].clone()) }
-                execute(python, move tail)?
-                ""
-            }
-        }
+        "reload" => ipc(p, action)?
+        "quit" => xcast.ipc.send(p.socket, action) ?? "Host is not running\n"
         "setup" => setup(p, arg)?
         "open" => open_link(p, arg)?
         "import" => import_settings(p, arg)?
@@ -432,7 +377,7 @@ priv fn error_status(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.os.Libc, xcast.ui.Gtk } {
         try { dispatch(paths()?, std.os.args())? } catch {
             Problem { message } => error_status(message)
             std.Malformed { .. } => error_status("invalid text in configuration")

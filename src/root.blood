@@ -1,7 +1,7 @@
 namespace xcast.root
 
 @derive(std.Json)
-priv struct Section {
+pub struct Section {
     id: str
     title: str
     rows: Vec<std.json.Value>
@@ -119,7 +119,7 @@ priv fn ranked(pool: Vec<std.json.Value>, query: str, options: std.json.Value, l
     result
 }
 
-priv fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Section> {
+pub fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Section> {
     let query = text(input, "query").trim()
     let filter = text(input, "filter")
     let commands = index_by_id(input, "commands")
@@ -238,7 +238,7 @@ priv fn references(input: std.json.Value, candidates: Vec<std.json.Value>) -> st
     std.json.encode(groups)
 }
 
-priv fn respond(op: str, input: std.json.Value, candidates: Vec<std.json.Value>) -> str {
+pub fn respond(op: str, input: std.json.Value, candidates: Vec<std.json.Value>) -> str {
     match op {
         "index" => "true",
         "search" => std.json.encode(search(input, candidates)),

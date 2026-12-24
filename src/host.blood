@@ -1,0 +1,216 @@
+namespace xcast
+
+priv struct Target {
+    item: std.json.Value = .Null
+    query: str = ""
+    action: str = ""
+    args: Vec<str> = []
+    token: str = ""
+}
+
+priv struct Launcher {
+    window: xcast.ui.Window
+    state: xcast.store.State
+    items: Vec<std.json.Value>
+    dir: str
+    started: u64
+    sessions: Map<str, Map<str, Target>> = Map.new()
+    serial: u64 = 0
+    mode: str = "root"
+    query: str = ""
+    filter: str = ""
+    input: str = ""
+    selected: u64 = 0
+    results: Vec<std.json.Value> = []
+    target: Target = Target {}
+    pending: Target = Target {}
+    notice: str = ""
+    focused: bool = false
+}
+
+priv fn token(mut app: Launcher) -> str {
+    app.serial += 1
+    "${app.started}-${app.serial}"
+}
+
+priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Section> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let input = std.json.object()
+    input.push("query", .Str(query.clone()))
+    input.push("filter", .Str(filter.clone()))
+    input.push("commands", app.state.commands)
+    input.push("frecency", app.state.frecency)
+    input.push("sensitivity", field(app.state.general, "rootSearchSensitivity"))
+    input.push("nowMs", .from_u64((std.sys.Clock.wall().ns / 1000000).to_u64()))
+    input.push("answers", .List(xcast.catalog.answers(query, app.state.config).items))
+    input.push("fallbacks", .List(xcast.catalog.fallbacks(query, app.state.config).items))
+    xcast.root.search(input.finish(), app.items)
+}
+
+priv fn lookup(app: Launcher, data: std.json.Value) -> Target fails { Problem } {
+    let reference = text(data, "ref")
+    if !reference.is_empty() {
+        for name in app.sessions.keys_view() {
+            let .Some(session) = app.sessions.get_view(name) else { continue }
+            if session.lookup(reference) is .Some(target) { return target }
+        }
+        fail Problem { message: "Result expired" }
+    }
+    let id = text(data, "id")
+    for item in app.items {
+        if text(item, "id") != id { continue }
+        let request = put(put(put(.Null, "candidate", item), "commands", app.state.commands), "frecency", app.state.frecency)
+        return Target { item: json(xcast.root.respond("decorate", request, [])) }
+    }
+    fail Problem { message: "Unknown command $id" }
+}
+
+priv fn menu(item: std.json.Value) -> Vec<std.json.Value> {
+    let provider = text(item, "provider")
+    let own = if provider.starts_with("native-") { rows(field(item, "actions")) }
+        else { xcast.catalog.actions(item) }
+    let data = put(put(.Null, "candidate", item), "own", .List(own.items))
+    rows(json(xcast.root.respond("actions", data, [])))
+}
+
+priv fn filters(app: Launcher) -> std.json.Value {
+    json(xcast.root.respond("filters", .Null, app.items))
+}
+
+priv fn record_prompt(mut app: Launcher, move target: Target, prompt: std.json.Value) -> std.json.Value {
+    target.token = token(mut app)
+    let result = put(put(.Null, "prompt", prompt), "continuation", .Str(target.token.clone()))
+    app.pending = move target
+    result
+}
+
+priv fn launch_url(url: str) -> bool needs { std.sys.Process } {
+    if url.is_empty() || url.starts_with("-") || url.contains("\0") { return false }
+    let child = std.sys.spawn_io(command("xdg-open", [url.clone()]), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, detached: true, own_group: false, reset_sigpipe: true
+    }) ?? return false
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => {
+            let std.sys.IoDetachError { child: handle, .. } = move e
+            std.sys.IoChild.abort(move handle)
+            false
+        }
+    }
+}
+
+priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
+    let id = text(target.item, "id")
+    if field(field(app.state.commands, id), "enabled").as_bool() == .Some(false) { fail Problem { message: "Command is disabled" } }
+    let options = menu(target.item)
+    if target.action.is_empty() && !options.is_empty() { target.action = text(options[0], "id") }
+    let allowed = false
+    for option in options { if text(option, "id") == target.action { allowed = true } }
+    if !allowed { fail Problem { message: "Unknown action" } }
+    if generic(target.action) {
+        let result = xcast.store.generic(mut app.state, id, target.action)
+        if result.get_view("error").is_some() { fail Problem { message: text(result, "error") } }
+        return result
+    }
+    if xcast.arguments.missing_required(target.args, field(target.item, "arguments")) >= 0 {
+        let prompt = put(json(r#"{"kind":"arguments"}"#), "title", field(target.item, "title"))
+        return record_prompt(mut app, move target, prompt)
+    }
+    let provider = text(target.item, "provider")
+    let result = if provider.starts_with("native-") {
+        native_action(app.dir, target.item, target.action, target.args, target.query, confirmed)
+    } else if confirmed {
+        xcast.catalog.perform_confirmed(target.item, target.action, target.args, target.query)
+    } else { xcast.catalog.perform(target.item, target.action, target.args, target.query) }
+    if !result.is_object() { fail Problem { message: "Command failed or returned an invalid result" } }
+    if !text(result, "error").is_empty() { fail Problem { message: text(result, "error") } }
+    if result.get_view("prompt") is .Some(prompt) { return record_prompt(mut app, move target, prompt) }
+    let copy = text(result, "copy")
+    if !copy.is_empty() && !xcast.ui.copy(copy) { fail Problem { message: "Clipboard unavailable" } }
+    let url = text(result, "url")
+    if !url.is_empty() && !launch_url(url) { fail Problem { message: "Cannot open URL" } }
+    if flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
+    result
+}
+
+priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
+    let target = lookup(app, data)?
+    target.action = text(data, "action")
+    let continuation = text(data, "continuation")
+    let confirmed = false
+    if !continuation.is_empty() {
+        let prev = app.pending
+        if continuation != prev.token || prev.item != target.item || (!target.action.is_empty() && target.action != prev.action) {
+            fail Problem { message: "Expired or mismatched prompt" }
+        }
+        target = prev.clone()
+        confirmed = xcast.arguments.missing_required(target.args, field(target.item, "arguments")) < 0
+        app.pending = Target {}
+    }
+    if data.get_view("arguments") is .Some(args) {
+        let values = std.json.decode<Vec<str>>(args.encode()) ?? fail Problem { message: "Expected argument strings" }
+        if confirmed && values != target.args { fail Problem { message: "Confirmation arguments changed" } }
+        target.args = values
+    }
+    execute_target(mut app, move target, confirmed)?
+}
+
+priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
+    let link = json(xcast.links.request("{\"op\":\"parse\",\"args\":[${std.json.encode(url)}]}"))
+    if link.is_null() { return json(r#"{"unsupported":true}"#) }
+    let pool = app.items.filter { item => field(field(app.state.commands, text(item, "id")), "enabled").as_bool() != .Some(false) }
+    let hit = json(xcast.links.request("{\"op\":\"resolve\",\"args\":[${std.json.encode(pool)},${link.encode()}]}"))
+    if hit.is_null() { return put(.Null, "search", .Str(text(link, "command").replace("-", " "))) }
+    let request = put(put(.Null, "id", field(field(hit, "candidate"), "id")), "arguments", field(hit, "arguments"))
+    perform_request(mut app, request)?
+}
+
+priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
+    let session = text(data, "session")
+    match method {
+        "system.healthPing" => .Null
+        "system.info" => {
+            let ms = (std.sys.Clock.now() - app.started) / 1000000
+            json("{\"ready\":true,\"version\":\"0.1.0\",\"desktop\":\"gtk\",\"appLibrary\":true,\"uptimeMs\":$ms,\"candidates\":${app.items.len()}}")
+        }
+        "system.copyText" => { if !xcast.ui.copy(text(data, "text")) { fail Problem { message: "Cannot copy" } }; .Null }
+        "system.openUrl" => { if !launch_url(text(data, "url")) { fail Problem { message: "Cannot open URL" } }; .Null }
+        "rootSearch.openSession" => {
+            if app.sessions.len() >= 32 { fail Problem { message: "Too many result sessions" } }
+            let name = token(mut app)
+            app.sessions.insert(name.clone(), Map.new())
+            .Str(name)
+        }
+        "rootSearch.closeSession" => { let _ = app.sessions.remove(session); .Null }
+        "rootSearch.cancelPrompt" => {
+            if text(data, "continuation") == app.pending.token { app.pending = Target {} }
+            .Null
+        }
+        "rootSearch.search" => {
+            let q = text(data, "query")
+            let groups = sections(app, q, text(data, "filter"))
+            if !session.is_empty() {
+                if !app.sessions.contains(session) { fail Problem { message: "Unknown result session" } }
+                let refs: Map<str, Target> = Map.new()
+                for i in 0..groups.len() {
+                    for j in 0..groups[i].rows.len() {
+                        let key = token(mut app)
+                        let item = groups[i].rows[j].clone()
+                        groups[i].rows[j] = put(item, "ref", .Str(key.clone()))
+                        refs.insert(key, Target { item, query: q.clone() })
+                    }
+                }
+                app.sessions.insert(session, refs)
+            }
+            json(std.json.encode(groups))
+        }
+        "rootSearch.getActions" => .List(menu(lookup(app, data)?.item).items)
+        "rootSearch.getFilters" => filters(app)
+        "rootSearch.performAction" => perform_request(mut app, data)?
+        "rootSearch.openLink" => open_ray(mut app, text(data, "url"))?
+        _ => {
+            let response = xcast.store.call(mut app.state, method, data, app.items)
+            if !flag(response, "ok") { fail Problem { message: text(response, "error") } }
+            field(response, "data")
+        }
+    }
+}
