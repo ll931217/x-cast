@@ -1,6 +1,6 @@
 namespace xcast.clipboard
 
-// Clipboard text is local to Qt. The policy sees only lengths, timestamps,
+// Clipboard text stays in the native host. The policy sees only lengths, timestamps,
 // opaque per-batch indices and action identifiers, including during reload.
 @derive(std.Json)
 priv struct Settings {
@@ -62,7 +62,7 @@ priv fn configure(raw: std.json.Value) -> Settings {
     }
 }
 
-// Validate MIME labels before the host reads text. Qt's PRIMARY buffer
+// Validate MIME labels before the host reads text. The PRIMARY buffer
 // requires separate opt-in even when regular clipboard monitoring is on.
 priv fn allowed(root: std.json.Cursor) -> bool fails { std.json.Bad } {
     if root.bool_or("primary", false)? && !root.bool_or("selection", false)? { return false }

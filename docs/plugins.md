@@ -2,7 +2,9 @@
 
 A plugin is a Blood executable that contributes commands and actions to search.
 It runs with your user permissions. Review the source and its dependencies before
-installing. Installation builds the package and runs it to read its commands.
+installing. The Linux host checks for a regular ELF executable and launches
+it through `/proc/self/fd`. This check rejects scripts and symlinks. It cannot
+verify the source language or sandbox the executable. Installation builds the package and runs it to read its commands.
 
 ## Try the example
 

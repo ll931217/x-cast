@@ -144,3 +144,7 @@ blood build
 The native test engine supports the desktop and process services used by
 the launcher. The [plugin SDK](sdk/lib/src/sdk.blood) and
 [example plugin](sdk/example/src/main.blood) share a separate Blood workspace.
+
+Run `(cd integration && blood run)` after building to exercise the launcher
+and a compiled plugin on an isolated X11 display. See the [verification
+guide](.agents/skills/verify-changes/SKILL.md) for test dependencies.

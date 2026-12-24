@@ -1,6 +1,5 @@
-__pycache__/
-.venv/
-extensions/node_modules/
 .blood/
 /sdk/greeting
+/sdk/example/greeting
+/integration/launcher_checks
 /xcast

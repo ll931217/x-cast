@@ -136,14 +136,14 @@ priv fn camel_fields(obj: std.json.Value) -> std.json.Value {
 }
 
 priv const CONFIG_EXAMPLE: str = """
-    # x-cast options. Every key is optional; delete a line to get its default back.
+    # x-cast options. Every key is optional. Delete a line to get its default back.
     #
 
     log_level: info                   # trace | debug | info | warning | error | fatal
     keep_visible_on_focus_loss: false # keep the window open when it loses focus (for debugging)
 
-    # These are the defaults. The settings window (x-cast settings) changes them; a value
-    # uncommented here wins over the window and locks that row.
+    # These are the defaults. Use x-cast settings to change them. A value
+    # uncommented here takes precedence over saved settings.
     # general:
     #   window_mode: expanded           # expanded | compact (compact shows only the search box until you type)
     #   window_presentation_mode: mouse-screen  # mouse-screen | active-screen | primary-screen
@@ -151,7 +151,7 @@ priv const CONFIG_EXAMPLE: str = """
     #   escape_key_behavior: pop-back-or-close  # pop-back-or-close | close-and-pop-to-root
     #   navigation_bindings: emacs      # emacs | vim-motions (Ctrl+J/K/H/L; actions move to Ctrl+Shift+K)
     #   root_search_sensitivity: medium # low | medium | high
-    #   ui_zoom: 1                      # scales the whole window
+    #   ui_zoom: 1                      # scales the text
 
     # "Use <query> with..." rows. {query} is replaced by the URL-encoded search text.
     # Leave commented out to keep Google and DuckDuckGo.
@@ -163,32 +163,23 @@ priv const CONFIG_EXAMPLE: str = """
     """
 
 priv const THEME_EXAMPLE: str = """
-    # x-cast theme. Every key is optional; delete a line to get its default back.
+    # x-cast theme. Every key is optional. Delete a line to get its default back.
     # Colors are #rgb, #rrggbb or #aarrggbb.
 
-    # Take the colors from an Alacritty theme file (and follow it when it changes).
+    # Take the colors from an Alacritty theme file (run x-cast reload after edits).
     # Anything under `colors:` below still wins over the imported value.
     # from_alacritty: ~/.config/alacritty/amp.toml
 
     colors:
       background: "#1a1b26"
       text: "#c0caf5"
-      selected_text: "#7aa2f7"        # accent: search icon, caret, selection text
+      selected_text: "#7aa2f7"        # caret and selected text
       selected_background: "#2a2e45"
       border: "#3b4261"
       error: "#e06c75"
 
     font:
-      family: Sans
-      icon_family: JetBrainsMono Nerd Font   # any Nerd Font; draws the icons
-      caption: 12
-      body_small: 13
       body: 14
-      title: 16
-      heading: 20
-
-    corner_radius: 8
-    gap: 10                           # minimum space between the card and the window edge
     """
 
 priv fn example(path: str, contents: str) -> bool needs { std.sys.Fs } {
