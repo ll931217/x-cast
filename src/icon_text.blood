@@ -1,0 +1,71 @@
+namespace xcast.ui
+
+priv fn label_length(raw: str, fallback: f64) -> f64 {
+    let value = raw.trim()
+    let n = std.num.parse_f64(std.text.strip_suffix(value, "px") ?? value) ?? return fallback
+    if n.is_finite() && std.f64.abs(n) < 1e6 { n } else { fallback }
+}
+
+priv fn label_size(data: [u8], tag: xml.Token, inherited: f64) -> f64 {
+    let raw = svg_attr(data, tag, "font-size")
+    for part in svg_attr(data, tag, "style").split(";") {
+        let pair = std.text.split_once(part, ":") ?? continue
+        if pair.before.trim() == "font-size" { raw = pair.after.trim() }
+    }
+    label_length(raw, inherited)
+}
+
+// Preserve paint, opacity and transformations on the original elements.
+// Only replace their names and text runs. X and Y are baseline coordinates.
+priv fn outline_text(doc: str, font: [u8]) -> str {
+    let head = mono_table(font, "head")
+    let glyf = mono_table(font, "glyf")
+    let loca = mono_table(font, "loca")
+    if head.len() < 54 || std.bytes.load_u16_be(head, 18) != 1000 ||
+        std.bytes.load_u16_be(head, 50) != 1 || glyf.is_empty() || loca.len() < 388 { return "" }
+    let bytes = std.bytes.of_str(doc)
+    let data = bytes.view_of()
+    let tokens = svg_tokens(data)
+    if tokens.is_empty() { return "" }
+    let out = std.bytes.Bytes.new()
+    let sizes: Vec<f64> = []
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let pos = 0u64
+    let count = 0u64
+    for tag in tokens {
+        if tag.named(data, "text") || tag.named(data, "tspan") {
+            out.push_bytes(data[pos..tag.local_start])
+            out.push_str("g")
+            pos = tag.name_end
+            if tag.kind == .StartTag {
+                if sizes.is_empty() { x = 0.0; y = 0.0 }
+                let size = if sizes.is_empty() { 16.0 } else { sizes[sizes.len() - 1] }
+                sizes.push(label_size(data, tag, size))
+                x = label_length(svg_attr(data, tag, "x"), x) + label_length(svg_attr(data, tag, "dx"), 0.0)
+                y = label_length(svg_attr(data, tag, "y"), y) + label_length(svg_attr(data, tag, "dy"), 0.0)
+            } else if tag.kind == .EndTag { let _ = sizes.pop() ?? return "" }
+        } else if !sizes.is_empty() && (tag.kind == .Text || tag.kind == .Cdata) {
+            out.push_bytes(data[pos..tag.start])
+            pos = tag.end
+            let text = if tag.kind == .Text { xml.decode(tag.content(data)) }
+                else { std.text.from_utf8_slice(tag.content(data)) ?? return "" }
+            let size = sizes[sizes.len() - 1]
+            let scale = size / 2000.0
+            for ch in text.chars() {
+                if ch == 10 || ch == 13 || ch == 9 { continue }
+                count += 1
+                if count > 256 { return "" }
+                if ch != 32 && size > 0.0 {
+                    let path = mono_outline(glyf, loca, ch)
+                    if path.is_empty() { return "" }
+                    out.push_str("<path transform='translate($x $y) scale($scale -$scale)' d='$path'/>")
+                }
+                x += size * 0.6
+            }
+        }
+        if out.len() > 8 * 1024 * 1024 { return "" }
+    }
+    out.push_bytes(data[pos..data.len()])
+    out.to_str() ?? ""
+}
