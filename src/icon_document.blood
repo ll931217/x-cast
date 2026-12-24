@@ -1,0 +1,67 @@
+namespace xcast.ui
+
+// Older Illustrator exports store styles and namespace strings in the
+// internal subset. Accept only quoted literals, with no nesting or I/O.
+priv fn icon_literals(doc: str) -> str {
+    let end = doc.find("]>") ?? return ""
+    if end > 65536 { return "" }
+    let subset = std.text.split_once(doc[0..end], "[") ?? return ""
+    if !subset.before.contains("<!DOCTYPE svg") || subset.before.contains("<svg") { return "" }
+    let literals = Map.new<str, str>()
+    for line in subset.after.split(">") {
+        if line.trim().is_empty() { continue }
+        let declaration = std.text.strip_prefix(line.trim(), "<!ENTITY ") ?? return ""
+        let pair = std.text.split_once(declaration.trim(), " ") ?? return ""
+        let key = pair.before
+        let value = pair.after.trim()
+        if key.is_empty() || key.len() > 64 || literals.len() >= 128 || literals.contains(key) { return "" }
+        if value.len() < 2 || value.len() > 4096 || !value.starts_with("\"") || !value.ends_with("\"") { return "" }
+        let text = value[1..value.len()-1].clone()
+        for forbidden in ["&", "<", "'", "\""] {
+            if text.contains(forbidden) { return "" }
+        }
+        literals.insert(key, text)
+    }
+    let result = ""
+    let pos = end + 2
+    let refs = 0u64
+    loop {
+        let start = std.text.find_byte_from(doc, pos, { c => c == '&' }) ?? break
+        let stop = std.text.find_byte_from(doc, start, { c => c == ';' }) ?? return ""
+        refs += 1
+        if refs > 16384 || stop - start > 65 { return "" }
+        result.push(doc[pos..start])
+        let key = doc[start+1..stop].clone()
+        if literals.get_view(key) is .Some(value) { result.push(value) }
+        else { result.push(doc[start..stop+1]) }
+        pos = stop+1
+        if result.len() + doc.len() - pos > 8 * 1024 * 1024 { return "" }
+    }
+    result.push(doc[pos..doc.len()])
+    result
+}
+
+// Non-rendered editor metadata can occur inside defs. Reject foreign
+// content elsewhere rather than interpreting HTML as SVG artwork.
+priv fn icon_metadata_only(doc: str) -> bool {
+    let bytes = std.bytes.of_str(doc)
+    let data = bytes.view_of()
+    let tokens = svg_tokens(data)
+    let defs = 0u64
+    for tag in tokens {
+        if tag.named(data, "defs") {
+            if tag.kind == .StartTag { defs += 1 }
+            if tag.kind == .EndTag { defs -= 1 }
+        }
+        if tag.named(data, "foreignObject") && defs == 0 { return false }
+    }
+    !tokens.is_empty()
+}
+
+test "static icon styles expand once and never load external or nested entities" {
+    let art = r##"<!DOCTYPE svg [<!ENTITY red "fill:#ff0000;">]><svg width="1" height="1"><defs><foreignObject/></defs><style/><rect width="1" height="1" style="&red;"/></svg>"##
+    assert vector_icon(art, 1) == [255, 0, 0, 255]
+    assert vector_icon(art.replace("fill:#ff0000;", "&red;"), 1).is_empty()
+    assert vector_icon(art.replace("red ", "red SYSTEM "), 1).is_empty()
+    assert vector_icon(art.replace("defs", "g"), 1).is_empty()
+}

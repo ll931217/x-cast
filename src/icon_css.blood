@@ -76,6 +76,7 @@ priv fn inline_styles(doc: str) -> str {
             css.push(std.text.from_utf8_slice(t.content(data)) ?? return "")
         }
     }
+    if !tokens.is_empty() && css.trim().is_empty() { return doc.clone() }
     let rules = icon_rules(css)
     if rules.is_empty() { return "" }
     let out = std.bytes.Bytes.new()
