@@ -1,0 +1,137 @@
+namespace xcast.convert
+
+priv struct Fragment {
+    ids: Vec<str> = []
+    commands: Vec<str> = []
+    handlers: str = ""
+    panel: bool = false
+    codec: bool = false
+}
+
+priv fn quoted_code(value: str) -> str {
+    std.json.encode(value).replace("$$", "$$$$")
+}
+
+priv fn expression(parts: Vec<Part>, args: Vec<str>, mut fragment: Fragment) -> str fails { Rejected } {
+    let pieces: Vec<str> = []
+    if parts.len() > 128 { fail Rejected { message: "too many string fragments" } }
+    for part in parts {
+        for c in part.text.chars() {
+            if c < 32 && c != 9 && c != 10 && c != 13 { fail Rejected { message: "unsupported control character" } }
+        }
+        let expr = quoted_code(part.text)
+        if !part.arg.is_empty() {
+            let index = args.index_of(part.arg) ?? fail Rejected { message: "unknown command argument" }
+            expr = "(req.args.get_cloned($index) ?? \"\")"
+        }
+        if part.ops.len() > 12 { fail Rejected { message: "too many nested string operations" } }
+        for op in part.ops {
+            expr = match op {
+                "upper" => "std.text.upper($expr)"
+                "lower" => "std.text.lower($expr)"
+                "trim" => "($expr).trim()"
+                "encode" => { fragment.codec = true; "component($expr)" }
+                _ => fail Rejected { message: "unknown string operation" }
+            }
+        }
+        pieces.push(expr)
+    }
+    if pieces.is_empty() { return "\"\"" }
+    if pieces.len() == 1 { return pieces[0].clone() }
+    "std.text.join([${std.text.join(pieces, ", ")}], \"\")"
+}
+
+priv fn check_destination(parts: Vec<Part>) fails { Rejected } {
+    let prefix = ""
+    let bad = Rejected { message: "open requires an HTTP(S) URL with a fixed hostname" }
+    for part in parts {
+        if !part.arg.is_empty() || !part.ops.is_empty() {
+            let tail = std.text.split_once(prefix, "://") ?? fail bad
+            if !tail.after.contains("/") && !tail.after.contains("?") && !tail.after.contains("#") { fail bad }
+            break
+        }
+        prefix.push(part.text)
+    }
+    let _ = xcast.quicklinks.hostname(prefix) ?? fail bad
+}
+
+priv fn action_body(effect: Effect, args: Vec<str>, mut fragment: Fragment) -> str fails { Rejected } {
+    if !effect.panel.is_empty() {
+        let panels: Vec<str> = ["applications", "background", "bluetooth", "color", "display", "keyboard", "mouse",
+            "multitasking", "network", "notifications", "online-accounts", "power", "printers", "privacy",
+            "search", "sharing", "sound", "system", "universal-access", "wacom", "wellbeing", "wifi", "wwan"]
+        if !panels.contains(effect.panel) || !effect.url.is_empty() || !effect.copy.is_empty() || !effect.hud.is_empty() {
+            fail Rejected { message: "unsupported desktop panel operation" }
+        }
+        fragment.panel = true
+        return "open_settings(${quoted_code(effect.panel)})"
+    }
+    if !effect.url.is_empty() { check_destination(effect.url)? }
+    let fields: Vec<str> = []
+    if !effect.copy.is_empty() { fields.push("copy: ${expression(effect.copy, args, mut fragment)?}") }
+    if !effect.url.is_empty() { fields.push("url: ${expression(effect.url, args, mut fragment)?}") }
+    if !effect.hud.is_empty() { fields.push("hud: ${expression(effect.hud, args, mut fragment)?}") }
+    if fields.is_empty() { fail Rejected { message: "no supported effect" } }
+    "xcast_sdk.Outcome { ${std.text.join(fields, ", ")} }"
+}
+
+priv fn action_name(effect: Effect) -> str {
+    if !effect.title.trim().is_empty() { return effect.title.clone() }
+    if !effect.copy.is_empty() { return "Copy to Clipboard" }
+    if !effect.url.is_empty() { return "Open in Browser" }
+    if !effect.panel.is_empty() { return "Open Settings" }
+    "Run"
+}
+
+priv fn emit(entry: Entry) -> Fragment fails { Rejected } {
+    let spec = entry.spec
+    let items = entry.port.items
+    let fragment = Fragment {}
+    if items.is_empty() || items.len() > 256 { fail Rejected { message: "expected 1–256 commands" } }
+    for i in 0..items.len() {
+        let item = items[i]
+        let id = if i == 0 { spec.id.clone() } else { "${spec.id}-${i+1}" }
+        if id.len() > 64 { fail Rejected { message: "list item ID exceeds 64 bytes" } }
+        let row = std.json.object()
+        row.push("id", .Str(id.clone()))
+        row.push("title", .Str(if item.title.is_empty() { spec.title.clone() } else { item.title.clone() }))
+        let subtitle = if !item.subtitle.is_empty() { item.subtitle.clone() }
+            else if !item.title.is_empty() { spec.title.clone() } else { spec.subtitle.clone() }
+        row.push("subtitle", .Str(subtitle))
+        let words = spec.keywords.clone()
+        if !item.title.is_empty() { words.push(spec.title.clone()) }
+        for word in item.keywords { words.push(word.clone()) }
+        row.push("keywords", std.json.Value.parse(std.json.encode(words)) ?? .Null)
+        row.push("arguments", spec.arguments)
+        let actions: Vec<std.json.Value> = []
+        if item.actions.is_empty() || item.actions.len() > 32 { fail Rejected { message: "expected 1–32 actions per command" } }
+        for j in 0..item.actions.len() {
+            let effect = item.actions[j]
+            let key = if j == 0 { "run" } else { "action-${j+1}" }
+            let action = std.json.object()
+            action.push("id", .Str(key.clone()))
+            action.push("title", .Str(action_name(effect)))
+            actions.push(action.finish())
+            let body = action_body(effect, spec.args, mut fragment)?
+            fragment.handlers.push("        if req.id == \"$id\" && req.action == \"$key\" {\n            return xcast_sdk.finish($body)\n        }\n")
+        }
+        row.push("actions", std.json.Value.parse(std.json.encode(actions)) ?? .Null)
+        fragment.commands.push(row.finish().encode())
+        fragment.ids.push(id)
+    }
+    fragment
+}
+
+test "generated effects constrain URL authorities and escape Blood interpolation" {
+    let fragment = Fragment {}
+    let term = Part { arg: "q", ops: ["trim", "encode"] }
+    let url = Effect { url: [Part { text: "https://example.org/?q=" }, term.clone()] }
+    let code = action_body(url, ["q"], mut fragment)?
+    assert code.contains("component(") && code.contains("req.args.get_cloned(0)")
+    for prefix in ["file:///tmp/", "https://", "https://example.org", "https://user@example.org/"] {
+        let bad = Effect { url: [Part { text: prefix.clone() }, term.clone()] }
+        assert (try action_body(bad, ["q"], mut fragment)).is_err()
+    }
+    assert quoted_code("$$name") == "\"$$$$name\""
+    assert (try action_body(Effect { panel: "--help" }, [], mut fragment)).is_err()
+}

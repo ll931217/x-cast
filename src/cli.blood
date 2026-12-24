@@ -307,6 +307,8 @@ priv fn usage(config: str) -> str {
           search <text>          Open the launcher with a query
           open <link>            Handle x-cast://run/<id>, x-cast://settings, x-cast://search?q=..., raycast://extensions/<owner>/<ext>/<command>, or a .rayconfig file
           import <file>          Import general settings from a Raycast .rayconfig export
+          plugin convert SOURCE --check          Assess a Raycast or Vicinae extension
+          plugin convert SOURCE OUTPUT [--partial]  Generate a native Blood plugin
           plugin install NAME DIRECTORY [ENTRY]   Build and install a trusted Blood plugin
           plugin remove NAME     Remove an installed Blood plugin
           reload | quit          Reload configuration or shut down the host
@@ -333,6 +335,10 @@ priv fn dispatch(p: Paths, args: Vec<str>) -> u8
         "doctor" => return doctor(p)?
         "host" => return host(p)?
         "script-worker" => { xcast.catalog.worker(); return 0 }
+        "plugin" if arg == "convert" => xcast.convert.run(p.binary, args) catch {
+            xcast.convert.Rejected { message } => fail Problem { message }
+            e => fail e
+        }
         "plugin" => {
             let result = manage(p, args)?
             if xcast.ipc.ready(p.socket) { let _ = ipc(p, "reload")? }

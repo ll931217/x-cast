@@ -1,0 +1,118 @@
+namespace xcast.convert
+
+priv fn read_source(path: str, limit: u64) -> str needs { std.sys.Fs } fails { Rejected } {
+    let label = std.json.encode(path)
+    let meta = std.sys.Fs.stat(path) ?? fail Rejected { message: "missing $label" }
+    if meta.kind != .File || meta.len > limit { fail Rejected { message: "expected a regular file of at most $limit bytes at $label" } }
+    let bytes = std.sys.Fs.read_regular_bounded(path, limit) ?? fail Rejected { message: "cannot read $label" }
+    std.text.from_utf8_slice(bytes.view_of()) ?? fail Rejected { message: "invalid UTF-8 at $label" }
+}
+
+priv fn port_command(dir: str, manifest: std.json.Value, spec: Spec) -> Fragment needs { std.sys.Fs } fails { Rejected } {
+    let path = ""
+    for suffix in ["ts", "tsx", "js", "jsx"] {
+        let candidate = "$dir/src/${spec.name}.$suffix"
+        if std.sys.Fs.exists(candidate) ?? false {
+            if !path.is_empty() { fail Rejected { message: "ambiguous source files for src/${spec.name}" } }
+            path = candidate
+        }
+    }
+    if path.is_empty() { fail Rejected { message: "missing src/${spec.name}.{ts,tsx,js,jsx}" } }
+    let source = read_source(path, 512 * 1024)?
+    let api = extension_api(manifest, source)?
+    let port = if spec.mode == "view" { view(source, api, spec.args) } else { script(source, api, spec.args) }
+    if !port.reason.is_empty() { fail Rejected { message: "${std.json.encode(path)} — ${port.reason}" } }
+    emit(Entry { spec: spec.clone(), port })?
+}
+
+priv struct Plan {
+    report: str = ""
+    source: str = ""
+    skipped: u64 = 0
+    count: u64 = 0
+}
+
+priv fn analyze(dir: str) -> Plan needs { std.sys.Fs } fails { Rejected } {
+    let raw = read_source("$dir/package.json", 1024 * 1024)?
+    let manifest = std.json.Value.parse(raw) ?? fail Rejected { message: "invalid package.json" }
+    let commands = manifest.get("commands") ?? .Null
+    if !commands.is_array() || commands.len() == 0 || commands.len() > 256 {
+        fail Rejected { message: "package.json must declare between 1 and 256 commands" }
+    }
+    let src = std.sys.Fs.stat("$dir/src") ?? fail Rejected { message: "missing extension src directory" }
+    if src.kind != .Dir { fail Rejected { message: "src must be a directory, not a symlink" } }
+    let title = property(manifest, "title")
+    let plan = Plan {}
+    let fragments: Vec<Fragment> = []
+    let ids = Set.new<str>()
+    let budget = 2 * 1024 * 1024u64
+    for i in 0..commands.len() {
+        let row = commands.at(i) ?? .Null
+        let result = try {
+            let spec = command_spec(row, title)?
+            port_command(dir, manifest, spec)?
+        }
+        match result {
+            .Err(e) => {
+                plan.skipped += 1
+                let label = std.json.encode(property(row, "name"))
+                plan.report.push("SKIP $label — ${e.message}\n")
+            }
+            .Ok(fragment) => {
+                for id in fragment.ids {
+                    if !ids.insert(id.clone()) { fail Rejected { message: "duplicate generated command ID '$id'" } }
+                }
+                let size = fragment.handlers.len()
+                for catalog in fragment.commands { size += catalog.len() }
+                if size > budget { fail Rejected { message: "generated plugin exceeds 2 MiB" } }
+                budget -= size
+                plan.report.push("OK   ${std.text.join(fragment.ids, ", ")}\n")
+                if fragment.panel { plan.report.push("     Requires gnome-control-center on PATH\n") }
+                fragments.push(fragment)
+            }
+        }
+    }
+    plan.count = ids.len()
+    plan.report.push("${plan.count} native commands, ${plan.skipped} source commands skipped\n")
+    if !fragments.is_empty() { plan.source = program(fragments)? }
+    plan
+}
+
+priv fn write_package(binary: str, output: str, plan: Plan) needs { std.sys.Fs, std.sys.Process } fails { Rejected, std.sys.IoError } {
+    let root = std.path.parent(binary) ?? fail Rejected { message: "cannot locate bundled SDK" }
+    let sdk = read_source("$root/sdk/lib/src/sdk.blood", 1024 * 1024)?
+    let package = read_source("$root/sdk/lib/package.blood", 16384)?
+    if std.sys.Fs.exists(output)? { fail Rejected { message: "output already exists, choose a new directory" } }
+    std.sys.Fs.create_dir_mode(output, 0o700)?
+    errdefer { std.sys.Fs.remove_tree(output) ?? () }
+    std.sys.Fs.make_dir_all("$output/sdk/src")?
+    std.sys.Fs.make_dir_all("$output/src")?
+    std.sys.write_text("$output/sdk/package.blood", package)?
+    std.sys.write_text("$output/sdk/src/sdk.blood", sdk)?
+    std.sys.write_text("$output/workspace.blood", "Workspace { members: [\".\", \"sdk\"], toolchain: \"0.0.22\" }\n")?
+    std.sys.write_text("$output/package.blood", "Package { name: \"converted\", src: \"src\", entry: \"converted.main\", deps: [Dep { name: \"xcast_sdk\" }] }\n")?
+    std.sys.write_text("$output/src/main.blood", plan.source)?
+    std.sys.write_text("$output/conversion.txt", plan.report)?
+    let cmd = std.sys.command("blood")
+    cmd.cwd = output.clone()
+    cmd.args = ["check"]
+    let checked = std.sys.Process.run_status(cmd)?
+    if checked.status != .Code(0) { fail Rejected { message: "generated plugin failed blood check\n${checked.stdout}${checked.stderr}" } }
+}
+
+pub fn run(binary: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Rejected, std.sys.IoError } {
+    let help = Rejected { message: "usage: x-cast plugin convert SOURCE (--check | OUTPUT [--partial])" }
+    if args.len() != 4 && args.len() != 5 { fail help }
+    let output = args[3]
+    let partial = args.len() == 5
+    let check = output == "--check"
+    if output.is_empty() || (!check && output.starts_with("-")) || (partial && (check || args[4] != "--partial")) { fail help }
+    let plan = analyze(args[2])?
+    if plan.count == 0 { fail Rejected { message: "${plan.report}No commands can be converted." } }
+    if plan.skipped != 0 && !partial {
+        fail Rejected { message: "${plan.report}No files written. Use OUTPUT --partial to keep only supported commands." }
+    }
+    if check { return plan.report.clone() }
+    write_package(binary, output, plan)?
+    "${plan.report}Wrote checked Blood plugin to ${std.json.encode(output)}\n"
+}

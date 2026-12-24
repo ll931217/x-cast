@@ -1,0 +1,80 @@
+namespace xcast.convert
+
+// Only include helpers required by the converted commands.
+priv const COMPONENT: str = r##"
+priv fn component(value: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, value, .Component)
+    out.replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%2A", "*")
+}
+"##
+
+priv const SETTINGS: str = r##"
+priv fn open_settings(panel: str) -> xcast_sdk.Outcome needs { std.sys.Process } {
+    let failure = xcast_sdk.Outcome { error: "Cannot start gnome-control-center", visit: false, close: false }
+    let cmd = std.sys.command("gnome-control-center")
+    cmd.args = [panel.clone()]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, detached: true, own_group: false, reset_sigpipe: true
+    }) ?? return failure
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => xcast_sdk.Outcome {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child: handle, .. } = move e
+            std.sys.IoChild.abort(move handle)
+            failure
+        }
+    }
+}
+"##
+
+priv const DISPATCH: str = r##"
+priv fn accepts(req: xcast_sdk.Request, commands: Vec<xcast_sdk.Command>) -> bool {
+    for row in commands {
+        if row.id != req.id { continue }
+        if req.args.len() > row.arguments.len() { return false }
+        for i in 0..row.arguments.len() {
+            let arg = row.arguments[i]
+            let value = req.args.get_cloned(i) ?? ""
+            if value.is_empty() && !arg.optional { return false }
+            if !value.is_empty() && !arg.data.is_empty() && !arg.data.contains(value) { return false }
+        }
+        return true
+    }
+    false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(req) = xcast_sdk.receive() else { return 2 }
+        let rows = std.json.decode<Vec<xcast_sdk.Command>>(CATALOG) ?? return 2
+        if req.op == "commands" { return xcast_sdk.commands(rows) }
+        if !accepts(req, rows) { return 2 }
+"##
+
+priv fn program(fragments: Vec<Fragment>) -> str fails { Rejected } {
+    let rows: Vec<str> = []
+    let panel = false
+    let codec = false
+    let handlers = ""
+    let bytes = 0u64
+    for fragment in fragments {
+        for command in fragment.commands {
+            bytes += command.len()
+            if bytes > 512 * 1024 || rows.len() >= 256 { fail Rejected { message: "generated catalog too large" } }
+            rows.push(command.clone())
+        }
+        handlers.push(fragment.handlers)
+        if handlers.len() > 1024 * 1024 { fail Rejected { message: "generated handlers exceed 1 MiB" } }
+        panel = panel || fragment.panel
+        codec = codec || fragment.codec
+    }
+    let data = "[${std.text.join(rows, ",")}]"
+    let out = "namespace converted\n\npriv const CATALOG: str = ${quoted_code(data)}\n"
+    if panel { out.push(SETTINGS) }
+    if codec { out.push(COMPONENT) }
+    out.push(DISPATCH)
+    out.push(handlers)
+    out.push("        2\n    }\n}\n")
+    out
+}
