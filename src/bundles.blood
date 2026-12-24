@@ -1,0 +1,104 @@
+namespace xcast.bundles
+
+priv struct Rejected { reason: str }
+
+priv fn identifier(name: str) -> bool {
+    if name.is_empty() || name.len() > 100 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) { continue }
+        if i == 0 || (c != '-' && c != '_') { return false }
+    }
+    true
+}
+
+// The host parses URLs and checks HTTPS origins at every redirect.
+priv fn reference(kind: str, path: str) -> str fails { Rejected } {
+    let parts = path.split("/")
+    if kind == "api" && parts.len() == 5 {
+        if parts[0] != "v1" || parts[1] != "store" || parts[4] != "download" {
+            fail Rejected { reason: "expected an official extension download URL" }
+        }
+        parts = parts.slice(2, 4)
+    } else if kind == "catalog" || kind == "api" {
+        if !path.starts_with("extensions/") { fail Rejected { reason: "expected an official extension catalog URL" } }
+        parts = parts.slice(1, parts.len())
+    }
+    if parts.len() != 2 || !identifier(parts[0]) || !identifier(parts[1]) {
+        fail Rejected { reason: "expected owner/name (1–100 ASCII letters, digits, underscores or hyphens)" }
+    }
+    std.json.encode(parts)
+}
+
+priv fn text(row: std.json.Value, key: str) -> str {
+    let value = row.get(key) ?? return ""
+    value.as_str() ?? ""
+}
+
+// Select from the already extracted regular files. Return only the paths to patch,
+// so arbitrary manifest metadata and numeric values keep their original types.
+priv fn sources(manifest: std.json.Value, name: str, files: Vec<str>) -> str fails { Rejected } {
+    if text(manifest, "name") != name {
+        fail Rejected { reason: "bundle manifest name does not match requested extension" }
+    }
+    let commands = manifest.get("commands") ?? .Null
+    if !(commands is .List) || commands.len() == 0 || commands.len() > 100 {
+        fail Rejected { reason: "unsupported bundle: expected 1–100 commands" }
+    }
+    let names: Set<str> = Set.new()
+    let paths: Vec<str> = []
+    for i in 0..commands.len() {
+        let command = commands.at(i) ?? .Null
+        let id = text(command, "name")
+        if !identifier(id) || !names.insert(id.clone()) {
+            fail Rejected { reason: "invalid or duplicate command name" }
+        }
+        let compiled = "$id.js"
+        if files.contains(compiled) {
+            paths.push(compiled)
+            continue
+        }
+        let source = text(command, "source")
+        if source.is_empty() {
+            fail Rejected { reason: "unsupported bundle: missing compiled JavaScript for $id" }
+        }
+        let supported = source.ends_with(".js") || source.ends_with(".cjs") || source.ends_with(".mjs")
+        if !supported || !files.contains(source) {
+            fail Rejected { reason: "unsupported compiled command source: $source" }
+        }
+        paths.push(source)
+    }
+    std.json.encode(paths)
+}
+
+priv fn handle(json: str) -> str fails { std.json.Bad, Rejected } {
+    let root = std.json.Cursor.new(json)
+    let kind = root.field("kind")?.as_str()?
+    if kind == "manifest" {
+        return sources(root.field("manifest")?.decode<std.json.Value>()?, root.field("name")?.as_str()?, root.field("files")?.decode<Vec<str>>()?)?
+    }
+    reference(kind, root.field("path")?.as_str()?)?
+}
+
+pub fn request(json: str) -> str {
+    handle(json) catch {
+        Rejected { reason } => "{\"type\":\"ValueError\",\"error\":${std.json.encode(reason)}}"
+        std.json.Bad { .. } => r#"{"type":"ValueError","error":"invalid bundle input"}"#
+    }
+}
+
+test "catalog references, official downloads and opaque identifiers" {
+    assert reference("api", "v1/store/test/a_b/download")? == r#"["test","a_b"]"#
+    assert reference("catalog", "extensions/test/a-b")? == r#"["test","a-b"]"#
+    for path in ["/owner/name", "foo/", "../evil", "owner/name/", "one/a%2fb", "-test/foo"] {
+        assert (try reference("direct", path)) is .Err
+    }
+}
+
+test "manifest resolution prefers the compiled default and requires distinct command names" {
+    let m = std.json.Value.parse(r#"{"name":"demo","commands":[{"name":"a","source":"a.ts"},{"name":"b","source":"dist/b.mjs"}]}"#)?
+    assert sources(m, "demo", ["a.js", "dist/b.mjs"])? == r#"["a.js","dist/b.mjs"]"#
+    assert (try sources(m, "demo", ["a.ts", "dist/b.mjs"])) is .Err
+    let bad = std.json.Value.parse(r#"{"name":"demo","commands":[{"name":"a"},{"name":"a"}]}"#)?
+    assert (try sources(bad, "demo", ["a.js"])) is .Err
+}

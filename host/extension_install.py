@@ -17,13 +17,17 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
 
+if __package__:
+    from .native import invoke
+else:
+    from native import invoke
+
 MAX_DOWNLOAD = 32 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_FILE = 16 * 1024 * 1024
 MAX_ENTRIES = 4096
 MAX_RATIO = 200
 MAX_MANIFEST = 64 * 1024
-IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}\Z")
 ORIGINS = {"api.vicinae.com", "www.vicinae.com", "vicinae.com"}
 RECEIPT = ".x-cast-install.json"
 
@@ -50,31 +54,24 @@ def official_url(url):
     return parsed
 
 
+def _bundle(**payload):
+    try:
+        return invoke("bundles", payload)
+    except (TypeError, ValueError) as error:
+        raise InstallError(str(error)) from error
+
+
 def parse_reference(reference):
-    if "://" not in reference:
-        parts = reference.split("/")
-    else:
+    kind, path = "direct", reference
+    if "://" in reference:
         parsed = urllib.parse.urlsplit(reference)
         if parsed.query or parsed.fragment:
             raise InstallError("extension links must not contain a query or fragment")
-        if parsed.scheme == "vicinae" and parsed.netloc == "extensions":
-            parts = parsed.path.removeprefix("/").split("/")
-        else:
+        if not (parsed.scheme == "vicinae" and parsed.netloc == "extensions"):
             official_url(reference)
-            parts = parsed.path.removeprefix("/").split("/")
-            if parsed.hostname == "api.vicinae.com" and len(parts) == 5:
-                if parts[:2] != ["v1", "store"] or parts[-1] != "download":
-                    raise InstallError("expected an official extension download URL")
-                parts = parts[2:4]
-            elif parts[:1] == ["extensions"]:
-                parts = parts[1:]
-            else:
-                raise InstallError("expected an official extension catalog URL")
-    if len(parts) != 2 or not all(IDENTIFIER.fullmatch(p) for p in parts):
-        raise InstallError(
-            "expected owner/name (1–100 ASCII letters, digits, underscores or hyphens)"
-        )
-    return tuple(parts)
+            kind = "api" if parsed.hostname == "api.vicinae.com" else "catalog"
+        path = parsed.path.removeprefix("/")
+    return tuple(_bundle(kind=kind, path=path))
 
 
 class OfficialRedirects(urllib.request.HTTPRedirectHandler):
@@ -201,44 +198,28 @@ def normalize(payload, name, url, digest):
     if root != payload and list(payload.iterdir()) != [root]:
         raise InstallError("unsupported bundle: files outside extension root")
     original = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not isinstance(original, dict) or original.get("name") != name:
-        raise InstallError("bundle manifest name does not match requested extension")
+    # Only entries from the validated, bounded staging tree may be selected.
+    sources = _bundle(
+        kind="manifest",
+        manifest=original,
+        name=name,
+        files=[str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()],
+    )
     manifest = dict(original)
-    commands = manifest.get("commands")
-    if not isinstance(commands, list) or not 1 <= len(commands) <= 100:
-        raise InstallError("unsupported bundle: expected 1–100 commands")
-    names = set()
-    for command in commands:
-        command_name = command.get("name") if isinstance(command, dict) else None
-        if (
-            not isinstance(command_name, str)
-            or not IDENTIFIER.fullmatch(command_name)
-            or command_name in names
-        ):
-            raise InstallError("invalid or duplicate command name")
-        names.add(command_name)
-        source = f"{command_name}.js"
-        if not (root / source).is_file():
-            source = command.get("source", "")
-            if not isinstance(source, str) or not source:
-                raise InstallError(
-                    f"unsupported bundle: missing compiled JavaScript for {command_name}"
-                )
-            source = str(safe_path(source))
-            if (
-                Path(source).suffix not in (".js", ".cjs", ".mjs")
-                or not (root / source).is_file()
-            ):
-                raise InstallError(f"unsupported compiled command source: {source}")
-        command["source"] = source
+    commands = []
+    for command, source in zip(original["commands"], sources, strict=True):
+        path = safe_path(source)
+        if path.suffix not in (".js", ".cjs", ".mjs") or not (root / path).is_file():
+            raise InstallError(f"unsupported compiled command source: {source}")
+        commands.append({**command, "source": source})
+    manifest["commands"] = commands
     normalized = json.dumps(manifest, indent=2) + "\n"
     if len(normalized.encode()) > MAX_MANIFEST:
         raise InstallError("normalized manifest exceeds discovery's 64 KiB limit")
-    # Read the original again: command dictionaries in the normalized copy are mutable.
     receipt = {
         "download_url": url,
         "sha256": digest,
-        "original_manifest": json.loads(manifest_path.read_text(encoding="utf-8")),
+        "original_manifest": original,
     }
     with (root / RECEIPT).open("x", encoding="utf-8") as output:
         json.dump(receipt, output, indent=2)
