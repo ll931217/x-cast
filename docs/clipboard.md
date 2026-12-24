@@ -1,8 +1,13 @@
 # Clipboard access and history
 
-Copy actions use GTK's regular clipboard. Paste the result in the destination
+Copy actions put text on the regular clipboard. Paste it in the destination
 application yourself. A snippet containing `{clipboard}` reads the clipboard
-through GTK when you run it, independently of history capture.
+when you run it. Both actions work with history disabled.
+
+If the host has a nonempty `WAYLAND_DISPLAY`, copy and snippet expansion use
+`wl-copy` and `wl-paste` from `wl-clipboard`. This applies even if the window
+falls back to X11. Otherwise, install `xclip` on the host's `PATH`. See
+[Wayland setup](wayland.md) for choosing the display.
 
 ## Enable history
 
@@ -22,9 +27,11 @@ plugins:
     excluded_patterns: ["my-private-prefix", "password="]
 ```
 
-`capture: true` enables GTK clipboard monitoring. `selection: true` also
-monitors PRIMARY where supported, which may capture text simply selected
-with the mouse. Wayland compositor policies can limit what GTK receives.
+`capture: true` subscribes to X11 clipboard changes through XCB and the
+XFixes extension. It skips the clipboard contents present when monitoring
+starts. Set `selection: true` to also monitor PRIMARY, which may record
+text simply selected with the mouse. History sees only X11 selections.
+On Wayland, a compositor may share some clipboard changes with XWayland.
 
 Type a query to find history items. The launcher shows up to 160 characters
 per preview and searches the full text. Press Enter to copy the item. Use

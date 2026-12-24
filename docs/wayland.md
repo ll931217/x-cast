@@ -1,33 +1,34 @@
 # Wayland
 
-The launcher uses a GTK 3 top-level window. The compositor controls focus,
-placement, output selection and stacking. A shortcut that shows the window
-may still leave focus on the previous application.
+The launcher opens a native Blood UI floating panel. Blood uses layer-shell
+when the compositor advertises it and an XDG toplevel otherwise. The
+compositor controls placement, stacking and keyboard focus.
 
 ## Start the host
 
-From a terminal inside the Wayland session, build x-cast and start the host
-with GTK's Wayland backend. Use a GTK 3 installation with Wayland support.
+From the checkout in a Wayland terminal, build x-cast and start the host.
+Blood UI needs a working Vulkan driver. The build downloads the pinned
+Blood packages and `wgpu-native` into the checkout on first use.
 
 ```sh
-blood build
-GDK_BACKEND=wayland bin/x-cast host
+make build
+bin/x-cast host
 ```
 
-If a host is already running, restart it to change backends. Setting
-`GDK_BACKEND` on a client that talks to the existing host leaves the host's
-backend unchanged. Keep the foreground host running and use another terminal
-in the same session to try
+Blood tries `WAYLAND_DISPLAY` first and falls back to X11 if `DISPLAY` is
+set and the Wayland window cannot open. The host chooses the backend at
+startup. To switch, stop the existing host with `bin/x-cast quit` and start
+it again from the desired session. To test XWayland explicitly, run
+`env -u WAYLAND_DISPLAY bin/x-cast host` with a working `DISPLAY`.
+
+Keep the foreground host running. Open another terminal in the same session
+with the same `XDG_RUNTIME_DIR` and try the following commands.
 
 ```sh
 bin/x-cast show
 bin/x-cast hide
 bin/x-cast toggle
 ```
-
-The host needs the session's `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
-Clients must share the host's runtime directory. For an XWayland session
-with `DISPLAY` set, `GDK_BACKEND=x11` selects GTK's X11 backend.
 
 ## Bind a shortcut
 
@@ -39,18 +40,16 @@ add the following line to your compositor config and reload it.
 bindsym $mod+d exec /absolute/path/to/x-cast/bin/x-cast toggle
 ```
 
-For floating or centering rules, inspect the window identity in your compositor.
-Use ordinary window rules. The launcher has no layer-shell surface. If the
-window appears behind another application, check the compositor's focus and
-stacking policies.
+Blood derives the layer namespace or toplevel app ID from the opening title,
+`x-cast`. Check which surface your compositor created before adding rules.
+Ordinary window rules may have no effect on a layer surface.
 
 ## Desktop limits
 
 - The i3 window provider skips discovery when `XDG_SESSION_TYPE=wayland`.
   Configure shortcuts in your compositor instead of running `setup i3` or
   `setup hotkeys`.
-- GTK provides regular clipboard copy. Wayland may restrict clipboard access
-  while the launcher lacks focus. The `{clipboard}` snippet placeholder uses
-  the same GTK clipboard as copy actions.
+- Install `wl-clipboard` for `wl-copy` and `wl-paste`. Automatic
+  [clipboard history](clipboard.md) watches X11 selections only.
 - Check focus, remapping and cross-application paste in the target session.
   A successful ping only verifies communication with the host.

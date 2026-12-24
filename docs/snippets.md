@@ -18,7 +18,7 @@ plugins:
 
 Search by name or keyword. Ctrl+P and **Snippet** narrow the results. Press
 Enter on **Greeting**, supply a name and press Enter again. The launcher
-copies the expanded text through GTK. Paste it in the destination application.
+copies the expanded text to the clipboard. Paste it in the destination app.
 
 ## Placeholders
 
@@ -26,7 +26,7 @@ copies the expanded text through GTK. Paste it in the destination application.
 | --- | --- |
 | `{argument name="Who"}` | Required text argument |
 | `{argument name="Who" default="World"}` | Uses `World` for an empty or omitted value |
-| `{clipboard}` | Current text from the regular GTK clipboard |
+| `{clipboard}` | Current text from the regular clipboard |
 | `{uuid}` | One UUID reused throughout this expansion |
 | `{date}` | Local `YYYY-MM-DD` |
 | `{time}` | Local `HH:MM:SS` |

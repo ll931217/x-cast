@@ -16,7 +16,8 @@ plugins:
 
 Search for `rocket`, `thumbsup`, `:rainbow_flag:` or another name or alias.
 Use Ctrl+P and choose **Emoji** to narrow the results. Press Enter to copy
-the complete Unicode sequence through GTK, then paste in the destination app.
+the complete Unicode sequence to the [clipboard](clipboard.md), then paste
+in the destination app.
 
 The launcher loads the first usable local dataset in this order.
 

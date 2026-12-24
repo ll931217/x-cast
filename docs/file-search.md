@@ -24,7 +24,7 @@ all roots or set `plugins.file-search.enabled: false` and reload to disable it.
 Type part of a filename or path. Ctrl+P and **File** narrow the results.
 Press Enter to open the file. Ctrl+K also offers **Reveal in File Manager**
 and **Copy Absolute Path**. Reveal opens the parent directory without
-selecting a file. Copy uses the GTK clipboard.
+selecting a file. Copy puts the full path on the [clipboard](clipboard.md).
 
 Open and reveal pass a percent-encoded `file:` URI to `xdg-open`. The host
 rechecks the path and rejects a missing file or symlink. The file can still
