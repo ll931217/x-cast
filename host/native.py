@@ -62,4 +62,10 @@ def request(method, payload):
 
 
 def invoke(method, payload):
-    return json.loads(request(method, json.dumps(payload, ensure_ascii=False)))
+    result = json.loads(request(method, json.dumps(payload, ensure_ascii=False)))
+    if isinstance(result, dict) and "error" in result:
+        if result.get("type") == "TypeError":
+            raise TypeError(result["error"])
+        if result.get("type") == "ValueError":
+            raise ValueError(result["error"])
+    return result

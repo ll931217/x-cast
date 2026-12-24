@@ -1,0 +1,80 @@
+namespace xcast.provider_tests
+
+test "quicklink arguments repeat, apply defaults and percent-encode once" {
+    let raw = xcast.quicklinks.request(r#"{"op":"parse","entry":{"id":"search","name":"Search","url":"https://Example.org/{query}?q={query}&lang={lang:en}"}}"#)
+    let row = std.json.Cursor.new(raw)
+    assert row.field("keywords")?.index(1)?.as_str()? == "example.org"
+    assert row.field("arguments")?.index(0)?.field("type")?.as_str()? == "text"
+    assert !row.field("arguments")?.index(0)?.field("optional")?.as_bool()?
+    assert row.field("arguments")?.index(1)?.field("optional")?.as_bool()?
+    let data = row.field("data")?.decode<std.json.Value>()?
+    let input = "{\"op\":\"expand\",\"data\":${data.encode()},\"values\":[\"a/b &🙂\"]}"
+    assert xcast.quicklinks.request(input) == r#""https://Example.org/a%2Fb%20%26%F0%9F%99%82?q=a%2Fb%20%26%F0%9F%99%82&lang=en""#
+}
+
+test "reject invalid authority, invalid placeholders and inconsistent defaults" {
+    for url in ["javascript:alert(1)", "https://{host}", "https://a:b@x", "https://a:65536/", "https://a/{x}/{x:y}", "https://a/{a}/{b}/{c}/{d}"] {
+        let raw = xcast.quicklinks.request("{\"op\":\"parse\",\"entry\":{\"id\":\"x\",\"name\":\"X\",\"url\":${std.json.encode(url)}}}")
+        assert raw.contains("\"error\"")
+    }
+}
+
+test "snippets support quoted arguments and literal braces" {
+    let input = r#"{"op":"expand","data":{"text":"{{date}} 🧊 {argument name='Who'} / {argument name='Where' default='New York'} {cursor}"},"values":["{date}"]}"#
+    assert xcast.snippets.request(input) == r#""{{date}} 🧊 {date} / New York ""#
+}
+
+test "snippets ask only for required dynamic values and reuse a single snapshot" {
+    let input = r#"{"op":"expand","data":{"text":"{clipboard}/{clipboard}/{uuid}"},"values":[]}"#
+    assert xcast.snippets.request(input) == r#"{"need":["clipboard","uuid"]}"#
+    let resolved = r#"{"op":"expand","data":{"text":"{clipboard}/{clipboard}/{uuid}"},"values":[],"tokens":{"clipboard":"private {date}","uuid":"u"}}"#
+    assert xcast.snippets.request(resolved) == r#""private {date}/private {date}/u""#
+}
+
+test "snippets drop invalid entries and duplicate IDs" {
+    let json = r#"{"op":"candidates","entries":[null,{"id":"a","name":"Bad","text":"{argument}"},{"id":"a","name":"First","text":"safe"},{"id":"a","name":"Second","text":"ignored"}]}"#
+    let list = std.json.decode<Vec<std.json.Value>>(xcast.snippets.request(json))?
+    assert list.len() == 1
+    assert list[0].get("title")?.as_str() == .Some("First")
+}
+
+test "arithmetic precedence, powers, exact integers and display precision" {
+    for (query, want) in [
+        ("2+2", "4"), ("2 + 3 * 4", "14"), ("(2+3)*4", "20"),
+        ("10/4", "2.5"), ("7//2", "3"), ("10 % 3", "1"), ("-10 % 3", "2"),
+        ("-3//2", "-2"), ("2^10", "1024"), ("2**3**2", "512"), ("-3 + 5", "2"),
+        ("1.5*2", "3"), ("6×7", "42"), ("84÷2", "42"), ("0.1+0.2", "0.3"),
+        ("2**70", "1.18059162072e+21"), ("10**15", "1000000000000000"),
+        ("999999999999999998+1", "999999999999999999"), ("-2^2", "-4"),
+        ("1/100000", "1e-05"), ("10^(-2)", "0.01")
+    ] {
+        let found = xcast.calculator.evaluate(query, false)
+        assert found == .Some(want.clone())
+    }
+}
+
+test "calculator functions and percentage notation" {
+    for (query, want) in [
+        ("sqrt(16) * 3", "12"), ("pi * 2", "6.28318530718"), ("log(1000)", "3"),
+        ("ln(e)", "1"), ("fact(5)", "120"), ("round(2.567, 1)", "2.6"),
+        ("abs(-4) + 1", "5"), ("cos(0)", "1"), ("sin(90)", "0.893996663601"),
+        ("20% of 50", "10"), ("100 + 10%", "110"), ("200 - 25%", "150"),
+        ("50%*4", "2"), ("fact(0)", "1")
+    ] {
+        let found = xcast.calculator.evaluate(query, false)
+        assert found == .Some(want.clone())
+    }
+    assert xcast.calculator.evaluate("sin(30)", true) == .Some("0.5")
+    assert xcast.calculator.evaluate("asin(1)", true) == .Some("90")
+}
+
+test "ordinary searches and unsafe or invalid calculations yield no answer" {
+    for query in [
+        "", "5", "-5", "pi", "e", "firefox", "7-zip", "gtk-3", "1password",
+        "3d", "2of5", "a+b", "2+", "(2+3", "__import__('os')", "open('x')", "[1,2]",
+        "2 if 1 else 3", "lambda: 1", "1/0", "sqrt(-1)", "2**100000", "log(0)",
+        "fact(-1)", "fact(2.5)", "fact(1000)", "9**9**9"
+    ] {
+        assert xcast.calculator.evaluate(query, false).is_none()
+    }
+}
