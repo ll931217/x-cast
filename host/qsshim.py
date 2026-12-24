@@ -1,10 +1,21 @@
 """The slice of Quickshell's QML API that plugin/ uses, implemented on plain Qt for the X11 host."""
+
 import os
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
-from PySide6.QtCore import (Property, QFileSystemWatcher, QObject, QProcess, QTimer, Signal, Slot)
 import apps
+import native
+from PySide6.QtCore import (
+    Property,
+    QFileSystemWatcher,
+    QObject,
+    QProcess,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtQml import qmlRegisterSingletonInstance, qmlRegisterType
 
 
@@ -40,19 +51,27 @@ class Process(QObject):
         self._stdout = None
         self._proc = None
 
-    def _get_command(self): return self._command
+    def _get_command(self):
+        return self._command
+
     def _set_command(self, value):
         self._command = [str(v) for v in (value or [])]
         self.commandChanged.emit()
+
     command = Property(list, _get_command, _set_command, notify=commandChanged)
 
-    def _get_stdout(self): return self._stdout
+    def _get_stdout(self):
+        return self._stdout
+
     def _set_stdout(self, value):
         self._stdout = value
         self.stdoutChanged.emit()
+
     stdout = Property(QObject, _get_stdout, _set_stdout, notify=stdoutChanged)
 
-    def _get_running(self): return self._running
+    def _get_running(self):
+        return self._running
+
     def _set_running(self, value):
         if bool(value) == self._running:
             return
@@ -60,6 +79,7 @@ class Process(QObject):
             self._start()
         elif self._proc:
             self._proc.kill()
+
     running = Property(bool, _get_running, _set_running, notify=runningChanged)
 
     def _start(self):
@@ -69,8 +89,13 @@ class Process(QObject):
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         proc.readyReadStandardOutput.connect(self._on_stdout)
         proc.finished.connect(self._on_finished)
-        proc.errorOccurred.connect(lambda err: self._on_finished(127, QProcess.ExitStatus.CrashExit)
-                                   if err == QProcess.ProcessError.FailedToStart else None)
+        proc.errorOccurred.connect(
+            lambda err: (
+                self._on_finished(127, QProcess.ExitStatus.CrashExit)
+                if err == QProcess.ProcessError.FailedToStart
+                else None
+            )
+        )
         self._proc = proc
         self._running = True
         self.runningChanged.emit()
@@ -89,18 +114,22 @@ class Process(QObject):
             self._stdout.flush()
         self._running = False
         self.runningChanged.emit()
-        self.exited.emit(int(code), 0 if status == QProcess.ExitStatus.NormalExit else 1)
+        self.exited.emit(
+            int(code), 0 if status == QProcess.ExitStatus.NormalExit else 1
+        )
 
 
 class FileViewError(QObject):
     FILE_NOT_FOUND, OPEN_FAILED, WRITE_FAILED = 1, 2, 3
-    _names = {1: "file not found", 2: "could not open", 3: "could not write"}
+    _names: ClassVar = {1: "file not found", 2: "could not open", 3: "could not write"}
 
     @Property(int, constant=True)
-    def FileNotFound(self): return self.FILE_NOT_FOUND
+    def FileNotFound(self):
+        return self.FILE_NOT_FOUND
 
     @Slot(int, result=str)
-    def toString(self, error): return self._names.get(error, "error %d" % error)
+    def toString(self, error):
+        return self._names.get(error, f"error {error}")
 
 
 class FileView(QObject):
@@ -124,7 +153,9 @@ class FileView(QObject):
         self._watcher.fileChanged.connect(self._on_watch)
         self._watcher.directoryChanged.connect(self._on_watch)
 
-    def _get_path(self): return self._path
+    def _get_path(self):
+        return self._path
+
     def _set_path(self, value):
         value = str(value or "")
         if value == self._path:
@@ -134,25 +165,35 @@ class FileView(QObject):
         self._rewatch()
         if value:
             QTimer.singleShot(0, self.reload)
+
     path = Property(str, _get_path, _set_path, notify=pathChanged)
 
-    def _get_watch(self): return self._watch
+    def _get_watch(self):
+        return self._watch
+
     def _set_watch(self, value):
         self._watch = bool(value)
         self.watchChangesChanged.emit()
         self._rewatch()
+
     watchChanges = Property(bool, _get_watch, _set_watch, notify=watchChangesChanged)
 
-    def _get_atomic(self): return self._atomic
+    def _get_atomic(self):
+        return self._atomic
+
     def _set_atomic(self, value):
         self._atomic = bool(value)
         self.atomicWritesChanged.emit()
+
     atomicWrites = Property(bool, _get_atomic, _set_atomic, notify=atomicWritesChanged)
 
-    def _get_print(self): return self._print_errors
+    def _get_print(self):
+        return self._print_errors
+
     def _set_print(self, value):
         self._print_errors = bool(value)
         self.printErrorsChanged.emit()
+
     printErrors = Property(bool, _get_print, _set_print, notify=printErrorsChanged)
 
     def _rewatch(self):
@@ -185,7 +226,8 @@ class FileView(QObject):
         self.loaded.emit()
 
     @Slot(result=str)
-    def text(self): return self._text
+    def text(self):
+        return self._text
 
     @Slot(str)
     def setText(self, text):
@@ -203,13 +245,23 @@ class FileView(QObject):
 
 
 class Quickshell(QObject):
+    @Slot(str, str, result=str)
+    def core(self, method, payload):
+        return native.request(method, payload)
+
     @Slot(str, result="QVariant")
-    def env(self, name): return os.environ.get(name, "")
+    def env(self, name):
+        return os.environ.get(name, "")
 
     @Slot(list)
     def execDetached(self, command):
-        subprocess.Popen([str(c) for c in command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(
+            [str(c) for c in command],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
 
     @Slot(str, str, result=str)
     def iconPath(self, name, fallback=""):
@@ -220,7 +272,8 @@ class DesktopEntryList(QObject):
     valuesChanged = Signal()
 
     @Property(list, constant=True)
-    def values(self): return []
+    def values(self):
+        return []
 
 
 class DesktopEntries(QObject):
@@ -231,7 +284,8 @@ class DesktopEntries(QObject):
         self._applications = DesktopEntryList(self)
 
     @Property(QObject, constant=True)
-    def applications(self): return self._applications
+    def applications(self):
+        return self._applications
 
 
 _singletons = []
@@ -240,9 +294,15 @@ _singletons = []
 def register():
     quickshell, entries, errors = Quickshell(), DesktopEntries(), FileViewError()
     _singletons.extend([quickshell, entries, errors])
-    qmlRegisterSingletonInstance(Quickshell, "Quickshell", 1, 0, "Quickshell", quickshell)
-    qmlRegisterSingletonInstance(DesktopEntries, "Quickshell", 1, 0, "DesktopEntries", entries)
+    qmlRegisterSingletonInstance(
+        Quickshell, "Quickshell", 1, 0, "Quickshell", quickshell
+    )
+    qmlRegisterSingletonInstance(
+        DesktopEntries, "Quickshell", 1, 0, "DesktopEntries", entries
+    )
     qmlRegisterType(SplitParser, "Quickshell.Io", 1, 0, "SplitParser")
     qmlRegisterType(Process, "Quickshell.Io", 1, 0, "Process")
     qmlRegisterType(FileView, "Quickshell.Io", 1, 0, "FileView")
-    qmlRegisterSingletonInstance(FileViewError, "Quickshell.Io", 1, 0, "FileViewError", errors)
+    qmlRegisterSingletonInstance(
+        FileViewError, "Quickshell.Io", 1, 0, "FileViewError", errors
+    )
