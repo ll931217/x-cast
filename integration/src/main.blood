@@ -68,12 +68,10 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
     std.sys.write_text("$home/config/x-cast/config.yaml", "plugins:\n  snippets:\n    entries: [{id: hello, name: Hello, text: 'Hi {clipboard}'}]\n  i3-windows:\n    enabled: false\n")?
     std.sys.write_text("$home/data/applications/fixture.desktop",
         "[Desktop Entry]\nType=Application\nName=Xcast Fixture\nExec=/usr/bin/true\n")?
-    // Image decoders need the system MIME and loader data. Keep the application catalog fixture-only.
+    // Expose the icon theme while keeping the desktop catalog fixture-only.
     std.sys.Fs.make_dir_all("$home/system")?
-    for name in ["mime", "glycin-loaders", "icons"] {
-        if std.sys.Fs.exists("/usr/share/$name")? {
-            std.sys.Fs.symlink("/usr/share/$name", "$home/system/$name")?
-        }
+    if std.sys.Fs.exists("/usr/share/icons")? {
+        std.sys.Fs.symlink("/usr/share/icons", "$home/system/icons")?
     }
     std.sys.write_text("$home/auth", "")?
     // Replace the environment completely, omitting DISPLAY, Wayland, i3 and DBus.

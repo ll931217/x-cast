@@ -17,7 +17,9 @@ make check lint test build
 git diff --check
 ```
 
-The checks target `src/` to keep upstream workspace tests separate.
+Check and lint target `src/`. The test target also runs the SVG suite.
+Edit the tracked sources in `extensions/svg/` and `patches/`. Run `make deps`
+to regenerate `pkg/svg/` from the pinned archive before testing it directly.
 For one test file, run `make deps` and then
 `BLOOD_CC="$PWD/.blood/native/wgpu-v29.0.1.1/clang" blood test src/catalog_tests.blood`.
 Rebuild before testing the CLI or desktop host. The tracked `bin/x-cast` link points to the generated `xcast`

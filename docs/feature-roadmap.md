@@ -1,8 +1,8 @@
 # Launcher features and limits
 
 The launcher and plugin SDK are written in Blood. Blood’s native `pkg/ui`
-renders the X11 or Wayland panel through Vulkan. Blood decodes icons with
-a GdkPixbuf fallback for unsupported artwork.
+renders the X11 or Wayland panel through Vulkan. Blood decodes raster and
+vector icons locally. Missing or rejected artwork uses a category icon.
 The table describes current features and limitations.
 
 | Area | Available | Remaining gaps |
