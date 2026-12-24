@@ -10,6 +10,7 @@ import "../core/Schema.js" as Schema
 // through its options, right-click to step back.
 Window {
   id: win
+  objectName: "settingsWindow"
 
   required property var backend
   property bool shown: false
@@ -26,7 +27,7 @@ Window {
 
   readonly property color fg: Commons.Color.menu.text
   readonly property color accent: Commons.Color.menu.selectedText
-  readonly property var pages: ["General", "Commands", "Plugins"]
+  readonly property var pages: ["General", "Appearance", "Commands", "Plugins"]
   property int page: 0
   property string note: ""
 
@@ -49,6 +50,15 @@ Window {
 
   onVisibleChanged: if (visible) { win.place(); win.requestActivate(); keys.forceActiveFocus() }
   onClosing: win.shown = false
+
+  Shortcut { sequence: "Escape"; context: Qt.WindowShortcut; onActivated: win.shown = false }
+  Shortcut { sequence: "Ctrl+W"; context: Qt.WindowShortcut; onActivated: win.shown = false }
+  Shortcut { sequence: "Ctrl+Tab"; context: Qt.WindowShortcut; onActivated: win.page = (win.page + 1) % win.pages.length }
+  Shortcut { sequence: "Ctrl+Shift+Tab"; context: Qt.WindowShortcut; onActivated: win.page = (win.page + win.pages.length - 1) % win.pages.length }
+  onPageChanged: {
+    win.note = ""
+    keys.forceActiveFocus()
+  }
 
   function place() {
     var s = Host.activeScreenRect("mouse-screen")
@@ -154,8 +164,8 @@ Window {
     Keys.onPressed: function(event) {
       if (event.key === Qt.Key_Escape || ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_W)) { win.shown = false; event.accepted = true }
       else if (addInput.activeFocus) return
-      else if (event.key === Qt.Key_Tab) { win.page = (win.page + 1) % win.pages.length; event.accepted = true }
-      else if (event.key === Qt.Key_Backtab) { win.page = (win.page + win.pages.length - 1) % win.pages.length; event.accepted = true }
+      else if (event.key === Qt.Key_Tab && (event.modifiers & Qt.ControlModifier)) { win.page = (win.page + 1) % win.pages.length; event.accepted = true }
+      else if (event.key === Qt.Key_Backtab && (event.modifiers & Qt.ControlModifier)) { win.page = (win.page + win.pages.length - 1) % win.pages.length; event.accepted = true }
     }
   }
 
@@ -215,7 +225,7 @@ Window {
 
     // ? opens the plugin guide on GitHub.
     Rectangle {
-      visible: win.page === 2
+      visible: win.page === 3
       anchors.left: heading.right
       anchors.leftMargin: 10
       anchors.verticalCenter: heading.verticalCenter
@@ -258,6 +268,7 @@ Window {
       anchors.bottom: parent.bottom
       anchors.left: parent.left
       anchors.right: parent.right
+      enabled: visible
       visible: win.page === 0
       clip: true
       model: Schema.generalFields
@@ -305,6 +316,19 @@ Window {
       }
     }
 
+    // ---------------------------------------------------- Appearance
+    ThemeSettingsPage {
+      objectName: "themeSettingsPage"
+      backend: win.backend
+      anchors.top: heading.bottom
+      anchors.topMargin: 24
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
+      enabled: visible
+      visible: win.page === 1
+    }
+
     // ----------------------------------------------------- Commands
     ListView {
       anchors.top: heading.bottom
@@ -312,7 +336,8 @@ Window {
       anchors.bottom: parent.bottom
       anchors.left: parent.left
       anchors.right: parent.right
-      visible: win.page === 1
+      enabled: visible
+      visible: win.page === 2
       clip: true
       model: win.commands
       boundsBehavior: Flickable.StopAtBounds
@@ -362,7 +387,8 @@ Window {
       anchors.bottom: parent.bottom
       anchors.left: parent.left
       anchors.right: parent.right
-      visible: win.page === 2
+      enabled: visible
+      visible: win.page === 3
 
       // Add: a path or link to a .py file.
       Row {
