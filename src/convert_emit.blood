@@ -91,7 +91,8 @@ priv fn emit(entry: Entry) -> Fragment fails { Rejected } {
     if items.is_empty() || items.len() > 256 { fail Rejected { message: "expected 1–256 commands" } }
     for i in 0..items.len() {
         let item = items[i]
-        let id = if i == 0 { spec.id.clone() } else { "${spec.id}-${i+1}" }
+        let id = if !item.key.is_empty() { "${spec.id}-${command_name(item.key)?}" }
+            else if i == 0 { spec.id.clone() } else { "${spec.id}-${i+1}" }
         if id.len() > 64 { fail Rejected { message: "list item ID exceeds 64 bytes" } }
         let row = std.json.object()
         row.push("id", .Str(id.clone()))

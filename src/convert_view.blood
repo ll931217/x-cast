@@ -211,7 +211,10 @@ priv fn Jsx.item(mut p: Jsx) -> Item fails { JsxProblem } {
             "subtitle" => item.subtitle = p.literal()?
             "keywords" => item.keywords = p.keywords()?
             "actions" => item.actions = p.panel()?
-            "id" | "key" => { let _ = p.literal()? }
+            "id" | "key" => {
+                let value = p.literal()?
+                if name == "id" || item.key.is_empty() { item.key = value }
+            }
             "icon" => p.icon()?
             _ => fail p.problem("unsupported List.Item attribute '$name'")
         }

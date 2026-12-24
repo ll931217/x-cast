@@ -17,6 +17,7 @@ pub struct Effect {
 }
 
 pub struct Item {
+    key: str = ""
     title: str = ""
     subtitle: str = ""
     keywords: Vec<str> = []

@@ -18,6 +18,7 @@ priv fn extension_api(manifest: std.json.Value, source: str) -> str fails { Reje
     }
     if !found.is_empty() { return found }
     // The module parser checks the actual named import before accepting a call.
+    if source.contains("@vicinae/api") && source.contains("@raycast/api") { return "" }
     if source.contains("@vicinae/api") { return "@vicinae/api" }
     if source.contains("@raycast/api") { return "@raycast/api" }
     fail Rejected { message: "no @raycast/api or @vicinae/api import or dependency" }

@@ -20,7 +20,11 @@ priv fn port_command(dir: str, manifest: std.json.Value, spec: Spec) -> Fragment
     if path.is_empty() { fail Rejected { message: "missing src/${spec.name}.{ts,tsx,js,jsx}" } }
     let source = read_source(path, 512 * 1024)?
     let api = extension_api(manifest, source)?
-    let port = if spec.mode == "view" { view(source, api, spec.args) } else { script(source, api, spec.args) }
+    let first = if api.is_empty() { "@raycast/api" } else { api }
+    let port = if spec.mode == "view" { view(source, first, spec.args) } else { script(source, first, spec.args) }
+    if api.is_empty() && !port.reason.is_empty() {
+        port = if spec.mode == "view" { view(source, "@vicinae/api", spec.args) } else { script(source, "@vicinae/api", spec.args) }
+    }
     if !port.reason.is_empty() { fail Rejected { message: "${std.json.encode(path)} — ${port.reason}" } }
     emit(Entry { spec: spec.clone(), port })?
 }
@@ -45,6 +49,7 @@ priv fn analyze(dir: str) -> Plan needs { std.sys.Fs } fails { Rejected } {
     let plan = Plan {}
     let fragments: Vec<Fragment> = []
     let ids = Set.new<str>()
+    let panels = false
     let budget = 2 * 1024 * 1024u64
     for i in 0..commands.len() {
         let row = commands.at(i) ?? .Null
@@ -67,12 +72,13 @@ priv fn analyze(dir: str) -> Plan needs { std.sys.Fs } fails { Rejected } {
                 if size > budget { fail Rejected { message: "generated plugin exceeds 2 MiB" } }
                 budget -= size
                 plan.report.push("OK   ${std.text.join(fragment.ids, ", ")}\n")
-                if fragment.panel { plan.report.push("     Requires gnome-control-center on PATH\n") }
+                panels = panels || fragment.panel
                 fragments.push(fragment)
             }
         }
     }
     plan.count = ids.len()
+    if panels { plan.report.push("Requires gnome-control-center on PATH\n") }
     plan.report.push("${plan.count} native commands, ${plan.skipped} source commands skipped\n")
     if !fragments.is_empty() { plan.source = program(fragments)? }
     plan
