@@ -68,7 +68,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
     std.sys.write_text("$home/config/x-cast/config.yaml", "plugins:\n  snippets:\n    entries: [{id: hello, name: Hello, text: 'Hi {clipboard}'}]\n  i3-windows:\n    enabled: false\n")?
     std.sys.write_text("$home/data/applications/fixture.desktop",
         "[Desktop Entry]\nType=Application\nName=Xcast Fixture\nExec=/usr/bin/true\n")?
-    // GTK needs its system loaders. Keep the application catalog fixture-only.
+    // Image decoders need the system MIME and loader data. Keep the application catalog fixture-only.
     std.sys.Fs.make_dir_all("$home/system")?
     for name in ["mime", "glycin-loaders", "icons"] {
         if std.sys.Fs.exists("/usr/share/$name")? {
@@ -80,10 +80,12 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
     let cmd = std.sys.command("xvfb-run")
     cmd.args = ["-a", "-f", "$home/auth", "-s", "-screen 0 1280x800x24 -nolisten tcp",
         std.sys.Process.self_path()?, "--desktop", home.clone(), move bin, move sdk]
-    cmd.env = .Some(["PATH=$path", "LANG=C.UTF-8", "HOME=$home", "TMPDIR=$home",
+    let environment: Vec<str> = ["PATH=$path", "LANG=C.UTF-8", "HOME=$home", "TMPDIR=$home",
         "XDG_CONFIG_HOME=$home/config", "XDG_DATA_HOME=$home/data", "XDG_RUNTIME_DIR=$home",
         "XDG_DATA_DIRS=$home/system", "XDG_CACHE_HOME=$home/cache", "XDG_STATE_HOME=$home/state",
-        "GDK_BACKEND=x11", "NO_AT_BRIDGE=1"])
+        "XDG_SESSION_TYPE=x11"]
+    if std.sys.Env.var("VK_DRIVER_FILES") is .Some(driver) { environment.push("VK_DRIVER_FILES=$driver") }
+    cmd.env = .Some(move environment)
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
     let out = std.sys.Process.run_status(cmd)?

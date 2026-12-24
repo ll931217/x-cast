@@ -19,6 +19,7 @@ priv struct Panel {
     status: Status
     prompt: Vec<str> = []
     offset: u64 = 0
+    slot_offset: u64 = 0
     visible_lines: u64 = 9
     progress: f32 = 0.0
     event: u64 = 0
@@ -56,9 +57,6 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
             v.stack("query", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
                 v.text_field("input", s.hint, s.editor, ui.FieldSpec { style: v.style(field), h: .Fill },
                     |move change| .Edit { change: move change })
-                if s.editor.value.is_empty() && s.editor.marked_line.is_empty() {
-                    v.text("hint", s.hint, v.style(typeface(p.fg.with_alpha(0.58), p.body * 1.15, 16)))
-                }
             }
         }
         control(mut v, p, "escape", "Esc", 65307, false)
@@ -70,7 +68,7 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
     let normal = v.style(ui.Style { hover_bg: .Some(p.fg.with_alpha(0.07)), ..fill(p.bg) })
     let selected = v.style(fill(p.selected))
     let title = v.style(typeface(p.fg, p.body, 16))
-    let detail = v.style(typeface(p.fg.with_alpha(0.68), p.small, 16))
+    let detail = v.style(ui.Style { font: ui.Font.aligned(p.small, 16, .Right), color: .Some(p.fg.with_alpha(0.68)) })
     for i in 0..s.lines.len() {
         let line = s.lines[i]
         let chosen = line.selected
@@ -82,7 +80,7 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
                 color: .Some(if chosen { p.bg } else { p.fg.with_alpha(0.55) }) }
             v.row("slot", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 }, align: .Center,
                 style: if chosen { v.style(fill(p.accent)) } else { ui.StyleId.none() } }) { mut v =>
-                v.text_box("n", "0${i + 1}", .Fill, .Hug, v.style(number))
+                v.text_box("n", "0${s.slot_offset + i + 1}", .Fill, .Hug, v.style(number))
             }
             if s.status.root { v.image("icon", ui.Size { w: 24.0, h: 24.0 }, line.icon) }
             v.text_box("name", line.title, .Fill, .Hug, title)
@@ -91,7 +89,7 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
                 v.text_box("detail", line.detail, .Fixed { pt: width }, .Hug, detail)
             }
         }
-        v.on_click(.Press { key: 1000100 + i })
+        v.on_click(.Press { key: 1000100 + s.slot_offset + i })
     }
 }
 
