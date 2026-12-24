@@ -10,9 +10,10 @@ launches and the queries that led to them.
 
 ## Install from GitHub
 
-On x86-64 Linux with AVX2 and a working Vulkan driver, run this as your
-desktop user. The [installer](install.sh) builds the latest `main` and downloads
-a checksum-verified private copy of Blood for x-cast and its plugins.
+The [installer](install.sh) downloads the latest [prebuilt Linux release](https://github.com/ll931217/x-cast/releases/latest)
+and checks its SHA-256 digest before extracting it. The launcher needs x86-64
+with AVX2, glibc 2.38 or newer and a working Vulkan driver. Run the command
+as your desktop user. No compiler is required to run x-cast.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | bash
@@ -29,15 +30,17 @@ and binds **Mod+d**. Reload i3 with **Mod+Shift+c**.
 curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | bash -s -- --deps --i3
 ```
 
-- Omit `--i3` to leave shortcuts alone. Omit `--deps` if the
-  [build dependencies](#build-and-run) and `pkg-config` are already installed.
-  Your distribution must provide Clang 19 or newer.
+- Omit `--i3` to leave shortcuts alone. Omit `--deps` if the desktop libraries
+  and helpers are already installed.
+- Add `--with-compiler` to build or convert plugins. This downloads a private
+  copy of Blood. Include `--deps` to install Clang as well.
 - Add `--plugin https://github.com/raycast/extensions/tree/main/extensions/lichess-org`
-  after `bash -s --` to install [Lichess](#install-an-extension-from-github) too.
+  after `bash -s --` to install [Lichess](#install-an-extension-from-github).
+  This includes `--with-compiler` automatically.
 - If `~/.local/bin/x-cast` links to a development checkout, add `--replace-link`
   to switch to the installer. The checkout stays intact.
 
-Rerun the installer to update. It reuses unchanged builds, keeps previous
+Rerun the installer to update. It reuses unchanged releases, keeps previous
 versions under `~/.local/opt/x-cast/` and switches the link after the new
 executable passes a startup check. Run `~/.local/bin/x-cast quit` after an
 update so the next launch starts the new version.
@@ -98,6 +101,13 @@ The renderer targets static icons. It skips artwork that requires external
 resources or animation. If an icon fails to load, x-cast uses a category icon.
 
 ## Install an extension from GitHub
+
+Plugin installation compiles the plugin locally. If you installed the prebuilt
+launcher without Blood and Clang, add them once with the same installer.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | bash -s -- --deps --with-compiler
+```
 
 Give x-cast the GitHub folder URL for a [supported Raycast or Vicinae
 extension](docs/plugins.md#install-from-github). For example, install Lichess
@@ -261,3 +271,15 @@ The [plugin SDK](sdk/lib/src/sdk.blood) and
 extension on a private X11 display with software Vulkan.
 See the [verification guide](.agents/skills/verify-changes/SKILL.md)
 for test dependencies.
+
+### Publish a release
+
+Run `make dist` to test the archive locally. It writes
+`x-cast-linux-x86_64.tar.gz` and its `.sha256` file under `.blood/native/`.
+The archive includes the launcher, graphics library, fonts, icons, SDK and
+license notices.
+
+To publish, set a new version in `package.blood` and merge it into `main`.
+Run [Publish Linux release](https://github.com/ll931217/x-cast/actions/workflows/release.yml)
+on `main`. The workflow checks and tests the code, packages the executable,
+tests a clean extraction and publishes both files under the matching version tag.

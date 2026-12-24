@@ -12,7 +12,6 @@ download() {
 }
 
 cleanup() {
-    if [[ -n $work ]]; then rm -rf -- "$work"; fi
     if [[ -n $stage ]]; then
         # Blood ships read-only standard library directories.
         chmod -R u+w -- "$stage" 2>/dev/null || :
@@ -23,81 +22,87 @@ cleanup() {
 install_packages() {
     local -a packages
     if command -v pacman >/dev/null; then
-        packages=(pacman -S --needed make gcc clang curl libarchive patch pkgconf
-            wayland libx11 libxrandr libxcb libxkbcommon freetype2 harfbuzz
-            fontconfig glib2 pango cairo vulkan-icd-loader xdotool noto-fonts-emoji
-            xdg-utils libnotify wl-clipboard)
+        packages=(pacman -S --needed curl tar gzip wayland libxcb libxkbcommon
+            freetype2 harfbuzz fontconfig glib2 pango cairo vulkan-icd-loader
+            xdotool noto-fonts-emoji xdg-utils libnotify wl-clipboard)
     elif command -v apt-get >/dev/null; then
-        packages=(apt-get install build-essential clang curl libarchive-tools patch
-            pkg-config libwayland-dev libx11-dev libxrandr-dev libxcb1-dev
-            libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libfreetype-dev
-            libharfbuzz-dev libfontconfig-dev libglib2.0-dev libpango1.0-dev
-            libcairo2-dev libvulkan1 xdotool fonts-noto-color-emoji
-            xdg-utils libnotify-bin libglib2.0-bin wl-clipboard)
-        # Some distributions provide a pre-19 default and a newer versioned Clang.
-        if ! apt-cache show clang | grep -E '^Version: ([0-9]+:)?(19|[2-9][0-9])([.-]|$)' >/dev/null &&
-            apt-cache show clang-19 >/dev/null 2>&1; then
-            packages+=(clang-19)
-        fi
+        packages=(apt-get install curl tar gzip libwayland-client0 libxcb1
+            libxcb-randr0 libxcb-xfixes0 libxkbcommon0 libfreetype6 libharfbuzz0b
+            libfontconfig1 libpango-1.0-0 libpangocairo-1.0-0 libcairo2 libvulkan1
+            xdotool fonts-noto-color-emoji xdg-utils libnotify-bin libglib2.0-bin wl-clipboard)
     else
         die 'Install the packages listed in the README and rerun without --deps.'
     fi
+    if $with_compiler; then packages+=(clang); fi
     printf 'System packages: sudo %s\n' "${packages[*]}"
     sudo "${packages[@]}"
 }
 
 check_dependencies() {
-    local tool version candidate
-    local -a missing=()
-    for tool in curl make bsdtar sha256sum patch pkg-config; do
-        if ! command -v "$tool" >/dev/null; then missing+=("$tool"); fi
+    local tool
+    for tool in curl tar gzip sha256sum; do
+        command -v "$tool" >/dev/null || die "Missing $tool. Try --deps on Arch, Debian or Ubuntu."
     done
-    if ((${#missing[@]})); then die "Missing ${missing[*]}. Try --deps on Arch, Debian or Ubuntu."; fi
-    if ! pkg-config --print-errors --exists wayland-client x11 xrandr xcb xcb-randr \
-        xcb-xfixes xkbcommon freetype2 harfbuzz fontconfig glib-2.0 gobject-2.0 pangocairo cairo; then
-        die 'Missing development libraries. Try --deps on Arch, Debian or Ubuntu.'
+    if $with_compiler && ! command -v clang >/dev/null; then
+        die 'Plugin compilation requires Clang. Install clang or use --deps.'
     fi
-    for candidate in clang /usr/lib/llvm-*/bin/clang; do
-        version=$("$candidate" -dumpversion 2>/dev/null) || continue
-        if [[ $version =~ ^([0-9]+) ]] && (( BASH_REMATCH[1] >= 19 )); then
-            if [[ $candidate != clang ]]; then export PATH="${candidate%/*}:$PATH"; fi
-            return
-        fi
-    done
-    die 'Clang 19 or newer is required. Install it and run the installer again.'
 }
 
 install_compiler() {
     local version=0.0.22
     local checksum=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-    compiler="$root/blood-$version"
+    local compiler="$root/blood-$version"
     if [[ ! -d $compiler ]]; then
-        printf 'Downloading Blood %s for x-cast...\n' "$version"
-        download "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" "$work/blood.tar.gz"
-        (cd "$work" && printf '%s  blood.tar.gz\n' "$checksum" | sha256sum -c -)
+        if ! $with_compiler; then return; fi
+        printf 'Downloading Blood %s for plugins...\n' "$version"
+        download "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" "$stage/blood.tar.gz"
+        (cd "$stage" && printf '%s  blood.tar.gz\n' "$checksum" | sha256sum -c -)
         mkdir "$stage/compiler"
-        bsdtar -xzf "$work/blood.tar.gz" -C "$stage/compiler"
+        tar -xzf "$stage/blood.tar.gz" -C "$stage/compiler"
         "$stage/compiler/blood" --version
         mv -T "$stage/compiler" "$compiler"
     fi
-    export PATH="$compiler:$PATH"
+    ln -sfnT -- "$compiler" "$release/lib/blood"
+}
+
+install_release() {
+    local base=https://github.com/ll931217/x-cast/releases/latest/download
+    local archive=x-cast-linux-x86_64.tar.gz digest filename
+    printf 'Checking the latest x-cast release...\n'
+    download "$base/$archive.sha256" "$stage/checksum"
+    read -r digest filename < "$stage/checksum" || die 'Cannot read release checksum.'
+    [[ $digest =~ ^[a-f0-9]{64}$ && $filename == "$archive" ]] || die 'Invalid release checksum.'
+    release="$root/release-$digest"
+    if [[ ! -d $release ]]; then
+        printf 'Downloading the prebuilt launcher...\n'
+        download "$base/$archive" "$stage/$archive"
+        (cd "$stage" && printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -)
+        mkdir "$stage/app"
+        tar -xzf "$stage/$archive" -C "$stage/app"
+        "$stage/app/xcast" --help >/dev/null || die 'Cannot run x-cast. Check runtime libraries or try --deps.'
+        mv -T "$stage/app" "$release"
+    fi
+    "$release/xcast" --help >/dev/null
 }
 
 main() {
-    local i3=false deps=false replace=false plugin='' old='' digest release
+    local i3=false deps=false replace=false with_compiler=false plugin='' old='' release root
     while (($#)); do
         case $1 in
             --i3) i3=true ;;
             --deps) deps=true ;;
+            --with-compiler) with_compiler=true ;;
             --replace-link) replace=true ;;
             --plugin)
                 [[ ${2:-} == https://github.com/* ]] || die 'Expected --plugin https://github.com/...'
+                with_compiler=true
                 plugin=$2
                 shift ;;
             -h|--help)
-                printf '%s\n' 'Usage: bash install.sh [--deps] [--i3] [--plugin GITHUB_URL] [--replace-link]' \
-                    '  --deps          Install build dependencies via sudo pacman or apt-get' \
+                printf '%s\n' 'Usage: bash install.sh [--deps] [--i3] [--with-compiler] [--plugin GITHUB_URL] [--replace-link]' \
+                    '  --deps          Install runtime dependencies via sudo pacman or apt-get' \
                     '  --i3            Back up the i3 config and bind Mod+d' \
+                    '  --with-compiler  Install Blood for building plugins' \
                     '  --plugin URL    Convert and install a supported extension after setup' \
                     '  --replace-link  Replace a symlink to an existing checkout'
                 return ;;
@@ -108,7 +113,7 @@ main() {
 
     [[ $(uname -sm) == 'Linux x86_64' ]] || die 'Requires x86-64 Linux.'
     if [[ -r /proc/cpuinfo ]] && ! grep -qw avx2 /proc/cpuinfo; then
-        die 'The Blood compiler requires an x86-64 CPU with AVX2.'
+        die 'x-cast requires an x86-64 CPU with AVX2.'
     fi
     [[ ${HOME:-} == /* ]] || die 'Set HOME to an absolute path.'
     local bin="$HOME/.local/bin/x-cast"
@@ -126,26 +131,11 @@ main() {
     check_dependencies
     umask 077
     mkdir -p -- "$root" "${bin%/*}"
-    work='' stage=''
+    stage=''
     trap cleanup EXIT
-    work=$(mktemp -d /tmp/x-cast-build.XXXXXXXX)
     stage=$(mktemp -d "$root/.install.XXXXXXXX")
-    printf 'Downloading x-cast from GitHub...\n'
-    download https://codeload.github.com/ll931217/x-cast/tar.gz/refs/heads/main "$work/source.tar.gz"
-    digest=$(sha256sum "$work/source.tar.gz")
-    release="$root/release-${digest%% *}"
+    install_release
     install_compiler
-    if [[ ! -d $release ]]; then
-        mkdir "$work/source"
-        bsdtar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components 1
-        printf 'Building x-cast...\n'
-        make -s -C "$work/source" bundle
-        mv "$work/source/.blood/native/bundle" "$stage/app"
-        ln -s "$compiler" "$stage/app/lib/blood"
-        "$stage/app/xcast" --help >/dev/null
-        mv -T "$stage/app" "$release"
-    fi
-    "$release/xcast" --help >/dev/null
     if [[ -n $old ]]; then
         [[ -L $bin && $(readlink -- "$bin") == "$old" ]] || die "$bin changed during installation."
         ln -sfnT -- "$release/xcast" "$bin"
