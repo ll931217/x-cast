@@ -1,0 +1,170 @@
+namespace xcast.windows
+
+@derive(std.Json)
+priv struct Row {
+    id: str
+    title: str
+    subtitle: str
+    keywords: Vec<str>
+    category: str
+    type_label: str
+    data: Map<str, std.json.Value>
+}
+
+priv fn valid_id(id: u64) -> bool {
+    id > 0 && id <= 0x7fffffffffffffff
+}
+
+priv fn workspace_name(name: str) -> bool {
+    if name.is_empty() || std.text.char_count(name) > 1024 { return false }
+    for c in name.chars() {
+        if c < 32 { return false }
+    }
+    true
+}
+
+priv fn own(value: str) -> bool {
+    let app = std.text.lower(value)
+    app.contains("x-cast") || app.contains("xcast")
+}
+
+priv fn window(node: std.json.Cursor, workspace: str) -> Option<Row> {
+    let id = node.u64_or("id", 0) ?? 0
+    if !valid_id(id) || !valid_id(node.u64_or("window", 0) ?? 0) { return .None }
+    let app = ""
+    if (node.opt_field("window_properties") ?? .None) is .Some(props) {
+        let instance = props.str_or("instance", "") ?? ""
+        if own(instance) { return .None }
+        app = props.str_or("class", "") ?? ""
+        if app.is_empty() { app = instance }
+    }
+    if app.is_empty() { app = node.str_or("app_id", "") ?? "" }
+    if own(app) { return .None }
+    let data: Map<str, std.json.Value> = Map.new()
+    data.insert("kind", .Str("window"))
+    data.insert("id", std.json.Value.from_u64(id))
+    .Some(Row {
+        id: "window-$id"
+        title: node.str_or("name", "Untitled window") ?? "Untitled window"
+        subtitle: "$app · $workspace"
+        keywords: ["window", app, workspace.clone()]
+        category: "i3-windows"
+        type_label: "Window"
+        data
+    })
+}
+
+priv fn workspace(item: std.json.Cursor) -> Option<Row> {
+    let name = item.str_or("name", "") ?? ""
+    if !workspace_name(name) { return .None }
+    let output = item.str_or("output", "") ?? ""
+    if item.bool_or("focused", false) ?? false { output.push(" · focused") }
+    let data: Map<str, std.json.Value> = Map.new()
+    data.insert("kind", .Str("workspace"))
+    data.insert("name", .Str(name.clone()))
+    .Some(Row {
+        id: "workspace-$name"
+        title: "Workspace $name"
+        subtitle: output
+        keywords: ["workspace", name]
+        category: "i3-workspaces"
+        type_label: "Workspace"
+        data
+    })
+}
+
+// The adapter sends parents before children, with index zero for the virtual root.
+// Map replacement keeps the first position and the latest value for duplicate IDs.
+priv fn snapshot(req: std.json.Cursor) -> str fails { std.json.Bad } {
+    let rows: Map<str, Row> = Map.new()
+    let contexts: Vec<str> = [""]
+    let nodes = req.field("nodes")?
+    while nodes.next_elem()? is .Some(node) {
+        let parent = node.field("parent")?.as_u64()?
+        let name = contexts.get_cloned(parent) ?? ""
+        if (node.str_or("type", "") ?? "") == "workspace" {
+            name = node.str_or("name", name) ?? name
+        }
+        if window(node, name) is .Some(row) {
+            rows.insert(row.id.clone(), move row)
+        }
+        contexts.push(move name)
+    }
+    let spaces = req.field("workspaces")?
+    while spaces.next_elem()? is .Some(item) {
+        if workspace(item) is .Some(row) {
+            rows.insert(row.id.clone(), move row)
+        }
+    }
+    std.json.encode(rows.values())
+}
+
+priv fn focus(data: std.json.Cursor) -> Option<str> {
+    match data.str_or("kind", "") ?? "" {
+        "window" => {
+            let id = data.u64_or("id", 0) ?? 0
+            if valid_id(id) { return .Some("[con_id=$id] focus") }
+        }
+        "workspace" => {
+            let name = data.str_or("name", "") ?? ""
+            if workspace_name(name) {
+                return .Some("workspace --no-auto-back-and-forth ${std.json.encode(name)}")
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct FocusAction {
+    command: str
+    close: bool = true
+    visit: bool = true
+}
+
+priv fn perform(req: std.json.Cursor) -> str fails { std.json.Bad } {
+    if req.str_or("action", "")? != "focus" { return "null" }
+    let unavailable = r#"{"toast":{"style":"failure","title":"i3 target is no longer available"}}"#
+    if !req.bool_or("enabled", false)? { return unavailable }
+    let id = req.str_or("id", "") ?? ""
+    let target = req.field("targets")?.field(id) ?? return unavailable
+    let data = req.field("data")?
+    let value = data.decode<std.json.Value>()?
+    let .Some(command) = focus(target) else {
+        return r#"{"toast":{"style":"failure","title":"Invalid i3 target"}}"#
+    }
+    let .Some(requested) = focus(data) else { return unavailable }
+    if value.len() != 2 || command != requested { return unavailable }
+    std.json.encode(FocusAction { command })
+}
+
+priv fn succeeded(mut results: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let any = false
+    while results.next_elem()? is .Some(result) {
+        if !result.bool_or("success", false)? { return false }
+        any = true
+    }
+    any
+}
+
+priv fn dispatch(req: std.json.Cursor) -> str fails { std.json.Bad } {
+    match req.field("op")?.as_str()? {
+        "snapshot" => snapshot(req)?
+        "focus" => std.json.encode(focus(req.field("data")?))
+        "valid_id" => std.json.encode(valid_id(req.u64_or("value", 0) ?? 0))
+        "workspace_name" => std.json.encode(workspace_name(req.str_or("value", "") ?? ""))
+        "filters" => r#"[{"id":"i3-windows","title":"i3 Windows"},{"id":"i3-workspaces","title":"i3 Workspaces"}]"#
+        "actions" => r#"[{"id":"focus","title":"Switch To"}]"#
+        "perform" => perform(req)?
+        "succeeded" => {
+            let results = req.field("results")?
+            std.json.encode(succeeded(mut results) ?? false)
+        }
+        _ => "null"
+    }
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? "null"
+}

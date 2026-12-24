@@ -1,0 +1,207 @@
+namespace xcast.emoji
+
+// Curated fallback in the same TSV format as rofi-emoji.
+priv const CURATED: str = """
+    😀\tSmileys & Emotion\t\tgrinning face\thappy | smile | grin
+    😂\tSmileys & Emotion\t\tface with tears of joy\tlol | laugh | joy
+    🤣\tSmileys & Emotion\t\trolling on the floor laughing\trofl | lmao
+    😊\tSmileys & Emotion\t\tsmiling face with smiling eyes\tblush | happy
+    😍\tSmileys & Emotion\t\tsmiling face with heart eyes\tlove | crush
+    🥰\tSmileys & Emotion\t\tsmiling face with hearts\tlove | affection
+    😎\tSmileys & Emotion\t\tsmiling face with sunglasses\tcool
+    🤔\tSmileys & Emotion\t\tthinking face\thmm | ponder
+    😢\tSmileys & Emotion\t\tcrying face\tsad | tear
+    😭\tSmileys & Emotion\t\tloudly crying face\tsob | sad
+    😡\tSmileys & Emotion\t\tenraged face\tangry | rage
+    🥳\tSmileys & Emotion\t\tpartying face\tcelebrate | birthday
+    😴\tSmileys & Emotion\t\tsleeping face\tsleep | tired
+    🤦\tPeople & Body\t\tperson facepalming\tfacepalm | fail
+    🤷\tPeople & Body\t\tperson shrugging\tshrug | idk
+    👍\tPeople & Body\t\tthumbs up\t+1 | thumbsup | yes | good | approve
+    👎\tPeople & Body\t\tthumbs down\t-1 | thumbsdown | no
+    👋\tPeople & Body\t\twaving hand\twave | hello | goodbye
+    👏\tPeople & Body\t\tclapping hands\tclap | applause
+    🙏\tPeople & Body\t\tfolded hands\tpray | please | thanks
+    💪\tPeople & Body\t\tflexed biceps\tstrong | muscle
+    👀\tPeople & Body\t\teyes\tlook | watching
+    ❤️\tSmileys & Emotion\t\tred heart\tlove | heart
+    💔\tSmileys & Emotion\t\tbroken heart\tsad | heartbreak
+    🔥\tTravel & Places\t\tfire\tlit | hot | flame
+    ✨\tActivities\t\tsparkles\tmagic | shiny
+    🎉\tActivities\t\tparty popper\ttada | celebrate | congratulations
+    🎂\tFood & Drink\t\tbirthday cake\tbirthday | dessert
+    ☕\tFood & Drink\t\thot beverage\tcoffee | tea
+    🍕\tFood & Drink\t\tpizza\tfood | slice
+    🍺\tFood & Drink\t\tbeer mug\tdrink | cheers
+    🌱\tAnimals & Nature\t\tseedling\tplant | growth
+    🌻\tAnimals & Nature\t\tsunflower\tflower | sun
+    🐈\tAnimals & Nature\t\tcat\tkitty | meow
+    🐕\tAnimals & Nature\t\tdog\tpuppy | woof
+    🌍\tTravel & Places\t\tglobe showing Europe Africa\tearth | world | planet
+    🚀\tTravel & Places\t\trocket\tlaunch | space | ship
+    🏠\tTravel & Places\t\thouse\thome
+    💻\tObjects\t\tlaptop\tcomputer | code | work
+    📌\tObjects\t\tpushpin\tpin | reminder
+    📅\tObjects\t\tcalendar\tdate | schedule
+    📝\tObjects\t\tmemo\tnote | write | pencil
+    💡\tObjects\t\tlight bulb\tidea | lightbulb
+    🔒\tObjects\t\tlocked\tlock | secure | privacy
+    🔑\tObjects\t\tkey\tpassword | unlock
+    🔧\tObjects\t\twrench\ttool | fix | settings
+    ✅\tSymbols\t\tcheck mark button\tcheck | done | yes | success
+    ❌\tSymbols\t\tcross mark\tno | error | cancel | failure
+    ⚠️\tSymbols\t\twarning\talert | caution
+    💯\tSymbols\t\thundred points\t100 | perfect
+    ♻️\tSymbols\t\trecycling symbol\trecycle | environment
+    🏳️‍🌈\tFlags\t\trainbow flag\tpride | lgbtq
+    🇺🇦\tFlags\t\tflag Ukraine\tukraine
+    """
+
+@derive(std.Json)
+priv struct Row {
+    id: str
+    title: str
+    subtitle: str
+    keywords: Vec<str>
+    type_label: str = "Emoji"
+    category: str
+    root: str = "searching"
+    data: str
+}
+
+priv fn aliases(emoji: str) -> Vec<str> {
+    match emoji {
+        "👍" => ["+1", "thumbsup", ":thumbsup:"]
+        "👎" => ["-1", "thumbsdown"]
+        "🎉" => ["tada", ":tada:"]
+        "❤️" => ["heart", ":heart:"]
+        "😂" => ["lol", "joy", ":joy:"]
+        "🚀" => ["shipit", "launch"]
+        _ => []
+    }
+}
+
+priv fn identifier(emoji: str) -> str {
+    let id = ""
+    for c in emoji.chars() {
+        if !id.is_empty() { id.push("-") }
+        std.text.push_hex_u64(mut id, c.to_u64(), 0)
+    }
+    id
+}
+
+priv struct Entry { emoji: str, name: str, extra: Vec<str> }
+
+priv fn unicode_entry(line: str) -> Option<Entry> {
+    let parts = std.text.split_once(line, "; fully-qualified") ?? return .None
+    let tail = parts.after.trim()
+    if !tail.starts_with("# ") { return .None }
+    let fields = std.text.splitn(tail, " ", 4)
+    if fields.len() != 4 || fields[1].is_empty() || !fields[2].starts_with("E") ||
+        fields[2].len() == 1 { return .None }
+    for i in 1..fields[2].len() {
+        let b = fields[2].byte(i)
+        if !std.text.is_ascii_digit(b) && b != '.' { return .None }
+    }
+    // Decode the code point column, including joiners and variation selectors.
+    let emoji = ""
+    for token in std.text.split_whitespace(parts.before) {
+        for i in 0..token.len() {
+            if !std.text.is_ascii_hexdigit(token.byte(i)) || std.text.is_ascii_lower(token.byte(i)) {
+                return .None
+            }
+        }
+        let cp = std.num.parse_u64_radix(token, 16) ?? return .None
+        if cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { return .None }
+        emoji.push(std.text.from_scalar(cp.to_u32()))
+    }
+    .Some(Entry { emoji, name: fields[3].clone(), extra: [] })
+}
+
+priv fn parse(text: str, unicode: bool) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let seen: Set<str> = Set.new()
+    let group = "Emoji"
+    for line in text.lines() {
+        let entry = if unicode {
+            if line.starts_with("# group:") {
+                group = line[8..line.len()].trim()
+                continue
+            }
+            unicode_entry(line) ?? continue
+        } else {
+            let parts = line.split("\t")
+            if parts.len() < 4 { continue }
+            group = parts[1].clone()
+            Entry {
+                emoji: parts[0].clone()
+                name: parts[3].clone()
+                extra: if parts.len() > 4 { parts[4].split(" | ") } else { [] }
+            }
+        }
+        let Entry { emoji, name, extra } = move entry
+        if emoji.is_empty() || name.is_empty() || !seen.insert(emoji.clone()) { continue }
+        let slug = name.replace(" ", "_").replace("-", "_")
+        let keywords: Vec<str> = ["emoji", name.clone(), slug.clone(), ":$slug:"]
+        keywords.append_move(move extra)
+        keywords.append_move(aliases(emoji))
+        rows.push(Row {
+            id: identifier(emoji)
+            title: "$emoji  $name"
+            subtitle: "$group · Copy emoji"
+            category: "emoji-$group"
+            keywords
+            data: emoji
+        })
+    }
+    rows
+}
+
+@derive(std.Json)
+priv struct Filter { id: str, title: str }
+
+priv fn filters(categories: Vec<str>) -> Vec<Filter> {
+    let result: Vec<Filter> = []
+    let seen: Set<str> = Set.new()
+    for id in categories {
+        if id.starts_with("emoji-") && seen.insert(id.clone()) {
+            let group = id[6..id.len()]
+            result.push(Filter { id: id.clone(), title: "Emoji: $group" })
+        }
+    }
+    result.sort_by_key { item => item.id.clone() }
+    result
+}
+
+@derive(std.Json)
+priv struct CopyAction {
+    copy: str
+    close: bool = true
+    visit: bool = true
+    hud: str = "Copied emoji"
+}
+
+priv fn dispatch(req: std.json.Cursor) -> str fails { std.json.Bad } {
+    match req.field("op")?.as_str()? {
+        "parse" => std.json.encode(parse(req.field("text")?.as_str()?, req.bool_or("unicode", false)?))
+        "fallback" => std.json.encode(parse(CURATED, false))
+        "filters" => std.json.encode(filters(req.field("categories")?.decode<Vec<str>>()?))
+        "actions" => r#"[{"id":"copy","title":"Copy Emoji"}]"#
+        "perform" => {
+            if req.str_or("action", "")? != "copy" { return "null" }
+            if !req.bool_or("enabled", false)? {
+                return r#"{"toast":{"style":"failure","title":"Emoji picker is disabled"}}"#
+            }
+            let emoji = req.str_or("emoji", "")?
+            if emoji.is_empty() || identifier(emoji) != req.str_or("id", "")? {
+                return r#"{"toast":{"style":"failure","title":"Emoji is no longer available"}}"#
+            }
+            std.json.encode(CopyAction { copy: emoji })
+        }
+        _ => "null"
+    }
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? "null"
+}
