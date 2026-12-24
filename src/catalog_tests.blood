@@ -1,7 +1,7 @@
 namespace xcast.catalog
 
 test "configured providers produce launchable rows and reject unknown actions" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+    provide { xcast.ui.Gtk, std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.SystemProcess } {
         std.sys.Fs.make_dir_all("/usr/share/applications")?
         std.sys.write_text("/usr/share/applications/term.desktop", "[Desktop Entry]\nType=Application\nName=Terminal\nExec=/bin/term\n")?
         let config = parse(r#"{"plugins":{"script-commands":{"enabled":false},"i3-windows":{"enabled":false},"emoji-picker":{"enabled":false},"quicklinks":{"entries":[{"name":"Search","id":"search","url":"https://example.org/{term}"}]},"snippets":{"entries":[{"id":"hello","name":"Hello","text":"Hi {argument name=person}"}]}}}"#)
@@ -18,7 +18,7 @@ test "configured providers produce launchable rows and reject unknown actions" {
 }
 
 test "file actions reject stale entries and honor the index limit across overlapping roots" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+    provide { xcast.ui.Gtk, std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.SystemProcess } {
         std.sys.Fs.make_dir_all("/files/doc")?
         std.sys.write_text("/files/doc/.private", "")?
         std.sys.write_text("/files/doc/a b", "")?
@@ -34,7 +34,7 @@ test "file actions reject stale entries and honor the index limit across overlap
 }
 
 test "calculator only remembers copied answers and suppresses duplicate history" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.SystemProcess } {
+    provide { xcast.ui.Gtk, std.sys.MemFs, std.sys.Env.Empty, std.sys.SystemProcess } {
         let first = answers("2+3", .Null)
         assert answers("3*4", .Null).len() == 1
         assert text(perform(first[0], "copy-equation", [], ""), "copy") == "2+3 = 5"

@@ -77,7 +77,7 @@ priv fn emoji() -> Vec<std.json.Value> needs { std.sys.Fs } {
     rows(xcast.emoji.request(r#"{"op":"fallback"}"#))
 }
 
-pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let out: Vec<std.json.Value> = []
     if enabled(config, "script-commands") {
         plugin(mut out, "script-commands", scripts(settings(config, "script-commands")))
@@ -88,7 +88,7 @@ pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { std.sys.En
     out
 }
 
-pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let out: Vec<std.json.Value> = []
     if enabled(config, "apps") {
         let entries = app_entries()

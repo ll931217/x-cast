@@ -50,6 +50,11 @@ pub extern service Gtk {
     fn style(screen: u64, css: u64, priority: u32) = "gtk_style_context_add_provider_for_screen"
     fn atom(name: std.ffi.CStr) -> u64 = "gdk_atom_intern_static_string"
     fn clipboard(atom: u64) -> u64 = "gtk_clipboard_get"
+    fn clipboard_text(c: u64) -> Option<std.ffi.CStr> = "gtk_clipboard_wait_for_text"
+    fn free_text(s: std.ffi.CStr) = "g_free"
+    fn watch(pid: u32, callback: u64, data: u64) -> u32 = "g_child_watch_add"
+    @c_symbol("xcast_child")
+    fn child_cb() -> std.ffi.CFn<fn(u32, i32, u64)>
     fn copy(c: u64, text: std.ffi.CStr, len: i32) = "gtk_clipboard_set_text"
     fn queue() -> u64 = "g_queue_new"
     fn push(q: u64, item: u64) = "g_queue_push_tail"
@@ -94,4 +99,20 @@ pub fn enqueue_hide(_widget: u64, _event: u64, queue: u64) -> i32 needs { Gtk } 
 @c_fn("xcast_click")
 pub fn enqueue_click(_widget: u64, row: u64, queue: u64) needs { Gtk } {
     Gtk.push(queue, 1000100 + Gtk.index(row).to_u64())
+}
+
+// GLib reaps the child before invoking this callback. Ownership of all pipes
+// was already released by IoChild.detach.
+@c_fn("xcast_child")
+pub fn child_exited(_pid: u32, _status: i32, _data: u64) {}
+
+pub fn watch(pid: u32) needs { Gtk } {
+    if pid != 0 { let _ = Gtk.watch(pid, Gtk.child_cb().raw(), 0) }
+}
+
+pub fn clipboard_text() -> Option<str> needs { Gtk } {
+    let clipboard = Gtk.clipboard(Gtk.atom(c"CLIPBOARD"))
+    let value = Gtk.clipboard_text(clipboard)?
+    defer Gtk.free_text(value)
+    .Some(value.to_str() ?? return .None)
 }
