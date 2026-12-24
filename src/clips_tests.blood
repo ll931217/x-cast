@@ -1,0 +1,47 @@
+namespace xcast.clips
+
+test "capture filters Unicode, deduplicates and preserves exact copy and confirmation targets" {
+    provide { std.sys.MemFs, GtkClipboard } {
+        let config = std.json.Value.parse(r#"{"plugins":{"clipboard-history":{"capture":true,"excluded_patterns":["STRASSE"],"max_items":2}}}"#)?
+        let h = configure(config)
+        assert !capture(mut h, "Straße 123", 10.0)
+        assert !capture(mut h, "   ", 10.0)
+        assert capture(mut h, "sample", 10.0)
+        let first = candidates(h)[0].clone()
+        assert capture(mut h, "second", 11.0)
+        assert field(perform(mut h, first, "copy", false), "copy") == .Str("sample")
+        assert !capture(mut h, "sample", 12.0)
+        assert field(perform(mut h, first, "delete", false), "prompt").is_object()
+        assert h.rows.len() == 2
+        let _ = perform(mut h, first, "delete", true)
+        assert h.rows.len() == 1 && h.rows[0].text == "second"
+        assert field(perform(mut h, first, "copy", false), "copy").is_null()
+        assert h.path.is_empty()
+    }
+}
+
+test "persistence applies exclusions to saved rows and protects corrupt files until confirmed clear" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, GtkClipboard } {
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/local")
+        std.sys.Fs.make_dir_all("/local/x-cast")?
+        let file = "/local/x-cast/clipboard-history.json"
+        let config = std.json.Value.parse(r#"{"plugins":{"clipboard-history":{"capture":true,"persist":true,"excluded_patterns":["password="]}}}"#)?
+        std.sys.write_text(file, r#"[{"text":"Password=x","time":0},{"text":"keep","time":0},{"text":"keep","time":0}]"#)?
+        let h = configure(config)
+        restore(mut h)
+        assert h.rows.len() == 1 && h.rows[0].text == "keep"
+        assert !std.sys.Fs.read_text(file)?.contains("Password")
+        std.sys.write_text(file, "[broken")?
+        let broken = configure(config)
+        restore(mut broken)
+        assert broken.blocked
+        assert capture(mut broken, "new", 0.0)
+        save(mut broken)
+        assert std.sys.Fs.read_text(file)? == "[broken"
+        let clear = candidates(broken)[1].clone()
+        let _ = perform(mut broken, clear, "clear", false)
+        assert std.sys.Fs.read_text(file)? == "[broken"
+        let _ = perform(mut broken, clear, "clear", true)
+        assert std.sys.Fs.read_text(file)? == "[]"
+    }
+}

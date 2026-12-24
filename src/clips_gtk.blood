@@ -1,0 +1,109 @@
+namespace xcast.clips
+
+pub extern service GtkClipboard {
+    fn disconnect(clipboard: u64, handler: u64) = "g_signal_handler_disconnect"
+    fn destroy(queue: u64) = "g_queue_free"
+    fn free(ptr: u64) = "g_free"
+    fn put(obj: u64, key: std.ffi.CStr, value: u64) = "g_object_set_data"
+    fn get(obj: u64, key: std.ffi.CStr) -> u64 = "g_object_get_data"
+    fn targets(clipboard: u64, callback: u64, generation: u64) = "gtk_clipboard_request_targets"
+    fn name(atom: u64) -> std.ffi.CStr = "gdk_atom_name"
+    fn read(clipboard: u64, callback: u64, generation: u64) = "gtk_clipboard_request_text"
+    fn duplicate(ptr: u64, max: u64) -> u64 = "g_strndup"
+    fn head(queue: u64) -> std.ffi.CStr = "g_queue_peek_head"
+    fn empty(queue: u64) -> i32 = "g_queue_is_empty"
+    fn casefold(text: std.ffi.CStr, len: i64) -> std.ffi.CStr = "g_utf8_casefold"
+    @c_symbol("xcast_owner")
+    fn owner_cb() -> std.ffi.CFn<fn(u64, u64, u64)>
+    @c_symbol("xcast_targets")
+    fn targets_cb() -> std.ffi.CFn<fn(u64, u64, i32, u64)>
+    @c_symbol("xcast_received")
+    fn text_cb() -> std.ffi.CFn<fn(u64, u64, u64)>
+}
+
+@derive(Copy)
+priv struct Watch {
+    clipboard: u64 = 0
+    handler: u64 = 0
+}
+
+// Callbacks can outlive an owner. A per-clipboard generation invalidates
+// in-flight requests when ownership changes or monitoring is disabled.
+priv fn advance(clipboard: u64) -> u64 needs { GtkClipboard } {
+    let token = GtkClipboard.get(clipboard, c"xcast-generation") + 1
+    GtkClipboard.put(clipboard, c"xcast-generation", token)
+    token
+}
+
+priv fn watch(queue: u64, name: std.ffi.CStr) -> Watch needs { xcast.ui.Gtk, GtkClipboard } {
+    if xcast.ui.Gtk.screen() == 0 { return Watch {} }
+    let clipboard = xcast.ui.Gtk.clipboard(xcast.ui.Gtk.atom(name))
+    if clipboard == 0 { return Watch {} }
+    GtkClipboard.put(clipboard, c"xcast-queue", queue)
+    let handler = xcast.ui.Gtk.connect(clipboard, c"owner-change", GtkClipboard.owner_cb().raw(), queue, 0, 0)
+    Watch { clipboard, handler }
+}
+
+priv fn stop_watch(w: Watch) needs { GtkClipboard } {
+    if w.handler == 0 { return }
+    GtkClipboard.disconnect(w.clipboard, w.handler)
+    let _ = advance(w.clipboard)
+    GtkClipboard.put(w.clipboard, c"xcast-queue", 0)
+}
+
+@c_fn("xcast_owner")
+pub fn owner(clipboard: u64, _event: u64, _queue: u64) needs { GtkClipboard } {
+    GtkClipboard.targets(clipboard, GtkClipboard.targets_cb().raw(), advance(clipboard))
+}
+
+@c_fn("xcast_targets")
+pub fn targets(clipboard: u64, atoms: u64, count: i32, token: u64) {
+    provide { GtkClipboard, std.Unsafe } {
+        examine(clipboard, atoms, count, token)
+    }
+}
+
+priv fn examine(clipboard: u64, atoms: u64, count: i32, token: u64) needs { GtkClipboard, std.Unsafe } {
+    if atoms == 0 || count <= 0 || count > 4096 { return }
+    if GtkClipboard.get(clipboard, c"xcast-generation") != token { return }
+    let formats: Vec<str> = []
+    // GTK lends exactly count GdkAtom pointers for the duration of this callback.
+    let array = std.ffi.Ptr.from_raw<u64>(atoms)
+    for i in 0..count.to_u64() {
+        let atom = array.read_at(i)
+        if atom == 0 { return }
+        let name = GtkClipboard.name(atom)
+        let format = try name.to_str()
+        GtkClipboard.free(name.as_ptr())
+        let .Ok(value) = move format else { return }
+        formats.push(value)
+    }
+    let payload = "{\"op\":\"allowed\",\"formats\":${std.json.encode(formats)}}"
+    if xcast.clipboard.request(payload) == "true" {
+        GtkClipboard.read(clipboard, GtkClipboard.text_cb().raw(), token)
+    }
+}
+
+@c_fn("xcast_received")
+pub fn received(clipboard: u64, ptr: u64, token: u64) needs { GtkClipboard, xcast.ui.Gtk } {
+    if ptr == 0 || GtkClipboard.get(clipboard, c"xcast-generation") != token { return }
+    let queue = GtkClipboard.get(clipboard, c"xcast-queue")
+    if queue != 0 { xcast.ui.Gtk.push(queue, GtkClipboard.duplicate(ptr, 1048577)) }
+}
+
+priv fn next(queue: u64) -> Option<str> needs { GtkClipboard, xcast.ui.Gtk } {
+    if queue == 0 || GtkClipboard.empty(queue) != 0 { return .None }
+    let value = GtkClipboard.head(queue).to_str() ?? ""
+    GtkClipboard.free(xcast.ui.Gtk.pop(queue))
+    .Some(value)
+}
+
+priv fn folded(text: str) -> str needs { GtkClipboard } {
+    provide { std.mem.Arena } {
+        let input = std.ffi.CStr.from_str(text) ?? return ""
+        let ptr = GtkClipboard.casefold(input, -1)
+        let result = ptr.to_str() ?? ""
+        GtkClipboard.free(ptr.as_ptr())
+        result
+    }
+}

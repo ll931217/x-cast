@@ -1,0 +1,222 @@
+namespace xcast.clips
+
+priv const ID: str = "clipboard-history"
+
+@derive(std.Json)
+priv struct Entry { id: str, text: str, time: f64 }
+
+@derive(std.Json, Copy)
+priv struct Metadata { key: u64, size: u64, time: f64 }
+
+pub struct History {
+    pub error: str = ""
+    active: bool = false
+    settings: std.json.Value = .Null
+    patterns: Vec<str> = []
+    max_item: u64 = 0
+    rows: Vec<Entry> = []
+    queue: u64 = 0
+    regular: Watch = Watch {}
+    primary: Watch = Watch {}
+    path: str = ""
+    blocked: bool = false
+    changed: bool = false
+    check_at: u64 = 0
+    copying: str = ""
+    serial: u64 = 0
+}
+
+priv fn field(obj: std.json.Value, key: str) -> std.json.Value { obj.get(key) ?? .Null }
+
+priv fn policy(json: str) -> std.json.Value {
+    std.json.Value.parse(xcast.clipboard.request(json)) ?? .Null
+}
+
+priv fn seconds() -> f64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns.to_f64() / 1000000000.0
+}
+
+priv fn configure(config: std.json.Value) -> History needs { GtkClipboard } {
+    let raw = field(field(config, "plugins"), ID)
+    let settings = policy("{\"op\":\"settings\",\"raw\":${raw.encode()}}")
+    if field(settings, "errors").len() > 0 { return History { error: "Invalid clipboard settings. Capture paused." } }
+    if field(settings, "active").as_bool() != .Some(true) { return History {} }
+    let patterns: Vec<str> = []
+    if field(settings, "patterns") is .List(items) {
+        for i in 0..items.len() { patterns.push(folded(items.get(i).as_str_view() ?? "")) }
+    }
+    let max_item = field(settings, "max_item_bytes").as_u64() ?? 0
+    History { active: true, settings, max_item, patterns }
+}
+
+pub fn load(config: std.json.Value) -> History needs { xcast.ui.Gtk, GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let h = configure(config)
+    if !h.active { return h }
+    h.queue = xcast.ui.Gtk.queue()
+    h.regular = watch(h.queue, c"CLIPBOARD")
+    if h.regular.handler == 0 {
+        stop(mut h)
+        h.error = "No GTK clipboard available"
+        return h
+    }
+    if field(h.settings, "selection").as_bool() == .Some(true) { h.primary = watch(h.queue, c"PRIMARY") }
+    h.serial = std.sys.Clock.wall().ns.to_u64()
+    h.check_at = std.sys.Clock.now() + 60000000000
+    if field(h.settings, "persist").as_bool() == .Some(true) { restore(mut h) }
+    h
+}
+
+pub fn stop(mut h: History) needs { xcast.ui.Gtk, GtkClipboard } {
+    if !h.active { return }
+    stop_watch(h.regular)
+    stop_watch(h.primary)
+    if h.queue != 0 {
+        while GtkClipboard.empty(h.queue) == 0 { GtkClipboard.free(xcast.ui.Gtk.pop(h.queue)) }
+        GtkClipboard.destroy(h.queue)
+        h.queue = 0
+    }
+    h.active = false
+}
+
+priv fn admissible(h: History, value: str) -> bool needs { GtkClipboard } {
+    if !h.active || value.len() > h.max_item || value.trim().is_empty() || value.contains("\0") { return false }
+    if h.patterns.is_empty() { return true }
+    let lower = folded(value)
+    if lower.is_empty() { return false }
+    for excluded in h.patterns { if lower.contains(excluded) { return false } }
+    true
+}
+
+// Only metadata leaves this module for the existing retention policy.
+priv fn bounded(settings: std.json.Value, rows: Vec<Entry>, now: f64) -> Vec<Entry> {
+    let keys = Map.new<str, u64>()
+    let metadata: Vec<Metadata> = []
+    for row in rows {
+        let key = keys.get(row.text) ?? keys.len()
+        keys.insert(row.text.clone(), key)
+        metadata.push(Metadata { key, size: row.text.len(), time: row.time })
+    }
+    let request = "{\"op\":\"bounded\",\"now\":$now,\"settings\":${settings.encode()},\"rows\":${std.json.encode(metadata)}}"
+    let indices = std.json.decode<Vec<u64>>(xcast.clipboard.request(request)) ?? []
+    let result: Vec<Entry> = []
+    for i in indices { result.push(rows[i].clone()) }
+    result
+}
+
+priv fn capture(mut h: History, value: str, now: f64) -> bool needs { GtkClipboard } {
+    if !h.active { return false }
+    let own = value == h.copying
+    h.copying = ""
+    if own || (!h.rows.is_empty() && h.rows[0].text == value) || !admissible(h, value) { return false }
+    h.serial += 1
+    let items: Vec<Entry> = [Entry { id: "${h.serial}", text: value.clone(), time: now }]
+    for row in h.rows { items.push(row.clone()) }
+    let kept = bounded(h.settings, items, now)
+    if kept.is_empty() || kept[0].id != items[0].id { return false }
+    h.rows = move kept
+    true
+}
+
+pub fn poll(mut h: History) -> bool needs { xcast.ui.Gtk, GtkClipboard, std.sys.Fs, std.sys.Clock } {
+    if !h.active { return false }
+    let dirty = false
+    while next(h.queue) is .Some(value) {
+        if capture(mut h, value, seconds()) { dirty = true }
+    }
+    let clock = std.sys.Clock.now()
+    if clock >= h.check_at {
+        h.check_at = clock + 60000000000
+        let kept = bounded(h.settings, h.rows, seconds())
+        if kept.len() != h.rows.len() {
+            h.rows = move kept
+            dirty = true
+        }
+    }
+    if dirty { save(mut h) }
+    let changed = dirty || h.changed
+    h.changed = false
+    changed
+}
+
+priv fn preview(text: str, max: u64) -> str {
+    let title = ""
+    let length = 0u64
+    for c in text.chars() {
+        if length >= max { break }
+        std.text.push_scalar(mut title, c)
+        length += 1
+    }
+    title
+}
+
+pub fn candidates(h: History) -> Vec<std.json.Value> {
+    if !h.active { return [] }
+    let rows: Vec<std.json.Value> = []
+    let template = policy(r#"{"op":"candidates"}"#)
+    let max = field(template, "preview").as_u64() ?? 160
+    let item = field(template, "item")
+    let visibility = std.json.object()
+    visibility.push("when", field(item, "root"))
+    let root = visibility.finish()
+    for row in h.rows {
+        let result = std.json.object()
+        result.push("provider", .Str(ID))
+        result.push("id", .Str("$ID:${row.id}"))
+        result.push("title", .Str(preview(row.text, max)))
+        result.push("subtitle", field(item, "subtitle"))
+        result.push("typeLabel", field(item, "type_label"))
+        result.push("rootSearch", root)
+        let keywords: Vec<std.json.Value> = [std.json.Value.Str(row.text.clone())]
+        let Vec { items } = move keywords
+        result.push("keywords", .List { items })
+        rows.push(result.finish())
+    }
+    let clear = std.json.object()
+    clear.push("id", .Str("$ID:clear"))
+    clear.push("title", field(field(template, "clear"), "title"))
+    clear.push("provider", .Str(ID))
+    clear.push("typeLabel", field(item, "type_label"))
+    clear.push("rootSearch", root)
+    rows.push(clear.finish())
+    rows
+}
+
+priv fn local_id(candidate: std.json.Value) -> str {
+    let value = field(candidate, "id").as_str() ?? ""
+    std.text.strip_prefix(value, "$ID:") ?? ""
+}
+
+pub fn actions(candidate: std.json.Value) -> Vec<std.json.Value> {
+    let id = std.json.encode(local_id(candidate))
+    std.json.decode<Vec<std.json.Value>>(xcast.clipboard.request("{\"op\":\"actions\",\"id\":$id}")) ?? []
+}
+
+pub fn perform(mut h: History, candidate: std.json.Value, action: str, confirmed: bool) -> std.json.Value needs { std.sys.Fs } {
+    let ids: Vec<str> = []
+    for row in h.rows { ids.push(row.id.clone()) }
+    let id = std.json.encode(local_id(candidate))
+    let name = std.json.encode(action)
+    let reply = policy("{\"op\":\"perform\",\"active\":${h.active},\"available\":${h.active},\"confirmed\":$confirmed,\"ids\":${std.json.encode(ids)},\"action\":$name,\"id\":$id}")
+    let result = field(reply, "result")
+    if field(reply, "keep") is .List(indices) {
+        let rows: Vec<Entry> = []
+        for i in 0..indices.len() {
+            let index = indices.get(i).as_u64() ?? continue
+            rows.push(h.rows[index].clone())
+        }
+        h.rows = move rows
+        h.changed = true
+        h.blocked = false
+        save(mut h)
+        if !h.error.is_empty() { return std.json.Value.parse(r#"{"error":"Could not save clipboard history"}"#) ?? .Null }
+    }
+    if field(reply, "copy").as_u64() is .Some(i) {
+        h.copying = h.rows[i].text.clone()
+        let answer = std.json.object()
+        answer.push("copy", .Str(h.copying.clone()))
+        answer.push("close", field(result, "close"))
+        answer.push("hud", field(result, "hud"))
+        return answer.finish()
+    }
+    result
+}

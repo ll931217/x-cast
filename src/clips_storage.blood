@@ -1,0 +1,113 @@
+namespace xcast.clips
+
+priv const LIMIT: u64 = 67108864
+
+priv fn path() -> str needs { std.sys.Env } {
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if !data.starts_with("/") {
+        let home = std.sys.Env.var("HOME") ?? return ""
+        if !home.starts_with("/") { return "" }
+        data = "$home/.local/share"
+    }
+    "$data/x-cast/clipboard-history.json"
+}
+
+// Wrapping an existing permissive file with a regular atomic save would keep
+// its old permissions. Create a private sibling before renaming it into place.
+priv fn replace(file: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let directory = std.path.parent(file) ?? "."
+    std.sys.Fs.make_dir_all(directory)?
+    let (pid, nonce) = std.sys.Fs.temp_seed(file)
+    let tmp = "$directory/.clipboard-$pid-$nonce"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .CreateNew, 384)?
+    let written = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(data))?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(move fd)
+    try {
+        if written is .Err(error) { fail error }
+        if closed is .Err(error) { fail error }
+        std.sys.Fs.rename(tmp, file)?
+    } catch {
+        error => {
+            std.sys.Fs.remove(tmp)?
+            fail error
+        }
+    }
+}
+
+priv fn save(mut h: History) needs { std.sys.Fs } {
+    if !h.active || h.blocked || h.path.is_empty() { return }
+    let data = std.json.encode(h.rows)
+    replace(h.path, data) catch {
+        std.sys.IoError { .. } => {
+            h.error = "Could not save clipboard history"
+            return
+        }
+    }
+    h.error = ""
+}
+
+priv fn parse_rows(mut h: History, data: str, now: f64) -> Vec<Entry> needs { GtkClipboard } fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(data)
+    let rows = h.rows.clone()
+    let limit = field(h.settings, "max_items").as_u64() ?? 100
+    let size = 0u64
+    while cursor.next_elem()? is .Some(item) {
+        let stamp = item.f64_or("time", -1.0) ?? continue
+        if !stamp.is_finite() || stamp < 0.0 || stamp > now { continue }
+        let value = item.str_or("text", "") ?? continue
+        if !admissible(h, value) { continue }
+        h.serial += 1
+        size += value.len()
+        rows.push(Entry { id: "${h.serial}", text: value.clone(), time: stamp })
+        if rows.len() >= limit + 2048 || size >= 8388608 {
+            rows = bounded(h.settings, rows, now)
+            size = 0
+        }
+    }
+    if !cursor.at_end() { fail std.json.Bad { at: data.len(), expected: "end of input", found: .Other } }
+    bounded(h.settings, rows, now)
+}
+
+priv fn read(mut h: History, now: f64) -> bool needs { std.sys.Fs, GtkClipboard } {
+    if h.path.is_empty() { return false }
+    if !(std.sys.Fs.exists(h.path) ?? return false) { return true }
+    let stat = std.sys.Fs.stat(h.path) ?? return false
+    if stat.kind != .File || stat.len > LIMIT { return false }
+    let data = std.sys.Fs.read_text(h.path) ?? return false
+    if data.len() > LIMIT { return false }
+    let rows = parse_rows(mut h, data, now) ?? return false
+    h.rows = move rows
+    true
+}
+
+priv fn restore(mut h: History) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, GtkClipboard } {
+    h.path = path()
+    if !read(mut h, seconds()) {
+        h.blocked = true
+        h.error = "Could not load clipboard history. The file was left unchanged."
+        return
+    }
+    save(mut h)
+}
+
+// Stop the old watchers first, even when a reload disables capture. Preserve
+// in-memory rows while hidden and reapply changed exclusions on reactivation.
+pub fn reconfigure(mut h: History, config: std.json.Value) needs { xcast.ui.Gtk, GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    stop(mut h)
+    let next = load(config)
+    if !next.active {
+        next.rows = h.rows.clone()
+    } else {
+        let rows: Vec<Entry> = []
+        for row in h.rows {
+            if admissible(next, row.text) { rows.push(row.clone()) }
+        }
+        for row in next.rows { rows.push(row.clone()) }
+        next.rows = bounded(next.settings, rows, seconds())
+        save(mut next)
+    }
+    h = move next
+}
