@@ -1,0 +1,114 @@
+namespace launcher_checks
+
+// Run with "cd integration && blood run" after building the launcher.
+priv struct Problem { message: str }
+
+priv fn run(program: str, move args: Vec<str>, timeout: u64) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = timeout
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) {
+        fail Problem { message: "$program ${std.text.join(cmd.args, " ")} failed: ${out.stderr}${out.stdout}" }
+    }
+    out.stdout.trim()
+}
+
+priv fn cli(bin: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    run(bin, move args, 8_000_000_000)?
+}
+
+priv fn desktop(home: str, bin: str, sdk: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    // Never send keys from a manual invocation or a reused desktop session.
+    let display = std.sys.Env.var("DISPLAY") ?? ""
+    if !home.starts_with("/tmp/.xcast-ui.blood-tmp-") || !display.starts_with(":") ||
+        std.sys.Env.var("HOME") != .Some(home.clone()) ||
+        std.sys.Env.var("XAUTHORITY") != .Some("$home/auth") ||
+        std.sys.Env.var("XDG_RUNTIME_DIR") != .Some(home.clone()) {
+        fail Problem { message: "Expected a private Xvfb display and isolated home" }
+    }
+    let _ = run(bin, ["plugin", "install", "greeting", sdk.clone(), "greeting.main"], 90_000_000_000)?
+    let cmd = std.sys.command(bin)
+    cmd.args = ["host"]
+    let host = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    })?
+    defer std.sys.IoChild.abort(move host)
+    let deadline = std.sys.Clock.now() + 12_000_000_000
+    while !std.sys.Fs.exists("$home/x-cast.sock")? {
+        if host.try_wait()?.is_some() { fail Problem { message: "Host exited before publishing its socket" } }
+        if std.sys.Clock.now() >= deadline { fail Problem { message: "Host failed to become ready" } }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    if cli(bin, ["ping"])? != "ok" { fail Problem { message: "Host did not answer ping" } }
+    checks(bin, host.pid())?
+    if cli(bin, ["quit"])? != "ok" || host.wait_within(5_000_000_000)? != .Some(.Code(0)) ||
+        std.sys.Fs.exists("$home/x-cast.sock")? {
+        fail Problem { message: "Host did not exit cleanly and remove its socket" }
+    }
+}
+
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    if std.sys.Env.arg(0) == .Some("--desktop") {
+        desktop(std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "", std.sys.Env.arg(3) ?? "")?
+        return 0
+    }
+    let bin = std.sys.Fs.resolve(std.sys.Env.arg(0) ?? "../xcast")?
+    let sdk = std.sys.Fs.resolve(std.sys.Env.arg(1) ?? "../sdk")?
+    let temp = std.r#test.TempDir.new_in("/tmp", "xcast-ui")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let home = temp.path()
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    std.sys.Fs.make_dir_all("$home/config/x-cast")?
+    std.sys.Fs.make_dir_all("$home/data/applications")?
+    std.sys.write_text("$home/config/x-cast/config.yaml", "plugins:\n  i3-windows:\n    enabled: false\n")?
+    std.sys.write_text("$home/data/applications/fixture.desktop",
+        "[Desktop Entry]\nType=Application\nName=Xcast Fixture\nExec=/usr/bin/true\n")?
+    // GTK needs its system loaders. Keep the application catalog fixture-only.
+    std.sys.Fs.make_dir_all("$home/system")?
+    for name in ["mime", "glycin-loaders"] {
+        if std.sys.Fs.exists("/usr/share/$name")? {
+            std.sys.Fs.symlink("/usr/share/$name", "$home/system/$name")?
+        }
+    }
+    std.sys.write_text("$home/auth", "")?
+    // Replace the environment completely, omitting DISPLAY, Wayland, i3 and DBus.
+    let cmd = std.sys.command("xvfb-run")
+    cmd.args = ["-a", "-f", "$home/auth", "-s", "-screen 0 1280x800x24 -nolisten tcp",
+        std.sys.Process.self_path()?, "--desktop", home.clone(), move bin, move sdk]
+    cmd.env = .Some(["PATH=$path", "LANG=C.UTF-8", "HOME=$home", "TMPDIR=$home",
+        "XDG_CONFIG_HOME=$home/config", "XDG_DATA_HOME=$home/data", "XDG_RUNTIME_DIR=$home",
+        "XDG_DATA_DIRS=$home/system", "XDG_CACHE_HOME=$home/cache", "XDG_STATE_HOME=$home/state",
+        "GDK_BACKEND=x11", "NO_AT_BRIDGE=1"])
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status == .Code(0) { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { start()? } catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+            std.NotFound { .. } => {
+                std.sys.Stdio.eprintln("Missing field in launcher response")
+                1
+            }
+            std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("Malformed launcher response")
+                1
+            }
+            e => {
+                std.sys.Stdio.eprintln("$e")
+                1
+            }
+        }
+    }
+}

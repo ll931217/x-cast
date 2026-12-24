@@ -1,0 +1,75 @@
+namespace launcher_checks
+
+priv fn rpc(bin: str, method: str, args: str, expected: bool) -> std.json.Value
+    needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let reply = cli(bin, ["call", method.clone(), args.clone()])?
+    let value = std.json.Value.parse(reply)?
+    if value.get("ok")?.as_bool() != .Some(expected) {
+        fail Problem { message: "Unexpected result from $method $args: $reply" }
+    }
+    if expected { value.get("data") ?? .Null } else { value.get("error")? }
+}
+
+priv fn search(bin: str, query: str, section: str) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let sections = rpc(bin, "rootSearch.search", "{\"query\":${std.json.encode(query)}}", true)?
+    for i in 0..sections.len() {
+        let group = sections.at(i)?
+        if !section.is_empty() && group.get("id")?.as_str() != .Some(section.clone()) { continue }
+        let rows = group.get("rows")?
+        for j in 0..rows.len() {
+            if rows.at(j)?.get("id")?.as_str() == .Some("app:fixture") { return true }
+        }
+    }
+    false
+}
+
+priv fn catalog(bin: str) needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let info = rpc(bin, "system.info", "{}", true)?
+    if (info.get("candidates")?.as_u64() ?? 0) == 0 || !search(bin, "Xcast Fixture", "")? {
+        fail Problem { message: "Missing fixture application in the host catalog" }
+    }
+    let _ = rpc(bin, "settings.updateCommandSettings", r#"{"commandId":"app:fixture","alias":"qzxprobe"}"#, true)?
+    if !search(bin, "qzxprobe", "")? { fail Problem { message: "Alias failed to find fixture" } }
+    let _ = rpc(bin, "rootSearch.performAction", r#"{"id":"app:fixture","action":"favorite-add"}"#, true)?
+    if !search(bin, "", "favorites")? { fail Problem { message: "Favorite did not appear on the home screen" } }
+    let _ = rpc(bin, "frecency.visit", r#"{"id":"app:fixture","query":"qzxprobe"}"#, true)?
+    let visit = rpc(bin, "frecency.get", r#"{"id":"app:fixture"}"#, true)?
+    if visit.get("searchTerms")?.at(0)?.get("term")?.as_str() != .Some("qzxprobe") {
+        fail Problem { message: "Visit lost its search term" }
+    }
+    let _ = rpc(bin, "rootSearch.performAction", r#"{"id":"app:fixture","action":"disable"}"#, true)?
+    if search(bin, "qzxprobe", "")? || search(bin, "", "favorites")? {
+        fail Problem { message: "Disabled command still appears in results" }
+    }
+    let denial = rpc(bin, "rootSearch.performAction", r#"{"id":"app:fixture","action":"copy-id"}"#, false)?
+    if !(denial.as_str() ?? "").contains("disabled") {
+        fail Problem { message: "Expected explicit denial of disabled command" }
+    }
+}
+
+priv fn clipboard(expected: str) needs { std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, Problem } {
+    let cmd = std.sys.command("xclip")
+    cmd.args = ["-selection", "clipboard", "-out"]
+    cmd.timeout_ns = 2_000_000_000
+    let deadline = std.sys.Clock.now() + 8_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let result = std.sys.Process.run_status(cmd)?
+        if result.status == .Code(0) && result.stdout == expected { return }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    fail Problem { message: "Clipboard did not receive '$expected'" }
+}
+
+priv fn checks(bin: str, pid: u32) needs { std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    catalog(bin)?
+    let _ = cli(bin, ["search", "6*7"])?
+    let _ = run("xdotool", ["search", "--sync", "--onlyvisible", "--all", "--pid", "$pid", "--class", "^x-cast$",
+        "windowfocus", "--sync", "key", "Return"], 8_000_000_000)?
+    clipboard("42")?
+    let _ = rpc(bin, "rootSearch.performAction",
+        r#"{"id":"native-greeting:hello","action":"copy","arguments":["world"]}"#, true)?
+    clipboard("Hello, world!")?
+}

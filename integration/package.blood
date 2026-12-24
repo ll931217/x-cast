@@ -1,0 +1,7 @@
+Package {
+    name: "launcher_checks"
+    src: "src"
+    version: "0.1.0"
+    toolchain: "0.0.22"
+    entry: "launcher_checks.main"
+}
