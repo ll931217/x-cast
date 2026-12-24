@@ -1,0 +1,122 @@
+namespace xcast.store
+
+test "YAML overrides win after an import without contaminating saved settings" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/home")
+        std.sys.Env.Test.set("X_CAST_CONFIG_DIR", "/cfg")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/local")
+        std.sys.Fs.make_dir_all("/cfg")?
+        let config = "general:\n  window_mode: compact\n  ui_zoom: 1.3\n  show_favorites_in_compact_mode: false\nplugins:\n  my_id:\n    code: '012'\nfallbacks:\n  - title: Test\n    url: 'https://example.org/{query}'\n"
+        std.sys.write_text("/cfg/config.yaml", config)?
+        let state = load()
+        assert text(state.general, "windowMode") == "compact"
+        assert field(state.general, "uiZoom").as_f64() == .Some(1.3)
+        assert field(state.general, "showFavoritesInCompactMode").as_bool() == .Some(false)
+        assert text(field(field(state.config, "plugins"), "my_id"), "code") == "012"
+        assert field(state.options, "fallbacks").len() == 1
+        let patch = std.json.Value.parse(r#"{"rootSearchSensitivity":"high"}"#)?
+        let result = call(mut state, "settings.updateGeneralSettings", patch, [])
+        assert field(result, "ok") == .Bool(true)
+        assert text(field(result, "data"), "windowMode") == "expanded"
+        assert text(state.general, "windowMode") == "compact"
+        std.sys.write_text("/cfg/config.yaml", "")?
+        let second = load()
+        assert text(second.general, "windowMode") == "expanded"
+        assert text(second.general, "rootSearchSensitivity") == "high"
+        assert std.sys.Fs.exists("/local/x-cast/db/settings.json")?
+    }
+}
+
+test "corrupt, newer and externally edited settings are never overwritten" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/local")
+        let path = "/local/x-cast/db/settings.json"
+        std.sys.Fs.make_dir_all("/local/x-cast/db")?
+        let patch = std.json.Value.parse(r#"{"windowMode":"compact"}"#)?
+        for original in ["{bad", "[]", r#"{"schemaVersion":2,"future":true}"#, r#"{"schemaVersion":1,"commands":42}"#] {
+            std.sys.write_text(path, original)?
+            let state = load()
+            assert field(call(mut state, "settings.updateGeneralSettings", patch, []), "ok") == .Bool(false)
+            assert std.sys.Fs.read_text(path)? == original
+            assert text(state.general, "windowMode") == "expanded"
+        }
+        std.sys.write_text(path, r#"{"commands":{"a":{"alias":"abc"}},"extension":42}"#)?
+        let active = load()
+        assert text(field(active.commands, "a"), "alias") == "abc"
+        assert std.sys.Fs.read_text(path)?.contains("extension")
+        std.sys.write_text(path, "{}")?
+        assert field(call(mut active, "settings.updateGeneralSettings", patch, []), "ok") == .Bool(false)
+        assert text(active.general, "windowMode") == "expanded"
+        assert std.sys.Fs.read_text(path)? == "{}"
+    }
+}
+
+test "alias collisions, favorite order and disabling survive launcher restarts" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let state = load()
+        let rows = std.json.decode<Vec<std.json.Value>>(r#"[{"id":"a","title":"A"},{"id":"b","title":"B"}]"#)?
+        let first = std.json.Value.parse(r#"{"commandId":"a","alias":"Go"}"#)?
+        let second = std.json.Value.parse(r#"{"commandId":"b","alias":"go"}"#)?
+        assert field(call(mut state, "settings.updateCommandSettings", first, rows), "ok") == .Bool(true)
+        assert field(call(mut state, "settings.updateCommandSettings", second, rows), "ok") == .Bool(false)
+        let _ = generic(mut state, "a", "favorite-add")
+        let _ = generic(mut state, "b", "favorite-add")
+        let _ = generic(mut state, "b", "favorite-up")
+        let _ = generic(mut state, "a", "disable")
+        let fresh = load()
+        let saved = field(fresh.commands, "a")
+        assert text(saved, "alias") == "go"
+        assert field(saved, "enabled") == .Bool(false)
+        assert field(saved, "favoriteOrder").as_u64() == .Some(1)
+        let _ = generic(mut fresh, "b", "favorite-remove")
+        assert fresh.commands.get_view("b").is_none()
+    }
+}
+
+test "visits persist both ranking and distinct history while reset clears only the command" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let state = load()
+        visit(mut state, "app", " run ")
+        visit(mut state, "app", "run")
+        visit(mut state, "web", "q")
+        let fresh = load()
+        let args = std.json.Value.parse(r#"{"id":"app"}"#)?
+        let result = field(call(mut fresh, "frecency.get", args, []), "data")
+        assert (field(result, "score").as_f64() ?? 0.0) > 200.0
+        assert field(result, "searchTerms").len() == 1
+        let _ = generic(mut fresh, "app", "reset-ranking")
+        let final_state = load()
+        assert final_state.frecency.get_view("app").is_none()
+        assert final_state.frecency.get_view("web").is_some()
+        assert field(call(mut final_state, "rootSearch.getSearchHistory", .Null, []), "data").encode() == r#"["q","run"]"#
+    }
+}
+
+test "theme preview is isolated and stale revisions cannot overwrite a symlink target" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Env.Test.set("X_CAST_CONFIG_DIR", "/cfg")
+        std.sys.Fs.make_dir_all("/cfg")?
+        let theme = "from_alacritty: ~/theme.toml\ncolors:\n  selected_text: '#abc'\ncustom_key: '017'\n"
+        std.sys.Fs.make_dir_all("/h")?
+        std.sys.write_text("/h/theme.toml", "[colors.primary]\nbackground = '#100200'\n")?
+        std.sys.write_text("/source", theme)?
+        std.sys.Fs.symlink("/source", "/cfg/theme.yaml")?
+        let state = load()
+        assert text(field(state.theme, "colors"), "background") == "#100200"
+        assert text(field(state.theme, "colors"), "selectedText") == "#abc"
+        let result = field(call(mut state, "settings.getThemeSettings", .Null, []), "data")
+        let request = change(change(empty(), "preset", .Str("gruvbox")), "revision", field(result, "revision"))
+        let preview = field(call(mut state, "settings.previewThemeSettings", request, []), "data")
+        assert text(preview, "preset") == "gruvbox"
+        assert std.sys.Fs.read_text("/source")? == theme
+        assert field(call(mut state, "settings.updateThemeSettings", request, []), "ok") == .Bool(true)
+        assert std.sys.Fs.stat("/cfg/theme.yaml")?.kind == .Symlink
+        assert text(mapping(std.sys.Fs.read_text("/source")?)?, "custom_key") == "017"
+        assert field(call(mut state, "settings.updateThemeSettings", request, []), "ok") == .Bool(false)
+        assert text(field(load().theme, "colors"), "background") == "#282828"
+    }
+}

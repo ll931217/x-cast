@@ -1,0 +1,188 @@
+namespace xcast.store
+
+priv fn settings_request(json: str) -> std.json.Value fails { Problem } {
+    let result = std.json.Value.parse(xcast.settings.request(json)) ?? fail Problem { message: "Invalid settings response" }
+    if result.get_view("error").is_some() { fail Problem { message: text(result, "error") } }
+    result
+}
+
+priv fn update_general(mut state: State, patch: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Problem } {
+    if !patch.is_object() { fail Problem { message: "Expected a settings object" } }
+    let current = field(state.settings.body, "general").encode()
+    let result = settings_request("{\"op\":\"updateGeneralSettings\",\"loaded\":true,\"current\":$current,\"patch\":${patch.encode()}}")?
+    let general = field(result, "general")
+    let updated = change(state.settings.body, "general", general)
+    save(mut state.settings, updated)?
+    state.general = merge(general, field(state.options, "general"))
+    general
+}
+
+priv fn save_commands(mut state: State, commands: std.json.Value) needs { std.sys.Fs } fails { Problem } {
+    let updated = change(state.settings.body, "commands", commands)
+    save(mut state.settings, updated)?
+    state.commands = commands.clone()
+}
+
+priv fn update_command(mut state: State, id: str, patch: std.json.Value, known: bool, titles: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Problem } {
+    let payload = std.json.object()
+    payload.push("op", .Str("updateCommandSettings"))
+    payload.push("commands", state.commands)
+    payload.push("id", .Str(id.clone()))
+    payload.push("known", .Bool(known))
+    payload.push("titles", titles)
+    if patch.get_view("alias") is .Some(alias) {
+        if alias.is_null() { payload.push("alias", .Null) }
+        else {
+            let name = alias.as_str() ?? fail Problem { message: "Expected a text alias" }
+            payload.push("alias", .Str(std.text.lower(name)))
+        }
+    }
+    if patch.get_view("enabled") is .Some(enabled) {
+        if !enabled.is_bool() && !enabled.is_null() { fail Problem { message: "Expected a boolean enabled flag" } }
+        payload.push("enabled", enabled)
+    }
+    let result = settings_request(payload.finish().encode())?
+    let next = field(result, "next")
+    let commands = change(state.commands, id, next)
+    save_commands(mut state, commands)?
+    if next.is_null() { empty() } else { next }
+}
+
+priv fn providers(order: Vec<str>, rows: Vec<std.json.Value>) -> std.json.Value fails { Problem } {
+    let ids = order.clone()
+    let sources: Vec<str> = []
+    for row in rows {
+        let provider = text(row, "provider")
+        if !ids.contains(provider) { ids.push(provider.clone()) }
+        sources.push(provider)
+    }
+    settings_request("{\"op\":\"listProviders\",\"order\":${std.json.encode(ids)},\"providers\":${std.json.encode(sources)}}")?
+}
+
+priv fn status(doc: Document) -> std.json.Value {
+    let info = std.json.object()
+    info.push("loaded", .Bool(true))
+    info.push("readOnly", .Bool(!doc.error.is_empty()))
+    info.push("error", .Str(doc.error.clone()))
+    info.finish()
+}
+
+priv fn dispatch(mut state: State, method: str, data: std.json.Value, candidates: Vec<std.json.Value>) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let id = text(data, "commandId")
+    match method {
+        "system.getPaths" => state.paths.clone()
+        "system.healthDatabase" => {
+            let start = std.sys.Clock.now()
+            let settings = status(state.settings)
+            let info = change(change(settings, "settings", settings), "frecency", status(state.visits))
+            change(info, "workMs", .from_u64((std.sys.Clock.now() - start) / 1000000))
+        }
+        "settings.getThemeSettings" | "settings.updateThemeSettings" | "settings.previewThemeSettings" => theme_call(mut state, method, data)?
+        "settings.getGeneralSettings" => state.general.clone()
+        "settings.updateGeneralSettings" => update_general(mut state, data)?
+        "settings.getAllCommandSettings" => state.commands.clone()
+        "settings.getCommandSettings" => state.commands.get(id) ?? empty()
+        "settings.listCommands" => settings_request("{\"op\":\"listCommands\",\"rows\":${std.json.encode(candidates)},\"commands\":${state.commands.encode()}}")?
+        "settings.listProviders" => providers(state.providers, candidates)?
+        "settings.updateCommandSettings" => {
+            let titles = std.json.object()
+            let known = false
+            for candidate in candidates {
+                let key = text(candidate, "id")
+                if key == id { known = true }
+                if state.commands.get_view(key).is_some() { titles.push(key, field(candidate, "title")) }
+            }
+            update_command(mut state, id, data, known, titles.finish())?
+        }
+        "rootSearch.getSearchHistory" => state.history.clone()
+        "frecency.visit" => {
+            record(mut state, text(data, "id"), text(data, "query"))?
+            .Null
+        }
+        "frecency.get" => {
+            let item = state.frecency.get(text(data, "id")) ?? return .Null
+            let anchor = field(item, "anchor").as_f64() ?? 0.0
+            let score = xcast.history.score(anchor, now().to_f64() / 1000.0)
+            change(item, "score", .from_f64(score))
+        }
+        _ => fail Problem { message: "Unknown method $method" }
+    }
+}
+
+pub fn call(mut state: State, method: str, data: std.json.Value, candidates: Vec<std.json.Value>) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let response = std.json.object()
+    match try dispatch(mut state, method, data, candidates) {
+        .Ok(result) => {
+            response.push("ok", .Bool(true))
+            response.push("data", result)
+        }
+        .Err(problem) => {
+            response.push("ok", .Bool(false))
+            response.push("error", .Str(problem.message.clone()))
+        }
+    }
+    response.finish()
+}
+
+priv fn favorite(mut state: State, id: str, action: str) needs { std.sys.Fs } fails { Problem } {
+    let catalog = xcast.root.Catalog {}
+    let json = "{\"op\":\"reorder\",\"id\":${std.json.encode(id)},\"action\":${std.json.encode(action)},\"commands\":${state.commands.encode()}}"
+    let orders = std.json.Value.parse(xcast.root.dispatch(json, mut catalog)) ?? fail Problem { message: "Cannot reorder favorites" }
+    let commands = state.commands.clone()
+    if orders is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let entry = change(field(commands, key), "favoriteOrder", values.get(i))
+            if entry.len() == 0 { commands = change(commands, key, .Null) }
+            else { commands = change(commands, key, entry) }
+        }
+    }
+    save_commands(mut state, commands)?
+}
+
+priv fn perform(mut state: State, id: str, action: str) -> std.json.Value needs { std.sys.Fs } fails { Problem } {
+    if id.is_empty() { fail Problem { message: "Missing command id" } }
+    let title = match action {
+        "favorite-add" | "favorite-remove" | "favorite-up" | "favorite-down" => {
+            favorite(mut state, id, action)?
+            match action {
+                "favorite-add" => "Added to Favorites"
+                "favorite-remove" => "Removed from Favorites"
+                "favorite-up" => "Moved Up"
+                _ => "Moved Down"
+            }
+        }
+        "set-alias" => {
+            let prompt = std.json.object()
+            prompt.push("kind", .Str("alias"))
+            prompt.push("commandId", .Str(id.clone()))
+            prompt.push("title", .Str("Alias for $id"))
+            prompt.push("value", .Str(text(field(state.commands, id), "alias")))
+            return change(empty(), "push", prompt.finish())
+        }
+        "remove-alias" | "disable" => {
+            let patch = std.json.object()
+            if action == "disable" { patch.push("enabled", .Bool(false)) }
+            else { patch.push("alias", .Null) }
+            let _ = update_command(mut state, id, patch.finish(), true, .Null)?
+            if action == "disable" { "Command disabled" } else { "Alias removed" }
+        }
+        "reset-ranking" => {
+            let items = change(state.frecency, id, .Null)
+            let history = state.history.clone()
+            store_visits(mut state, items, history)?
+            "Ranking reset"
+        }
+        _ => fail Problem { message: "Unknown action $action" }
+    }
+    let toast = change(change(empty(), "style", .Str("success")), "title", .Str(title))
+    change(empty(), "toast", toast)
+}
+
+pub fn generic(mut state: State, id: str, action: str) -> std.json.Value needs { std.sys.Fs } {
+    perform(mut state, id, action) catch {
+        Problem { message } => change(empty(), "error", .Str(message))
+    }
+}

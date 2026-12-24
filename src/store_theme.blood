@@ -1,0 +1,138 @@
+namespace xcast.store
+
+priv fn revision(file: Source) -> str {
+    let bytes = std.bytes.of_str("${file.target}\0${file.content}")
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn theme_request(json: str) -> std.json.Value fails { Problem } {
+    let response = xcast.themes.request(json) ?? fail Problem { message: "Invalid theme request" }
+    let data = std.json.Value.parse(response) ?? fail Problem { message: "Invalid theme response" }
+    if data.get_view("error").is_some() { fail Problem { message: text(data, "error") } }
+    data
+}
+
+// Translate only the fields owned by the theme editor. Unknown keys (including
+// nested extension data) survive previews and saves using their original names.
+priv fn translate(raw: std.json.Value, names: std.json.Value, public: bool) -> std.json.Value {
+    let result = raw.clone()
+    if names is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let label = keys.get(i)
+            let disk = values.get(i).as_str() ?? continue
+            if disk == label { continue }
+            let value = raw.get(disk) ?? raw.get(label) ?? continue
+            if public { result = change(change(result, disk, .Null), label, value) }
+            else { result = change(change(result, label, .Null), disk, value) }
+        }
+    }
+    result
+}
+
+priv fn convert(raw: std.json.Value, public: bool) -> std.json.Value fails { Problem } {
+    let schema = theme_request(r#"{"op":"schema"}"#)?
+    let result = translate(raw, field(schema, "theme"), public)
+    for key in ["font", "colors"] {
+        let .Some(value) = raw.get_view(key) else { continue }
+        if !value.is_object() { fail Problem { message: "theme.yaml $key must be a mapping" } }
+        result = change(result, key, translate(value, field(schema, key), public))
+    }
+    result
+}
+
+// Alacritty's palette consists of quoted strings in [colors.<group>] tables.
+// Ignore unrelated terminal settings and pass the groups to the shared mapper.
+priv fn alacritty(path: str, strict: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let file = if path.starts_with("~/") { "$home/${path[2..path.len()]}" } else { path.clone() }
+    let input = read_source(file, 1048576)?
+    if !input.exists { fail Problem { message: "Cannot read local Alacritty TOML $file" } }
+    let colors = empty()
+    let group = ""
+    for line in input.content.split("\n") {
+        let item = line.trim()
+        if item.starts_with("[") {
+            let header = item.split("#")[0].trim()
+            group = ""
+            if header.starts_with("[colors.") && header.ends_with("]") && header.len() > 9 {
+                group = header[8..header.len() - 1].clone()
+            }
+            continue
+        }
+        if group.is_empty() || item.starts_with("#") { continue }
+        let parts = item.split("=")
+        if parts.len() != 2 { continue }
+        let raw = parts[1].trim()
+        if !raw.starts_with("\"#") && !raw.starts_with("'#") { continue }
+        let sep = raw[0..1].clone()
+        let pieces = raw.split(sep)
+        if pieces.len() < 3 { continue }
+        let section = change(field(colors, group), parts[0].trim(), .Str(pieces[1].clone()))
+        colors = change(colors, group, section)
+    }
+    theme_request("{\"op\":\"import\",\"colors\":${colors.encode()},\"strict\":$strict}")?
+}
+
+priv fn snapshot(values: std.json.Value, token: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let resolved = values.clone()
+    let path = text(values, "fromAlacritty")
+    if !path.is_empty() {
+        let colors = alacritty(path, false) ?? empty()
+        resolved = change(resolved, "colors", merge(colors, field(values, "colors")))
+    }
+    theme_request("{\"op\":\"settings\",\"values\":${resolved.encode()},\"revision\":\"$token\"}")?
+}
+
+priv fn theme_snapshot(path: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let file = source(path)?
+    snapshot(convert(mapping(file.content)?, true)?, revision(file))?
+}
+
+priv fn patch_theme(values: std.json.Value, request: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let prior = std.json.encode(text(values, "fromAlacritty"))
+    let plan = theme_request("{\"op\":\"plan\",\"previous\":$prior,\"request\":${request.encode()}}")?
+    let patch = field(request, "patch")
+    let result = values.clone()
+    let palette = field(plan, "palette")
+    match text(plan, "action") {
+        "import" => {
+            let _ = alacritty(text(patch, "fromAlacritty"), true)?
+            let schema = theme_request(r#"{"op":"schema"}"#)?
+            let colors = field(values, "colors")
+            if field(schema, "colors") is .Object { keys, .. } {
+                for i in 0..keys.len() { colors = change(colors, keys.get(i), .Null) }
+            }
+            result = change(result, "colors", colors)
+        }
+        "freeze" => { palette = field(field(snapshot(values, "")?, "values"), "colors") }
+        _ => {}
+    }
+    if field(plan, "clearSource").as_bool() == .Some(true) {
+        result = change(result, "fromAlacritty", .Null)
+        patch = change(patch, "fromAlacritty", .Null)
+    }
+    if palette.len() > 0 { patch = change(patch, "colors", merge(palette, field(patch, "colors"))) }
+    for key in ["colors", "font"] {
+        if patch.get_view(key) is .Some(section) {
+            patch = change(patch, key, merge(field(result, key), section))
+        }
+    }
+    merge(result, patch)
+}
+
+priv fn theme_call(mut state: State, method: str, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = text(state.paths, "themeFile")
+    if method == "settings.getThemeSettings" { return theme_snapshot(path)? }
+    let request = theme_request("{\"op\":\"validate\",\"raw\":${std.json.encode(data.encode())}}")?
+    let file = source(path)?
+    let token = revision(file)
+    if text(request, "revision") != token { fail Problem { message: "Theme revision conflict: refresh settings before saving" } }
+    let values = patch_theme(convert(mapping(file.content)?, true)?, request)?
+    let preview = snapshot(values, token)?
+    if method == "settings.previewThemeSettings" { return preview }
+    // JSON is a YAML 1.2 flow mapping and safely quotes all arbitrary user keys.
+    let output = "${std.json.encode_pretty(convert(values, false)?)}\n"
+    write(mut file, output)?
+    state.theme = field(preview, "values")
+    change(preview, "revision", .Str(revision(file)))
+}

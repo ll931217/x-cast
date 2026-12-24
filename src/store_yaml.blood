@@ -1,0 +1,199 @@
+namespace xcast.store
+
+priv struct Problem { message: str }
+
+priv fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? .Null
+}
+
+priv fn text(obj: std.json.Value, key: str) -> str {
+    let item = obj.get_view(key) ?? return ""
+    item.as_str() ?? ""
+}
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+
+priv fn merge(obj: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let result = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if patch.get_view(key).is_none() { result.push(key, values.get(i)) }
+        }
+    }
+    if patch is .Object { keys, values } {
+        for i in 0..keys.len() { result.push(keys.get(i), values.get(i)) }
+    }
+    result.finish()
+}
+
+// Null removes a setting. Unknown keys and explicit nulls elsewhere survive.
+priv fn change(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let result = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != key { result.push(keys.get(i), values.get(i)) }
+        }
+    }
+    if !value.is_null() { result.push(key, value) }
+    result.finish()
+}
+
+priv fn scalar(doc: yaml.Doc, node: yaml.NodeId) -> std.json.Value {
+    if doc.scalar_style(node) == .Plain {
+        if doc.is_null(node) { return .Null }
+        if doc.as_bool(node) is .Some(value) { return .Bool(value) }
+        if doc.as_i64(node) is .Some(value) { return .from_i64(value) }
+        if doc.as_f64(node) is .Some(value) {
+            if value.is_finite() { return .from_f64(value) }
+        }
+    }
+    .Str(doc.as_str(node) ?? "")
+}
+
+// Count expanded nodes as well as depth to bound recursive aliases.
+priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut budget: u64) -> std.json.Value fails { Problem } {
+    if depth > 64 || budget == 0 { fail Problem { message: "YAML too deeply nested or too large" } }
+    budget -= 1
+    let node = doc.resolve(id) ?? fail Problem { message: "Unresolved YAML alias" }
+    if doc.kind(node) == .Scalar { return scalar(doc, node) }
+    let cursor = doc.first_child(node)
+    if doc.kind(node) == .Seq {
+        let list: Vec<std.json.Value> = []
+        while cursor is .Some(child) {
+            list.push(yaml_value(doc, child, depth + 1, mut budget)?)
+            cursor = doc.next_child(node, child)
+        }
+        let Vec { items } = move list
+        return .List { items }
+    }
+    if doc.kind(node) != .Map { fail Problem { message: "Expected a YAML mapping" } }
+    let inherited = empty()
+    let seen: Set<str> = Set.new()
+    let result = std.json.object()
+    while cursor is .Some(child) {
+        let key = doc.as_str(child) ?? fail Problem { message: "Expected scalar YAML key" }
+        let next = doc.next_child(node, child) ?? fail Problem { message: "Missing value for $key" }
+        let value = yaml_value(doc, next, depth + 1, mut budget)?
+        if key == "<<" && doc.scalar_style(child) == .Plain {
+            if value is .List(items) {
+                for i in 0..items.len() { inherited = merge(items.get(i), inherited) }
+            } else { inherited = merge(inherited, value) }
+        } else {
+            if !seen.insert(key.clone()) { fail Problem { message: "Duplicate YAML key: $key" } }
+            result.push(key, value)
+        }
+        cursor = doc.next_child(node, next)
+    }
+    merge(inherited, result.finish())
+}
+
+priv fn mapping(source: str) -> std.json.Value fails { Problem } {
+    let doc = yaml.parse(source) catch { e => fail Problem { message: "Invalid YAML: $e" } }
+    let root = doc.root_id() ?? return empty()
+    if doc.is_null(root) { return empty() }
+    let budget = 100000u64
+    let result = yaml_value(doc, root, 0, mut budget)?
+    if !result.is_object() { fail Problem { message: "Expected a YAML mapping" } }
+    result
+}
+
+priv fn camel(key: str) -> str {
+    let result = ""
+    let upper = false
+    for c in key.chars() {
+        if c == 95 { upper = true }
+        else {
+            if upper && c >= 97 && c <= 122 { std.text.push_scalar(mut result, c - 32) }
+            else { std.text.push_scalar(mut result, c) }
+            upper = false
+        }
+    }
+    result
+}
+
+priv fn options(config: std.json.Value) -> std.json.Value {
+    let obj = std.json.object()
+    if config is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let value = values.get(i)
+            if key == "general" { obj.push(key, camel_fields(value)) }
+            else { obj.push(camel(key), value) }
+        }
+    }
+    let args = obj.finish().encode()
+    let result = xcast.schema.request("{\"op\":\"withConfigDefaults\",\"args\":[$args]}") ?? "{}"
+    std.json.Value.parse(result) ?? empty()
+}
+
+priv fn camel_fields(obj: std.json.Value) -> std.json.Value {
+    let result = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() { result.push(camel(keys.get(i)), values.get(i)) }
+    }
+    result.finish()
+}
+
+priv const CONFIG_EXAMPLE: str = """
+    # x-cast options. Every key is optional; delete a line to get its default back.
+    #
+
+    log_level: info                   # trace | debug | info | warning | error | fatal
+    keep_visible_on_focus_loss: false # keep the window open when it loses focus (for debugging)
+
+    # These are the defaults. The settings window (x-cast settings) changes them; a value
+    # uncommented here wins over the window and locks that row.
+    # general:
+    #   window_mode: expanded           # expanded | compact (compact shows only the search box until you type)
+    #   window_presentation_mode: mouse-screen  # mouse-screen | active-screen | primary-screen
+    #   pop_to_root_timeout: 90         # seconds before a hidden launcher returns to the root view; 0 = always
+    #   escape_key_behavior: pop-back-or-close  # pop-back-or-close | close-and-pop-to-root
+    #   navigation_bindings: emacs      # emacs | vim-motions (Ctrl+J/K/H/L; actions move to Ctrl+Shift+K)
+    #   root_search_sensitivity: medium # low | medium | high
+    #   ui_zoom: 1                      # scales the whole window
+
+    # "Use <query> with..." rows. {query} is replaced by the URL-encoded search text.
+    # Leave commented out to keep Google and DuckDuckGo.
+    # fallbacks:
+    #   - title: Search Google
+    #     url: https://www.google.com/search?q={query}
+    #   - title: Search Kagi
+    #     url: https://kagi.com/search?q={query}
+    """
+
+priv const THEME_EXAMPLE: str = """
+    # x-cast theme. Every key is optional; delete a line to get its default back.
+    # Colors are #rgb, #rrggbb or #aarrggbb.
+
+    # Take the colors from an Alacritty theme file (and follow it when it changes).
+    # Anything under `colors:` below still wins over the imported value.
+    # from_alacritty: ~/.config/alacritty/amp.toml
+
+    colors:
+      background: "#1a1b26"
+      text: "#c0caf5"
+      selected_text: "#7aa2f7"        # accent: search icon, caret, selection text
+      selected_background: "#2a2e45"
+      border: "#3b4261"
+      error: "#e06c75"
+
+    font:
+      family: Sans
+      icon_family: JetBrainsMono Nerd Font   # any Nerd Font; draws the icons
+      caption: 12
+      body_small: 13
+      body: 14
+      title: 16
+      heading: 20
+
+    corner_radius: 8
+    gap: 10                           # minimum space between the card and the window edge
+    """
+
+priv fn example(path: str, contents: str) -> bool needs { std.sys.Fs } {
+    let file = source(path) ?? return false
+    if file.exists { return false }
+    write(mut file, contents) catch { Problem { .. } => return false }
+    true
+}
