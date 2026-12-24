@@ -67,6 +67,12 @@ For native Wayland, run `QT_QPA_PLATFORM=wayland bin/x-cast host` and configure 
 
 `~/.config/x-cast/config.yaml` and `theme.yaml` are created with every option and its default on first run. Saved changes apply live.
 
+Open `x-cast settings` → **Appearance** to choose Tokyo Night, Gruvbox, Rosé Pine, Flexoki Light, Everforest or GitHub Dark. Preview colors, fonts, sizes, corner radius and screen gap. Choose **Apply theme** to save or **Discard changes** to restore the saved values. Use Tab to move between controls and Ctrl+Tab to switch pages.
+
+You can also follow a local Alacritty TOML file. Choose a regular file up to 1 MiB. Switching to a different file replaces old color overrides and keeps your fonts and layout.
+
+Applying a theme updates `theme.yaml` atomically and preserves unknown options. If the file is a symlink, x-cast updates its target and leaves the link intact. YAML formatting and comments may change. If the contents or symlink destination change while you edit, reload the settings before applying a new draft.
+
 ```yaml
 # config.yaml
 general:
