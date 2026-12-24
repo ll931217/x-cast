@@ -4,6 +4,7 @@ priv fn paint(app: Launcher) needs { xcast.ui.Gtk } {
     let n = app.results.len()
     let count = if n == 0 { "No results" } else { "${app.selected + 1} / $n" }
     let footer = if !app.notice.is_empty() { app.notice.clone() }
+        else if app.mode == "confirmation" { "${app.prompt_title}      ↵   Confirm      Esc   Cancel" }
         else if app.mode == "arguments" {
             let spec = argument(app)
             let action = if flag(spec, "optional") { "Optional · Enter to skip" } else { "Enter to continue" }
@@ -96,6 +97,7 @@ priv fn root_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.C
 }
 
 priv fn dismiss(mut app: Launcher) needs { xcast.ui.Gtk } {
+    app.resume_until = 0
     app.window.hide()
     app.window.input("", "", false)
     app.focused = false
@@ -107,8 +109,20 @@ priv fn dismiss(mut app: Launcher) needs { xcast.ui.Gtk } {
     app.results.clear()
 }
 
+priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Gtk } {
+    if !app.window.shown() { return }
+    let seconds = field(app.state.general, "popToRootTimeout").as_u64() ?? 90
+    if seconds == 0 || (app.mode != "root" && app.mode != "settings" && app.mode != "filters") {
+        dismiss(mut app)
+        return
+    }
+    app.resume_until = std.sys.Clock.now() + std.num.min(seconds, 180) * 1000000000
+    app.focused = false
+    app.window.hide()
+}
+
 priv fn settings_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk } {
-    app.window.show()
+    app.window.show(text(app.state.general, "windowPresentationMode"))
     panel(mut app, "settings", "", "Settings · Select a preference to change it")
 }
 
@@ -117,7 +131,8 @@ priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, s
     if !prompt.is_null() {
         app.target = app.pending.clone()
         app.pending = Target {}
-        app.window.show()
+        app.window.show(text(app.state.general, "windowPresentationMode"))
+        app.prompt_title = text(prompt, "title")
         let kind = text(prompt, "kind")
         let hint = if kind == "arguments" { text(argument(app), "placeholder") } else { text(prompt, "title") }
         panel(mut app, kind, "", hint)
@@ -206,7 +221,9 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
     let key = event % 65536
     let mods = event / 65536
     let n = app.results.len()
-    if key == 65307 {
+    let vim = text(app.state.general, "navigationBindings") == "vim-motions"
+    if !vim && (key == 104 || key == 106 || key == 108) { return }
+    if key == 65307 || key == 104 {
         if app.mode == "root" || text(app.state.general, "escapeKeyBehavior") == "close-and-pop-to-root" { dismiss(mut app) }
         else if app.mode == "commands" { settings_panel(mut app) }
         else { root_panel(mut app) }
@@ -214,7 +231,6 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
     }
     if key == 44 { settings_panel(mut app); return }
     if key == 112 && app.mode == "root" { panel(mut app, "filters", "", "Filter results"); return }
-    let vim = text(app.state.general, "navigationBindings") == "vim-motions"
     if key == 75 || (key == 107 && !vim) {
         if app.mode == "actions" { root_panel(mut app) }
         else if app.mode == "root" && app.selected < n {
@@ -223,7 +239,7 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
         }
         return
     }
-    if key == 65293 || key == 65421 { activate(mut app, "")?; return }
+    if key == 65293 || key == 65421 || key == 108 { activate(mut app, "")?; return }
     if n == 0 { return }
     if key >= 49 && key <= 57 {
         let position = app.selected / xcast.ui.PAGE * xcast.ui.PAGE + key - 49

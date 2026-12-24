@@ -39,14 +39,18 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.GtkClipb
         refresh(mut app)
         return "ok"
     }
-    if line == "hide" || (line == "toggle" && app.window.shown()) { dismiss(mut app); return "ok" }
+    if line == "hide" || (line == "toggle" && app.window.shown()) { pause_view(mut app); return "ok" }
     if line == "settings" { settings_panel(mut app); return "ok" }
     if line == "show" || line == "toggle" || line.starts_with("search ") || line == "search" {
         if !app.window.shown() { refresh_desktop(mut app) }
-        app.query = std.text.strip_prefix(line, "search ") ?? ""
-        app.filter = ""
-        app.window.show()
-        root_panel(mut app)
+        let resume = (line == "show" || line == "toggle") && app.resume_until > std.sys.Clock.now()
+        app.resume_until = 0
+        app.window.show(text(app.state.general, "windowPresentationMode"))
+        if resume { update(mut app) } else {
+            app.query = std.text.strip_prefix(line, "search ") ?? ""
+            app.filter = ""
+            root_panel(mut app)
+        }
         return "ok"
     }
     let run_id = std.text.strip_prefix(line, "run ") ?? ""
@@ -72,9 +76,12 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.GtkClipb
 
 priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } {
     let event = app.window.next()
-    if !app.window.shown() { return }
+    if !app.window.shown() {
+        if app.resume_until != 0 && std.sys.Clock.now() >= app.resume_until { dismiss(mut app) }
+        return
+    }
     if app.window.active() { app.focused = true }
-    else if app.focused && !flag(app.state.options, "keepVisibleOnFocusLoss") { dismiss(mut app); return }
+    else if app.focused && !flag(app.state.options, "keepVisibleOnFocusLoss") { pause_view(mut app); return }
     let q = app.window.query()
     if app.input != q {
         app.notice = ""

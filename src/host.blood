@@ -27,6 +27,8 @@ priv struct Launcher {
     pending: Target = Target {}
     notice: str = ""
     focused: bool = false
+    resume_until: u64 = 0
+    prompt_title: str = ""
 }
 
 priv fn token(mut app: Launcher) -> str {

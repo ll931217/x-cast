@@ -48,7 +48,6 @@ pub fn open() -> Option<Window> needs { Gtk } {
     Gtk.above(frame, 1)
     Gtk.taskbar(frame, 1)
     Gtk.resizable(frame, 0)
-    Gtk.position(frame, 2)
     Gtk.size(frame, 700, -1)
     let layout = Gtk.container(1, 0)
     Gtk.add(frame, layout)
@@ -105,7 +104,29 @@ pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
     }
 }
 
-pub fn Window.show(w: Window) needs { Gtk } {
+priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {
+    if mode == "primary-screen" { return Gtk.primary(screen) }
+    if mode == "active-screen" {
+        let active = Gtk.foreground(screen)
+        if active != 0 {
+            defer Gtk.unref(active)
+            return Gtk.monitor(screen, active)
+        }
+    }
+    let x = Word {}
+    let y = Word {}
+    Gtk.pointer(Gtk.display(), 0, mut x, mut y, 0)
+    Gtk.at(screen, x.value.to_i32(), y.value.to_i32())
+}
+
+pub fn Window.show(w: Window, mode: str) needs { Gtk } {
+    // Wayland compositors place top-levels. On X11 use logical workarea pixels.
+    if !w.shown() && Gtk.instance(Gtk.display(), Gtk.x11()) != 0 {
+        let screen = Gtk.screen()
+        let rect = Area {}
+        Gtk.workarea(screen, monitor(mode, screen), mut rect)
+        Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - 700) / 2), rect.y + std.num.max(0, (rect.height - 475) / 3))
+    }
     Gtk.show(w.frame)
     Gtk.present(w.frame)
     Gtk.focus(w.entry)

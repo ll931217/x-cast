@@ -4,7 +4,22 @@ namespace xcast.ui
 @repr(C)
 priv struct Word { value: u32 = 0 }
 
+@derive(Copy)
+@repr(C)
+priv struct Area { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 }
+
 pub extern service Gtk {
+    fn display() -> u64 = "gdk_display_get_default"
+    fn x11() -> u64 = "gdk_x11_display_get_type"
+    fn instance(display: u64, kind: u64) -> i32 = "g_type_check_instance_is_a"
+    fn primary(screen: u64) -> i32 = "gdk_screen_get_primary_monitor"
+    fn foreground(screen: u64) -> u64 = "gdk_screen_get_active_window"
+    fn monitor(screen: u64, window: u64) -> i32 = "gdk_screen_get_monitor_at_window"
+    fn pointer(display: u64, screen: u64, mut x: Word, mut y: Word, mask: u64) = "gdk_display_get_pointer"
+    fn at(screen: u64, x: i32, y: i32) -> i32 = "gdk_screen_get_monitor_at_point"
+    fn unref(w: u64) = "g_object_unref"
+    fn workarea(screen: u64, index: i32, mut rect: Area) = "gdk_screen_get_monitor_workarea"
+    fn place(frame: u64, x: i32, y: i32) = "gtk_window_move"
     fn name(s: std.ffi.CStr) = "g_set_prgname"
     fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
     fn pending() -> i32 = "gtk_events_pending"
@@ -15,7 +30,6 @@ pub extern service Gtk {
     fn decorated(w: u64, value: i32) = "gtk_window_set_decorated"
     fn above(w: u64, value: i32) = "gtk_window_set_keep_above"
     fn taskbar(w: u64, value: i32) = "gtk_window_set_skip_taskbar_hint"
-    fn position(w: u64, mode: i32) = "gtk_window_set_position"
     fn resizable(w: u64, value: i32) = "gtk_window_set_resizable"
     fn active(w: u64) -> i32 = "gtk_window_is_active"
     fn present(w: u64) = "gtk_window_present"
@@ -81,7 +95,7 @@ pub fn enqueue_key(_widget: u64, event: u64, queue: u64) -> i32 needs { Gtk } {
     let mods = m.value.to_u64() & 13
     let accept = match key {
         65293 | 65421 | 65307 | 65362 | 65364 | 65365 | 65366 | 65289 | 65056 => true
-        49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 107 | 75 | 110 | 112 | 44 | 70 => (mods & 4) != 0
+        49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 104 | 106 | 108 | 107 | 75 | 110 | 112 | 44 | 70 => (mods & 4) != 0
         68 => mods == 9
         _ => false
     }
