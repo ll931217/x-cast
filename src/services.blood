@@ -1,0 +1,96 @@
+namespace xcast.services
+
+// Only UI frames and open targets cross this boundary. Clipboard data stays in Qt.
+@derive(Copy)
+priv struct Invalid {}
+
+priv fn bounded(value: std.json.Value, limit: u64) -> str fails { Invalid } {
+    let text = value.as_str() ?? fail Invalid {}
+    if text.len() > limit {
+        let n: u64 = 0
+        for _ in text.chars() {
+            n += 1
+            if n > limit { fail Invalid {} }
+        }
+    }
+    text
+}
+
+priv fn toast(args: std.json.Value) -> str fails { Invalid } {
+    let id = bounded(args.get("id") ?? .Null, 128)?
+    if id.is_empty() { fail Invalid {} }
+    let frame = std.json.object()
+    frame.push("id", .Str(id))
+    if (args.get("hide") ?? std.json.Value.Null).as_bool() == .Some(true) {
+        frame.push("hide", .Bool(true))
+        frame.push("style", .Str("success"))
+        frame.push("title", .Str(""))
+    } else {
+        let style = bounded(args.get("style") ?? .Str("success"), 8)?
+        if style != "success" && style != "failure" && style != "animated" { fail Invalid {} }
+        frame.push("style", .Str(style))
+        frame.push("title", .Str(bounded(args.get("title") ?? .Null, 2000)?))
+        frame.push("message", .Str(bounded(args.get("message") ?? .Str(""), 2000)?))
+    }
+    "{\"toast\":${frame.finish().encode()}}"
+}
+
+priv fn target(path: str) -> str fails { Invalid } {
+    for i in 0..path.len() {
+        if path.byte(i) < 32 { fail Invalid {} }
+    }
+    if path.starts_with("/") {
+        let encoded = ""
+        std.enc.push_percent(mut encoded, path, .Component)
+        return "file://${encoded.replace("%2F", "/")}"
+    }
+    let parts = std.text.split_once(path, ":") ?? fail Invalid {}
+    let scheme = parts.before.lower()
+    if scheme.is_empty() || scheme == "javascript" || scheme == "about" || scheme == "data" { fail Invalid {} }
+    for i in 0..scheme.len() {
+        let c = scheme.byte(i)
+        if std.text.is_ascii_lower(c) { continue }
+        if i == 0 || !(std.text.is_ascii_digit(c) || c == '+' || c == '-' || c == '.') { fail Invalid {} }
+    }
+    path.clone()
+}
+
+priv fn plan(input: std.json.Value) -> str fails { Invalid } {
+    let args = input.get("args") ?? .Null
+    if !args.is_object() { fail Invalid {} }
+    match bounded(input.get("method") ?? .Null, 32)? {
+        "ui.toast" => toast(args)?
+        "ui.close" => r#"{"close":true}"#
+        "ui.hud" => {
+            let text = bounded(args.get("text") ?? .Null, 2000)?
+            "{\"close\":true,\"hud\":${std.json.encode(text)}}"
+        }
+        "open" => std.json.encode(target(bounded(args.get("target") ?? .Null, 32768)?)?)
+        _ => fail Invalid {}
+    }
+}
+
+pub fn request(json: str) -> str {
+    let input = std.json.Value.parse(json) ?? .Null
+    plan(input) ?? r#"{"type":"ValueError","error":"Invalid extension request"}"#
+}
+
+test "toast identities are required and hidden frames discard presentation fields" {
+    let hidden = request(r#"{"method":"ui.toast","args":{"id":"task","hide":true,"title":"old"}}"#)
+    assert hidden == r#"{"toast":{"id":"task","hide":true,"style":"success","title":""}}"#
+    assert request(r#"{"method":"ui.toast","args":{"title":"missing id"}}"#).contains("ValueError")
+    assert request(r#"{"method":"ui.toast","args":{"id":"one","title":"ok","style":"animated"}}"#).contains("animated")
+}
+
+test "open targets reject controls, relative paths and disallowed schemes" {
+    for path in ["relative", "JaVaScript:alert(1)", "about:blank", "data:a", "https://a\nb", "9:foo"] {
+        assert (try target(path)) is .Err
+    }
+    assert target("/tmp/你 & me")? == "file:///tmp/%E4%BD%A0%20%26%20me"
+    assert target("vscode://file/tmp/a")? == "vscode://file/tmp/a"
+}
+
+test "frame limits count Unicode scalars" {
+    assert bounded(.Str("😃台"), 2)? == "😃台"
+    assert (try bounded(.Str("😃台"), 1)) is .Err
+}

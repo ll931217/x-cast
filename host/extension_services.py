@@ -1,11 +1,15 @@
 """UI-thread side effects for the optional trusted extension runtime."""
 
-import re
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtGui import QClipboard, QGuiApplication
+
+try:
+    from native import invoke
+except ModuleNotFoundError:
+    from host.native import invoke
 
 MAX_TEXT = 32768
 
@@ -30,36 +34,7 @@ class ExtensionServices:
         self.api, self.clipboard = api, clipboard
 
     def toast(self, frame):
-        if not isinstance(frame, dict):
-            raise TypeError("Invalid toast")
-        identity = text(frame.get("id"), 128)
-        if not identity:
-            raise ValueError("Toast needs an identity")
-        if frame.get("hide") is True:
-            self.api.present(
-                {
-                    "toast": {
-                        "id": identity,
-                        "hide": True,
-                        "title": "",
-                        "style": "success",
-                    }
-                }
-            )
-            return
-        style = frame.get("style", "success")
-        if style not in ("success", "failure", "animated"):
-            raise ValueError("Invalid toast style")
-        self.api.present(
-            {
-                "toast": {
-                    "id": identity,
-                    "style": style,
-                    "title": text(frame.get("title"), 2000),
-                    "message": text(frame.get("message", ""), 2000),
-                }
-            }
-        )
+        self.api.present(invoke("services", {"method": "ui.toast", "args": frame}))
 
     def request(self, method, args, reply):
         """reply(data=None, error=None); async actions acknowledge only on completion."""
@@ -79,14 +54,8 @@ class ExtensionServices:
                 reply(
                     error="Automatic paste is unavailable; use Copy and paste in the destination app"
                 )
-            elif method == "ui.close":
-                self.api.present({"close": True})
-                reply()
-            elif method == "ui.hud":
-                self.api.present({"close": True, "hud": text(args.get("text"), 2000)})
-                reply()
-            elif method == "ui.toast":
-                self.toast(args)
+            elif method in ("ui.close", "ui.hud", "ui.toast"):
+                self.api.present(invoke("services", {"method": method, "args": args}))
                 reply()
             elif method == "open":
                 self.open_target(text(args.get("target")), reply)
@@ -97,17 +66,12 @@ class ExtensionServices:
             reply(error="Host operation failed or is unsupported")
 
     def open_target(self, target, reply):
-        if not target or any(ord(char) < 32 for char in target):
-            raise ValueError("Invalid open target")
-        parsed = urlsplit(target)
-        if not parsed.scheme:
-            if not Path(target).is_absolute():
-                raise ValueError("Open paths must be absolute")
-            target = Path(target).as_uri()
-        elif parsed.scheme in ("javascript", "data", "about") or not re.fullmatch(
-            r"[a-z][a-z0-9+.-]*", parsed.scheme
-        ):
-            raise ValueError("Unsupported open target")
+        # Retain urllib's authority checks and pathlib's POSIX path normalization.
+        if target.startswith("/"):
+            target = str(Path(target))
+        else:
+            urlsplit(target)
+        target = invoke("services", {"method": "open", "args": {"target": target}})
 
         def work():
             return (
