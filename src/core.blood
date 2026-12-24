@@ -1,7 +1,6 @@
 namespace xcast
 
-// One request and one JSON reply per line. The host owns the pipe, so no
-// additional public socket or user credentials are needed.
+// Standalone diagnostic interface. The desktop host calls Blood functions directly.
 priv fn answer(line: str, mut catalog: xcast.root.Catalog) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     let parts = std.text.split_once(line, " ") ?? return "null"
     let json = parts.after
@@ -33,8 +32,6 @@ priv fn answer(line: str, mut catalog: xcast.root.Catalog) -> str needs { std.sy
         "settings" => xcast.settings.request(json)
         "bundles" => xcast.bundles.request(json)
         "plugin_api" => xcast.plugin_api.request(json)?
-        "extensions" => xcast.extensions.request(json)?
-        "audit" => xcast.audit.request(json)
         _ => r#"{"error":"unknown core method"}"#
     }
 }
