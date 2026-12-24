@@ -1,6 +1,6 @@
 namespace xcast.ui
 
-// GdkPixbuf is a standalone image codec. Only Blood owns the window and textures.
+// GdkPixbuf handles unsupported icon formats and complex SVG artwork. Only Blood owns the window and textures.
 pub extern service Desktop {
     fn watch(pid: u32, cb: u64, data: u64) -> u32 = "g_child_watch_add"
     @c_symbol("xcast_reaped")
