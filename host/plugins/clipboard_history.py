@@ -60,6 +60,7 @@ class ClipboardHistory:
     def refresh(self):
         if self.reload_timer.isActive():
             return
+        was_active = self.settings.get("active")
         raw = self.api.settings(self.id)
         raw = raw if isinstance(raw, dict) else {}
         try:
@@ -67,6 +68,8 @@ class ClipboardHistory:
         except (OSError, TypeError, RuntimeError, ValueError):
             self.stop()
             self.settings = {"active": False, "persist": False}
+            if was_active:
+                self.api.changed()
             self.error("Invalid configuration; capture paused")
             return
         for message in settings["errors"]:
@@ -79,6 +82,8 @@ class ClipboardHistory:
             self.watcher.addPath(str(config))
         if not settings["active"]:
             self.stop()
+            if was_active:
+                self.api.changed()
             return
         app = QGuiApplication.instance()
         if not isinstance(app, QGuiApplication):
@@ -97,9 +102,11 @@ class ClipboardHistory:
             )
         if changed:
             self.expire()
+        if was_active is False:
+            self.api.changed()
 
     def bounded(self, rows):
-        # Only Qt handles actual text. Use ephemeral equality keys for
+        # The retention policy only needs metadata. Use ephemeral equality keys for
         # deduplication and Python's full Unicode casefold for exclusions.
         settings = self.settings
         if not settings["active"]:

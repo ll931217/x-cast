@@ -38,7 +38,7 @@ priv fn integer_op(a: std.bigint.BigInt, b: std.bigint.BigInt, op: str) -> Numbe
             let power = b.to_i64_checked() ?? fail Invalid {}
             if power < 0 { return checked(a.to_f64().pow(b.to_f64()))? }
             // Bound intermediate integers too, including nested exponents.
-            if power > 1000 || a.bit_len() * power.to_u64() > 8192 { fail Invalid {} }
+            if a.bit_len() * power.to_u64() > 8192 { fail Invalid {} }
             a.pow(power.to_u32())
         }
         "//" | "%" => {
@@ -56,19 +56,35 @@ priv fn integer_op(a: std.bigint.BigInt, b: std.bigint.BigInt, op: str) -> Numbe
     .Integer(move value)
 }
 
+// Derive both operations from the floating remainder. Dividing first can
+// lose a whole unit near an integer boundary, as in 1.0 // 0.1.
+priv fn real_divmod(a: f64, b: f64, op: str) -> f64 {
+    let remainder = a % b
+    let adjust = remainder != 0.0 && (remainder < 0.0) != (b < 0.0)
+    if op == "%" {
+        if remainder == 0.0 { return std.f64.copysign(0.0, b) }
+        return if adjust { remainder + b } else { remainder }
+    }
+    let quotient = (a - remainder) / b
+    if adjust { quotient -= 1.0 }
+    if quotient == 0.0 { return std.f64.copysign(0.0, a / b) }
+    // The quotient should be integral, up to floating-point roundoff.
+    let lower = quotient.floor()
+    if quotient - lower > 0.5 { lower + 1.0 } else { lower }
+}
+
 priv fn combine(left: Number, right: Number, op: str) -> Number fails { Invalid } {
+    if op == "^" && right.real().abs() > 1000.0 { fail Invalid {} }
     if op != "/" && left is .Integer(a) && right is .Integer(b) { return integer_op(a, b, op)? }
     let a = left.real()
     let b = right.real()
     if b == 0.0 && (op == "/" || op == "//" || op == "%") { fail Invalid {} }
-    if op == "^" && b.abs() > 1000.0 { fail Invalid {} }
     let value = match op {
         "+" => a + b
         "-" => a - b
         "*" => a * b
         "/" => a / b
-        "//" => (a / b).floor()
-        "%" => a - (a / b).floor() * b
+        "//" | "%" => real_divmod(a, b, op)
         "^" => a.pow(b)
         _ => fail Invalid {}
     }

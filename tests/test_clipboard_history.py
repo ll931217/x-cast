@@ -171,6 +171,7 @@ class HistoryTests(unittest.TestCase):
     def test_live_disable_stops_capture_and_all_timers(self):
         h = self.make()
         self.capture()
+        before = self.api.changes
         self.api.config["enabled"] = False
         h.watcher.directoryChanged.emit(self.temp.name)
         self.assertIsNone(h.clipboard)
@@ -179,8 +180,23 @@ class HistoryTests(unittest.TestCase):
         h.reload_timer.timeout.emit()
         self.assertFalse(h.timer.active)
         self.assertFalse(h.reload_timer.active)
+        self.assertEqual(self.api.changes, before + 1)
         self.assertEqual(h.candidates(), [])
+        self.assertEqual(self.api.changes, before + 1)
         self.assertEqual(len(h.rows), 1)
+
+    def test_policy_failure_invalidates_visible_history_until_recovery(self):
+        h = self.make()
+        self.capture()
+        before = self.api.changes
+        with patch.object(module, "invoke", side_effect=RuntimeError("unavailable")):
+            h.refresh()
+            self.assertFalse(h.settings["active"])
+            self.assertEqual(h.candidates(), [])
+            self.assertEqual(self.api.changes, before + 1)
+        h.refresh()
+        self.assertTrue(h.settings["active"])
+        self.assertEqual(self.api.changes, before + 2)
 
     def test_text_privacy_selection_and_no_persistence(self):
         h = self.make()
