@@ -7,94 +7,59 @@ import subprocess
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
 
+try:
+    from native import invoke
+except ModuleNotFoundError:  # Standalone plugin imports from the repository root.
+    from host.native import invoke
+
 
 def valid_id(value):
-    return type(value) is int and 0 < value < 2**63
+    return invoke("windows", {"op": "valid_id", "value": value})
 
 
 def workspace_name(value):
-    return (
-        isinstance(value, str)
-        and 0 < len(value) <= 1024
-        and not any(ord(c) < 32 for c in value)
-    )
+    return invoke("windows", {"op": "workspace_name", "value": value})
 
 
 def parse_snapshot(tree, workspaces):
+    """Flatten Python object graphs for JSON, including shared or cyclic i3 nodes."""
     if not isinstance(tree, dict) or not isinstance(workspaces, list):
         raise TypeError("Invalid i3 tree or workspaces")
-    rows, stack, seen = [], [(tree, "")], set()
+    nodes, stack, seen = [], [(tree, 0)], set()
     while stack:
-        node, workspace = stack.pop()
-        if not isinstance(node, dict):
+        node, parent = stack.pop()
+        if not isinstance(node, dict) or id(node) in seen:
             continue
         if len(seen) > 20000:
             raise ValueError("i3 tree is too large")
-        if id(node) in seen:
-            continue
         seen.add(id(node))
-        if node.get("type") == "workspace" and isinstance(node.get("name"), str):
-            workspace = node["name"]
-        props = node.get("window_properties")
-        props = props if isinstance(props, dict) else {}
-        app = str(
-            props.get("class") or props.get("instance") or node.get("app_id") or ""
+        nodes.append(
+            {
+                "parent": parent,
+                "type": node.get("type"),
+                "name": node.get("name"),
+                "window": node.get("window"),
+                "id": node.get("id"),
+                "window_properties": node.get("window_properties"),
+                "app_id": node.get("app_id"),
+            }
         )
-        title = (
-            node.get("name") if isinstance(node.get("name"), str) else "Untitled window"
-        )
-        own = any(
-            "x-cast" in str(v).lower() or "xcast" in str(v).lower()
-            for v in (
-                app,
-                props.get("instance", ""),
-            )
-        )
-        if valid_id(node.get("window")) and valid_id(node.get("id")) and not own:
-            rows.append(
-                {
-                    "id": "window-" + str(node["id"]),
-                    "title": title,
-                    "subtitle": app + " · " + workspace,
-                    "keywords": ["window", app, workspace],
-                    "category": "i3-windows",
-                    "type_label": "Window",
-                    "data": {"kind": "window", "id": node["id"]},
-                }
-            )
         for key in ("nodes", "floating_nodes"):
             children = node.get(key)
             if isinstance(children, list):
-                stack.extend((child, workspace) for child in reversed(children))
-    for workspace in workspaces:
-        if not isinstance(workspace, dict) or not workspace_name(workspace.get("name")):
-            continue
-        name = workspace["name"]
-        rows.append(
-            {
-                "id": "workspace-" + name,
-                "title": "Workspace " + name,
-                "subtitle": str(workspace.get("output") or "")
-                + (" · focused" if workspace.get("focused") is True else ""),
-                "keywords": ["workspace", name],
-                "category": "i3-workspaces",
-                "type_label": "Workspace",
-                "data": {"kind": "workspace", "name": name},
-            }
-        )
-    return list({row["id"]: row for row in rows}.values())
+                stack.extend((child, len(nodes)) for child in reversed(children))
+    return invoke(
+        "windows", {"op": "snapshot", "nodes": nodes, "workspaces": workspaces}
+    )
 
 
 def focus_command(data):
     if not isinstance(data, dict):
         raise TypeError("Invalid target")
-    if data.get("kind") == "window" and valid_id(data.get("id")):
-        return f"[con_id={data['id']}] focus"
-    if data.get("kind") == "workspace" and workspace_name(data.get("name")):
-        return "workspace --no-auto-back-and-forth " + json.dumps(
-            data["name"], ensure_ascii=False
-        )
-    raise ValueError("Invalid target")
+    command = invoke("windows", {"op": "focus", "data": data})
+    if command is None:
+        raise ValueError("Invalid target")
+    return command
 
 
 def request(executable, *arguments):
@@ -173,40 +138,27 @@ class I3Windows:
             self.api.changed()
 
     def filters(self):
-        if not self.enabled():
-            return []
-        return [
-            {"id": "i3-windows", "title": "i3 Windows"},
-            {"id": "i3-workspaces", "title": "i3 Workspaces"},
-        ]
+        return invoke("windows", {"op": "filters"}) if self.enabled() else []
 
     def actions_for(self, candidate):
-        return [{"id": "focus", "title": "Switch To"}] if self.enabled() else []
+        return invoke("windows", {"op": "actions"}) if self.enabled() else []
 
     def perform(self, candidate, action, ctx):
-        if action != "focus":
-            return None
-        row = next(
-            (
-                r
-                for r in self.rows
-                if r["id"] == candidate.get("id") and r["data"] == candidate.get("data")
-            ),
-            None,
+        outcome = invoke(
+            "windows",
+            {
+                "op": "perform",
+                "action": action,
+                "enabled": self.enabled() and bool(self.executable),
+                "id": candidate.get("id"),
+                "data": candidate.get("data"),
+                "targets": {row["id"]: row["data"] for row in self.rows},
+            },
         )
-        if not self.enabled() or not self.executable or row is None:
-            return {
-                "toast": {
-                    "style": "failure",
-                    "title": "i3 target is no longer available",
-                }
-            }
-        try:
-            command = focus_command(row["data"])
-        except ValueError:
-            return {"toast": {"style": "failure", "title": "Invalid i3 target"}}
-        QTimer.singleShot(50, lambda: self.defer_focus(command, 20))
-        return {"close": True, "visit": True}
+        if outcome and "command" in outcome:
+            command = outcome.pop("command")
+            QTimer.singleShot(50, lambda: self.defer_focus(command, 20))
+        return outcome
 
     def defer_focus(self, command, attempts):
         if not self.enabled():
@@ -220,13 +172,7 @@ class I3Windows:
 
         def work():
             result = request(self.executable, command)
-            return (
-                isinstance(result, list)
-                and bool(result)
-                and all(
-                    isinstance(r, dict) and r.get("success") is True for r in result
-                )
-            )
+            return invoke("windows", {"op": "succeeded", "results": result})
 
         def done(result):
             if result is not True:

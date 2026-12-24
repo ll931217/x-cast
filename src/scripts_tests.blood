@@ -1,0 +1,91 @@
+namespace xcast.scripts
+
+priv const BASE: str = "# @raycast.schemaVersion 1\n# @raycast.title Greet\n"
+priv const PATH: str = "/scripts/my-tools/greet.sh"
+
+test "refresh intervals require whole units and never wrap" {
+    assert refresh(" 10 s ") == .Some(10)
+    assert refresh("5m") == .Some(300)
+    assert refresh("1h") == .Some(3600)
+    assert refresh("2d") == .Some(172800)
+    for value in ["", "9s", "0m", "10S", "+11s", "2.5m", "18446744073709551615d", "10秒"] {
+        assert refresh(value).is_none()
+    }
+}
+
+test "headers accept all comment prefixes and stop after sixty lines" {
+    let text = "// @Raycast.Title First\nREM @raycast.mode silent\n::@raycast.schemaVersion 1\n"
+    for _ in 0..56 { text.push("空\n") }
+    text.push("# @raycast.title Final Title\n# @raycast.title Ignored")
+    let meta = header(text)
+    assert meta.len() == 3
+    assert meta.get("title")? == "Final Title"
+    assert meta.get("mode")? == "silent"
+    assert meta.get("schemaversion")? == "1"
+}
+
+test "argument metadata is normalized and preserves positional defaults" {
+    let body = """
+        # @raycast.mode full-output
+        # @raycast.argument1 {"placeholder":"Name","percentEncoded":true}
+        # @raycast.argument3 {"type":"dropdown","optional":true,"data":["plain",{"title":"Title"},{"title":"Shown","value":"sent"}]}
+        """
+    let .Some(s) = parse(PATH, "$BASE$body") else { assert false; return }
+    assert s.package == "My Tools" && s.mode == "fulloutput"
+    assert s.arguments[1].name == "argument3" && s.arguments[1].placeholder == "Argument 3"
+    assert s.arguments[1].data == ["plain", "Title", "sent"]
+    assert build_args(s.arguments, ["a b&c/猫~"])? == ["a%20b%26c%2F%E7%8C%AB~", ""]
+    let .Err(required) = try build_args(s.arguments, []) else { assert false; return }
+    assert required.message == "Name is required"
+    let .Err(choice) = try build_args(s.arguments, ["X", "Shown"]) else { assert false; return }
+    assert choice.message == "Argument 3 must be one of: plain, Title, sent"
+}
+
+test "invalid metadata and inline arguments are rejected" {
+    assert parse(PATH, BASE).is_none()
+    for spec in ["[]", "null", "{oops", "{} trailing", "{\"data\":[{}]}"] {
+        assert parse(PATH, "${BASE}# @raycast.mode compact\n# @raycast.argument1 $spec").is_none()
+    }
+    let inline = "${BASE}# @raycast.mode inline\n"
+    assert parse(PATH, inline).is_none()
+    inline.push("# @raycast.refreshTime 1m\n")
+    assert parse(PATH, inline).is_some()
+    inline.push("# @raycast.argument1 {}")
+    assert parse(PATH, inline).is_none()
+}
+
+test "action confirmation precedes validation and requires boolean true" {
+    let text = "${BASE}# @raycast.mode silent\n# @raycast.needsConfirmation TRUE\n# @raycast.argument1 {}"
+    let script = request("{\"op\":\"parse\",\"path\":\"x\",\"text\":${std.json.encode(text)}}")?
+    let prefix = "{\"op\":\"perform\",\"script\":$script,\"action\":"
+    assert request("$prefix\"other\"}")? == "null"
+    for flag in ["false", "1", "\"true\"", "null"] {
+        let reply = request("$prefix\"open\",\"confirmed\":$flag,\"values\":[]}")?
+        assert reply == r#"{"prompt":{"kind":"confirmation","title":"Press Enter to run Greet"}}"#
+    }
+    let confirmed = "$prefix\"run\",\"confirmed\":true,\"values\":"
+    assert request("$confirmed[]}")?.contains("Argument 1 is required")
+    assert request("$confirmed[\"A\"]}")? == r#"{"close":true,"visit":true,"args":["A"]}"#
+}
+
+test "rows preserve command data and package filters are sorted and unique" {
+    let body = "${BASE}# @raycast.mode inline\n# @raycast.refreshTime 10s\n# @raycast.icon /x\n# @raycast.description Find me"
+    let .Some(script) = parse(PATH, body) else { assert false; return }
+    let output: Map<str, str> = Map.new()
+    output.insert(PATH.clone(), "Last run")
+    let rows = candidates([move script], output)
+    assert rows[0].icon == "/x" && rows[0].subtitle == "Last run"
+    assert rows[0].data.path == PATH && rows[0].keywords == ["Find me"]
+    let list = filters(["Z", "A", "Z"])
+    assert list.len() == 2 && list[0].id == "A" && list[1].title == "Z"
+}
+
+test "script output strips ANSI and prefers the last nonblank stdout line" {
+    assert last_line("first\rsecond\n\x1b[31m失敗\x1b[0m \r\n\x1b[?25h") == "失敗"
+    assert last_line("plain\x1b[") == "plain\x1b["
+    assert last_line("") == ""
+    assert request(r#"{"op":"result","title":"T","code":3,"stdout":"a","stderr":"b"}"#)? == "\"a\""
+    assert request(r#"{"op":"result","title":"T","code":3,"stdout":" ","stderr":"b"}"#)? == "\"b\""
+    assert request(r#"{"op":"result","title":"T","code":3,"stdout":"","stderr":""}"#)? == "\"T failed (exit 3)\""
+    assert request(r#"{"op":"result","title":"T","timeout":120}"#)? == "\"T timed out after 120s\""
+}
