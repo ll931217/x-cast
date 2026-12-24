@@ -1,0 +1,51 @@
+namespace xcast.ui
+
+// Only desktop entries and windows matched to those entries supply file
+// icons. Plugin icon names are always interpreted in the current GTK theme.
+priv fn file_icon(provider: str, name: str) -> bool {
+    if (provider != "apps" && provider != "i3-windows") || !name.starts_with("/") { return false }
+    let path = name.lower()
+    path.ends_with(".svg") || path.ends_with(".svgz") || path.ends_with(".png") ||
+        path.ends_with(".xpm") || path.ends_with(".ico") || path.ends_with(".webp") ||
+        path.ends_with(".jpg") || path.ends_with(".jpeg")
+}
+
+priv fn themed_icon(widget: u64, name: str) -> u64 needs { Gtk, std.mem.Arena } {
+    if name.is_empty() || name.contains("/") { return 0 }
+    let info = Gtk.lookup_icon(Gtk.icon_theme(), std.ffi.CStr.from_str(name) ?? return 0, 24, 16)
+    if info == 0 { return 0 }
+    defer Gtk.unref(info)
+    if name.ends_with("-symbolic") { Gtk.symbolic(info, Gtk.context(widget), 0, 0) }
+    else { Gtk.load_icon(info, 0) }
+}
+
+priv fn result_icon(widget: u64, item: std.json.Value) -> u64 needs { Gtk, std.mem.Arena } {
+    let provider = field(item, "provider")
+    let name = field(item, "iconName")
+    let buffer = if file_icon(provider, name) {
+        Gtk.load_mark(std.ffi.CStr.from_str(name) ?? c"", 24, 24, 1, 0)
+    } else { themed_icon(widget, name) }
+    if buffer != 0 { return buffer }
+    let fallback = match provider {
+        "apps" => "application-x-executable"
+        "calculator" => "accessories-calculator"
+        "file-search" => "text-x-generic"
+        "web-search" | "quicklinks" => "web-browser"
+        "snippets" | "clipboard-history" => "edit-paste-symbolic"
+        "emoji-picker" => "face-smile-symbolic"
+        "i3-windows" => if field(item, "category") == "i3-workspaces" {
+            "preferences-desktop-display"
+        } else { "focus-windows-symbolic" }
+        _ => "system-run-symbolic"
+    }
+    // A failed fallback clears the old pixbuf, even with no icon loaders.
+    if name == fallback { 0 } else { themed_icon(widget, fallback) }
+}
+
+test "only desktop app and matched i3 icons accept absolute image paths" {
+    assert file_icon("apps", "/opt/Browser/Icon.PNG")
+    assert file_icon("i3-windows", "/usr/share/app.svg")
+    assert !file_icon("apps", "../app.svg")
+    assert !file_icon("native-example", "/tmp/plugin.png")
+    assert !file_icon("i3-windows", "/dev/null")
+}

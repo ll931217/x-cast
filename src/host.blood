@@ -29,6 +29,7 @@ priv struct Launcher {
     pending: Target = Target {}
     notice: xcast.ui.Notice = xcast.ui.Notice {}
     focused: bool = false
+    blur_deadline: u64 = 0
     resume_until: u64 = 0
     prompt_title: str = ""
 }

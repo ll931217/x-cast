@@ -220,27 +220,7 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: 
             let detail = field(item, "subtitle")
             let tag = if !shortcut.is_empty() { shortcut }
                 else if detail.is_empty() { field(item, "typeLabel") } else { detail.replace("\n", " ") }
-            let name = field(item, "iconName")
-            let icon = if !name.is_empty() && !name.contains("/") { name } else { match field(item, "provider") {
-                "calculator" => "accessories-calculator"
-                "file-search" => "text-x-generic"
-                "web-search" | "quicklinks" => "web-browser"
-                "snippets" | "clipboard-history" => "edit-paste-symbolic"
-                "emoji-picker" => "face-smile-symbolic"
-                "i3-windows" => "focus-windows-symbolic"
-                _ => "system-run-symbolic"
-            } }
-            // A theme can be installed without working SVG or PNG loaders.
-            // Supplying a null pixbuf clears the row without GTK trying to
-            // render another, potentially equally unavailable, fallback icon.
-            let info = if !status.root { 0u64 } else {
-                Gtk.lookup_icon(Gtk.icon_theme(), std.ffi.CStr.from_str(icon) ?? c"system-run-symbolic", 24, 16)
-            }
-            let buffer = if info == 0 { 0u64 } else {
-                defer Gtk.unref(info)
-                if icon.ends_with("-symbolic") { Gtk.symbolic(info, Gtk.context(line.icon), 0, 0) }
-                else { Gtk.load_icon(info, 0) }
-            }
+            let buffer = if status.root { result_icon(line.icon, item) } else { 0u64 }
             Gtk.pixbuf(line.icon, buffer)
             if buffer != 0 { Gtk.unref(buffer) }
             Gtk.text(line.title, std.ffi.CStr.from_str(title) ?? c"")

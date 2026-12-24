@@ -120,8 +120,16 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
         return
     }
     app.window.indicate(app.selected, app.results.len())
-    if app.window.active() { app.focused = true }
-    else if app.focused && !flag(app.state.options, "keepVisibleOnFocusLoss") { pause_view(mut app); return }
+    if app.window.active() {
+        app.focused = true
+        app.blur_deadline = 0
+    } else if app.focused && !flag(app.state.options, "keepVisibleOnFocusLoss") {
+        // i3 briefly grabs the keyboard before spawning the toggle client.
+        // Let the IPC request hide this window before treating the grab as a blur.
+        let now = std.sys.Clock.now()
+        if app.blur_deadline == 0 { app.blur_deadline = now + 100_000_000 }
+        if now >= app.blur_deadline { pause_view(mut app); return }
+    }
     let q = app.window.query()
     if app.input != q {
         app.notice = xcast.ui.Notice {}

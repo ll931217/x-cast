@@ -45,16 +45,17 @@ pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
         #readonly { caret-color: transparent; }
         #prompt { padding: 20px 24px; color: $fg; }
         entry selection { color: $bg; background: $accent; }
-        list { padding: 8px 0; }
-        row { min-height: 28px; padding: 8px 24px 8px 21px; border-left: 3px solid transparent;
+        list { margin: 0; padding: 8px 0; border-radius: 0; }
+        list > row { margin: 0; border: none; border-radius: 0; box-shadow: none; background: transparent;
+            min-height: 28px; padding: 8px 24px 8px 21px; border-left: 3px solid transparent;
             color: $fg; transition: background-color 140ms ease-out; }
-        row:hover { background-color: alpha($fg, 0.065); }
-        row:selected { background-color: $selected; border-color: $ink; color: $fg; }
+        list > row:hover { background-color: alpha($fg, 0.065); }
+        list > row:selected { background-color: $selected; border-color: $ink; color: $fg; }
         #detail, #help { color: alpha($fg, 0.66); font-size: ${small}px; }
         #slot, button, #status, #empty-title, #notice, #success {
             font-family: OpenMono, "JetBrains Mono", monospace;
             font-size: ${small}px; font-weight: bold; }
-        #slot { color: alpha($fg, 0.52); min-width: 26px; padding: 2px 0; border-radius: 2px; }
+        #slot { color: alpha($fg, 0.52); min-width: 26px; padding: 2px 0; border-radius: 0; }
         row:selected #slot { color: $bg; background: $accent; }
         progressbar, progressbar trough, progressbar progress {
             min-height: 2px; min-width: 0; padding: 0; margin: 0;
