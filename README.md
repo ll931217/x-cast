@@ -37,13 +37,15 @@ Six themes from `theme.yaml` (the palettes are in `docs/capture.sh`):
 
 ## Install
 
-Needs Python 3.11+, `nc` (netcat-openbsd), `xdg-open` and `notify-send`. Copy uses Qt's native clipboard on both X11 and Wayland.
+Build the CLI with [Blood](https://github.com/anomalyco/blood) 0.0.22 and Clang 16 or newer. The Qt host still needs Python 3.11+, `nc` (netcat-openbsd), `xdg-open` and `notify-send`. Copy uses Qt's native clipboard on both X11 and Wayland.
 
 ```sh
 git clone https://github.com/ll931217/x-cast.git && cd x-cast
 uv sync
+blood build
 bin/x-cast setup i3      # symlink ~/.local/bin/x-cast, bind $mod+d (your old $mod+d line is commented out)
-bin/x-cast doctor        # check the pieces
+bin/x-cast ping          # start the host and wait for a reply
+bin/x-cast doctor        # check the running host and dependencies
 ```
 
 Reload i3, then press `$mod+d`. The host starts on first use and stays running.
@@ -123,8 +125,11 @@ x-cast doctor
 
 ## Develop
 
+The command line lives in `src/cli.blood`. Run `blood build` after changing it or pulling updates. The tracked `bin/x-cast` symlink points to the generated `xcast` executable at the repository root. Keep the executable there so it can find the virtual environment and host scripts when invoked from another directory.
+
 ```sh
-node --test tests/*.test.js   # unit tests for plugin/core
+blood test && blood check && blood lint && blood build
+node --test tests/*.test.js tests/*.test.mjs
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python tests/qml-integration.py  # isolated offscreen Qt; no live desktop needed
 tests/smoke.sh                # live check against the running host (shows and hides the window, never types)

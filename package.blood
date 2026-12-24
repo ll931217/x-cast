@@ -1,0 +1,8 @@
+Package {
+    name: "xcast"
+    src: "src"
+    version: "0.1.0"
+    toolchain: "0.0.22"
+    entry: "xcast.main"
+    ffi: Ffi { symbols: ["execve"] }
+}
