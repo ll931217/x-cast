@@ -1,7 +1,7 @@
 namespace xcast.clips
 
 test "capture filters Unicode, deduplicates and preserves exact copy and confirmation targets" {
-    provide { std.sys.MemFs, GtkClipboard } {
+    provide { std.sys.MemFs, Clipboard } {
         let config = std.json.Value.parse(r#"{"plugins":{"clipboard-history":{"capture":true,"excluded_patterns":["STRASSE"],"max_items":2}}}"#)?
         let h = configure(config)
         assert !capture(mut h, "Straße 123", 10.0)
@@ -21,7 +21,7 @@ test "capture filters Unicode, deduplicates and preserves exact copy and confirm
 }
 
 test "persistence applies exclusions to saved rows and protects corrupt files until confirmed clear" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, GtkClipboard } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, Clipboard } {
         std.sys.Env.Test.set("XDG_DATA_HOME", "/local")
         std.sys.Fs.make_dir_all("/local/x-cast")?
         let file = "/local/x-cast/clipboard-history.json"

@@ -13,97 +13,185 @@ pub extern service GtkClipboard {
     fn head(queue: u64) -> std.ffi.CStr = "g_queue_peek_head"
     fn empty(queue: u64) -> i32 = "g_queue_is_empty"
     fn casefold(text: std.ffi.CStr, len: i64) -> std.ffi.CStr = "g_utf8_casefold"
-    @c_symbol("xcast_owner")
-    fn owner_cb() -> std.ffi.CFn<fn(u64, u64, u64)>
-    @c_symbol("xcast_targets")
-    fn targets_cb() -> std.ffi.CFn<fn(u64, u64, i32, u64)>
-    @c_symbol("xcast_received")
-    fn text_cb() -> std.ffi.CFn<fn(u64, u64, u64)>
 }
 
-@derive(Copy)
 priv struct Watch {
-    clipboard: u64 = 0
-    handler: u64 = 0
+    connection: u64 = 0
+    root: u32 = 0
+    notify: u8 = 0
+    selection: u32 = 0
+    targets: u32 = 0
+    incr: u32 = 0
+    property: u32 = 0
+    window: u32 = 0
+    target: u32 = 0
+    stamp: u32 = 0
+    incremental: bool = false
+    bytes: Vec<u8> = []
 }
 
-// Callbacks can outlive an owner. A per-clipboard generation invalidates
-// in-flight requests when ownership changes or monitoring is disabled.
-priv fn advance(clipboard: u64) -> u64 needs { GtkClipboard } {
-    let token = GtkClipboard.get(clipboard, c"xcast-generation") + 1
-    GtkClipboard.put(clipboard, c"xcast-generation", token)
-    token
+priv fn atom(c: u64, label: std.ffi.CStr) -> u32 needs { Clipboard, std.Unsafe } {
+    let reply = Clipboard.intern_reply(c, Clipboard.intern(c, 0, label.len().to_u16(), label), 0)
+    if reply == 0 { return 0 }
+    defer Clipboard.free(reply)
+    std.ffi.Ptr.from_raw<u32>(reply).read_at(2)
 }
 
-priv fn watch(queue: u64, name: std.ffi.CStr) -> Watch needs { xcast.ui.Gtk, GtkClipboard } {
-    if xcast.ui.Gtk.screen() == 0 { return Watch {} }
-    let clipboard = xcast.ui.Gtk.clipboard(xcast.ui.Gtk.atom(name))
-    if clipboard == 0 { return Watch {} }
-    GtkClipboard.put(clipboard, c"xcast-queue", queue)
-    let handler = xcast.ui.Gtk.connect(clipboard, c"owner-change", GtkClipboard.owner_cb().raw(), queue, 0, 0)
-    Watch { clipboard, handler }
+priv fn watch(name: std.ffi.CStr) -> Watch needs { Clipboard, std.Unsafe } {
+    let c = Clipboard.connect(0, 0)
+    if c == 0 { return Watch {} }
+    if subscribe(c, name) is .Some(w) { return w }
+    Clipboard.disconnect(c)
+    Watch {}
 }
 
-priv fn stop_watch(w: Watch) needs { GtkClipboard } {
-    if w.handler == 0 { return }
-    GtkClipboard.disconnect(w.clipboard, w.handler)
-    let _ = advance(w.clipboard)
-    GtkClipboard.put(w.clipboard, c"xcast-queue", 0)
+priv fn subscribe(c: u64, name: std.ffi.CStr) -> Option<Watch> needs { Clipboard, std.Unsafe } {
+    if Clipboard.error(c) != 0 { return .None }
+    let screens = Clipboard.roots(Clipboard.setup(c))
+    if screens.remaining < 1 || screens.data == 0 { return .None }
+    let root = std.ffi.Ptr.from_raw<u32>(screens.data).read()
+    let extension = Clipboard.extension_reply(c, Clipboard.extension(c, 6, c"XFIXES"), 0)
+    if extension == 0 { return .None }
+    defer Clipboard.free(extension)
+    let notify = std.ffi.Ptr.from_raw<u8>(extension).read_at(10)
+    if notify == 0 { return .None }
+    let version = Clipboard.version_reply(c, Clipboard.version(c, 1, 0), 0)
+    if version == 0 { return .None }
+    Clipboard.free(version)
+    let selection = atom(c, name)
+    let targets = atom(c, c"TARGETS")
+    let incr = atom(c, c"INCR")
+    let property = atom(c, c"XCAST_SELECTION")
+    if selection == 0 || targets == 0 || incr == 0 || property == 0 { return .None }
+    let _ = Clipboard.subscribe(c, root, selection, 7)
+    if Clipboard.flush(c) <= 0 { return .None }
+    .Some(Watch { connection: c, root, notify, selection, targets, incr, property })
 }
 
-@c_fn("xcast_owner")
-pub fn owner(clipboard: u64, _event: u64, _queue: u64) needs { GtkClipboard } {
-    GtkClipboard.targets(clipboard, GtkClipboard.targets_cb().raw(), advance(clipboard))
+priv fn stop_watch(w: Watch) needs { Clipboard } {
+    if w.connection != 0 { Clipboard.disconnect(w.connection) }
 }
 
-@c_fn("xcast_targets")
-pub fn targets(clipboard: u64, atoms: u64, count: i32, token: u64) {
-    provide { GtkClipboard, std.Unsafe } {
-        examine(clipboard, atoms, count, token)
-    }
+// X11 atom names and property payloads are counted bytes, without a NUL.
+priv fn append(mut bytes: Vec<u8>, address: u64, count: u64) needs { std.Unsafe } {
+    let input = std.ffi.Ptr.from_raw<u8>(address)
+    for i in 0..count { bytes.push(input.read_at(i)) }
 }
 
-priv fn examine(clipboard: u64, atoms: u64, count: i32, token: u64) needs { GtkClipboard, std.Unsafe } {
-    if atoms == 0 || count <= 0 || count > 4096 { return }
-    if GtkClipboard.get(clipboard, c"xcast-generation") != token { return }
+priv fn format_name(c: u64, id: u32) -> Option<str> needs { Clipboard, std.Unsafe } {
+    let reply = Clipboard.name_reply(c, Clipboard.name(c, id), 0)
+    if reply == 0 { return .None }
+    defer Clipboard.free(reply)
+    let len = std.ffi.Ptr.from_raw<u16>(reply).read_at(4).to_u64()
+    if len == 0 || len > 1024 || len > std.ffi.Ptr.from_raw<u32>(reply).read_at(1).to_u64() * 4 { return .None }
+    let bytes: Vec<u8> = []
+    append(mut bytes, reply + 32, len)
+    .Some(std.text.from_utf8(bytes) ?? return .None)
+}
+
+// Examine the entire offer before requesting a text target, even when
+// UTF8_STRING was the first format. Unknown or malformed atoms fail closed.
+priv fn choose(c: u64, address: u64, count: u64) -> u32 needs { Clipboard, std.Unsafe } {
+    let ids = std.ffi.Ptr.from_raw<u32>(address)
     let formats: Vec<str> = []
-    // GTK lends exactly count GdkAtom pointers for the duration of this callback.
-    let array = std.ffi.Ptr.from_raw<u64>(atoms)
-    for i in 0..count.to_u64() {
-        let atom = array.read_at(i)
-        if atom == 0 { return }
-        let name = GtkClipboard.name(atom)
-        let format = try name.to_str()
-        GtkClipboard.free(name.as_ptr())
-        let .Ok(value) = move format else { return }
-        formats.push(value)
+    let target = 0u32
+    for i in 0..count {
+        let id = ids.read_at(i)
+        let name = format_name(c, id) ?? return 0
+        if name == "UTF8_STRING" || (target == 0 && (name.lower().starts_with("text/plain") || name == "STRING")) {
+            target = id
+        }
+        formats.push(name)
     }
     let payload = "{\"op\":\"allowed\",\"formats\":${std.json.encode(formats)}}"
-    if xcast.clipboard.request(payload) == "true" {
-        GtkClipboard.read(clipboard, GtkClipboard.text_cb().raw(), token)
+    if xcast.clipboard.request(payload) == "true" { target } else { 0 }
+}
+
+priv fn convert(mut w: Watch, target: u32) needs { Clipboard } {
+    w.target = target
+    if target == 0 { return }
+    let _ = Clipboard.convert(w.connection, w.window, w.selection, target, w.property, w.stamp)
+    let _ = Clipboard.flush(w.connection)
+}
+
+priv fn receive(mut w: Watch, limit: u64) -> Option<str> needs { Clipboard, std.Unsafe } {
+    let c = w.connection
+    let target = w.target
+    w.target = 0
+    let words = if target == w.targets { 4096u32 } else { ((limit + 3) / 4).to_u32() }
+    let reply = Clipboard.property_reply(c, Clipboard.property(c, 1, w.window, w.property, 0, 0, words), 0)
+    if reply == 0 { return .None }
+    defer Clipboard.free(reply)
+    let header = std.ffi.Ptr.from_raw<u32>(reply)
+    let width = std.ffi.Ptr.from_raw<u8>(reply).read_at(1)
+    let kind = header.read_at(2)
+    let count = header.read_at(4).to_u64()
+    let available = header.read_at(1).to_u64() * 4
+    if header.read_at(3) != 0 { return .None }
+    if target == w.targets {
+        if kind == 4 && width == 32 && count <= 4096 && count * 4 <= available {
+            convert(mut w, choose(c, reply + 32, count))
+        }
+        return .None
     }
+    if kind == w.incr && !w.incremental && width == 32 {
+        w.incremental = true
+        w.target = target
+        return .None
+    }
+    if kind != target || width != 8 || count > available || w.bytes.len() + count > limit { return .None }
+    append(mut w.bytes, reply + 32, count)
+    if w.incremental && count > 0 { w.target = target; return .None }
+    let text = try std.text.from_utf8(w.bytes)
+    w.bytes.clear()
+    if text is .Ok(value) { .Some(value) } else { .None }
 }
 
-@c_fn("xcast_received")
-pub fn received(clipboard: u64, ptr: u64, token: u64) needs { GtkClipboard, xcast.ui.Gtk } {
-    if ptr == 0 || GtkClipboard.get(clipboard, c"xcast-generation") != token { return }
-    let queue = GtkClipboard.get(clipboard, c"xcast-queue")
-    if queue != 0 { xcast.ui.Gtk.push(queue, GtkClipboard.duplicate(ptr, 1048577)) }
+// Each owner gets a fresh requestor window. Late replies from a previous
+// selection cannot satisfy requests from the current owner.
+priv fn event(mut w: Watch, ptr: u64, limit: u64) -> Option<str> needs { Clipboard, std.Unsafe } {
+    let e = std.ffi.Ptr.from_raw<u32>(ptr)
+    let kind = std.ffi.Ptr.from_raw<u8>(ptr).read()
+    let c = w.connection
+    if kind == w.notify && e.read_at(3) == w.selection {
+        if w.window != 0 { let _ = Clipboard.destroy(c, w.window) }
+        w.window = 0
+        w.target = 0
+        w.incremental = false
+        w.bytes.clear()
+        if e.read_at(2) == 0 { return .None }
+        w.window = Clipboard.id(c)
+        w.stamp = e.read_at(4)
+        // InputOnly, with PropertyChange events for incremental transfers.
+        let _ = Clipboard.create(c, 0, w.window, w.root, 0, 0, 1, 1, 0, 2, 0, 2048, [4194304u32])
+        convert(mut w, w.targets)
+    } else if w.target != 0 && (kind & 127) == 31 && e.read_at(2) == w.window && e.read_at(3) == w.selection &&
+        e.read_at(4) == w.target && e.read_at(5) == w.property && !w.incremental {
+        return receive(mut w, limit)
+    } else if w.target != 0 && kind == 28 && e.read_at(1) == w.window && e.read_at(2) == w.property &&
+        e.read_at(4) & 255 == 0 && w.incremental {
+        return receive(mut w, limit)
+    }
+    .None
 }
 
-priv fn next(queue: u64) -> Option<str> needs { GtkClipboard, xcast.ui.Gtk } {
-    if queue == 0 || GtkClipboard.empty(queue) != 0 { return .None }
-    let value = GtkClipboard.head(queue).to_str() ?? ""
-    GtkClipboard.free(xcast.ui.Gtk.pop(queue))
-    .Some(value)
+priv fn next(mut w: Watch, limit: u64) -> Option<str> needs { Clipboard, std.Unsafe } {
+    if w.connection == 0 { return .None }
+    for _ in 0..32 {
+        let ptr = Clipboard.poll(w.connection)
+        if ptr == 0 { break }
+        defer Clipboard.free(ptr)
+        if event(mut w, ptr, limit) is .Some(text) { return .Some(text) }
+    }
+    .None
 }
 
-priv fn folded(text: str) -> str needs { GtkClipboard } {
+priv fn folded(text: str) -> str needs { Clipboard } {
     provide { std.mem.Arena } {
         let input = std.ffi.CStr.from_str(text) ?? return ""
-        let ptr = GtkClipboard.casefold(input, -1)
+        let ptr = Clipboard.casefold(input, -1)
         let result = ptr.to_str() ?? ""
-        GtkClipboard.free(ptr.as_ptr())
+        Clipboard.release(ptr.as_ptr())
         result
     }
 }

@@ -49,7 +49,7 @@ priv fn save(mut h: History) needs { std.sys.Fs } {
     h.error = ""
 }
 
-priv fn parse_rows(mut h: History, data: str, now: f64) -> Vec<Entry> needs { GtkClipboard } fails { std.json.Bad } {
+priv fn parse_rows(mut h: History, data: str, now: f64) -> Vec<Entry> needs { Clipboard } fails { std.json.Bad } {
     let cursor = std.json.Cursor.new(data)
     let rows = h.rows.clone()
     let limit = field(h.settings, "max_items").as_u64() ?? 100
@@ -71,7 +71,7 @@ priv fn parse_rows(mut h: History, data: str, now: f64) -> Vec<Entry> needs { Gt
     bounded(h.settings, rows, now)
 }
 
-priv fn read(mut h: History, now: f64) -> bool needs { std.sys.Fs, GtkClipboard } {
+priv fn read(mut h: History, now: f64) -> bool needs { std.sys.Fs, Clipboard } {
     if h.path.is_empty() { return false }
     if !(std.sys.Fs.exists(h.path) ?? return false) { return true }
     let stat = std.sys.Fs.stat(h.path) ?? return false
@@ -83,7 +83,7 @@ priv fn read(mut h: History, now: f64) -> bool needs { std.sys.Fs, GtkClipboard 
     true
 }
 
-priv fn restore(mut h: History) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, GtkClipboard } {
+priv fn restore(mut h: History) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Clipboard } {
     h.path = path()
     if !read(mut h, seconds()) {
         h.blocked = true
@@ -95,7 +95,7 @@ priv fn restore(mut h: History) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
 
 // Stop the old watchers first, even when a reload disables capture. Preserve
 // in-memory rows while hidden and reapply changed exclusions on reactivation.
-pub fn reconfigure(mut h: History, config: std.json.Value) needs { xcast.ui.Gtk, GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+pub fn reconfigure(mut h: History, config: std.json.Value) needs { Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     stop(mut h)
     let next = load(config)
     if !next.active {

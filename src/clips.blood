@@ -15,7 +15,6 @@ pub struct History {
     patterns: Vec<str> = []
     max_item: u64 = 0
     rows: Vec<Entry> = []
-    queue: u64 = 0
     regular: Watch = Watch {}
     primary: Watch = Watch {}
     path: str = ""
@@ -36,7 +35,7 @@ priv fn seconds() -> f64 needs { std.sys.Clock } {
     std.sys.Clock.wall().ns.to_f64() / 1000000000.0
 }
 
-priv fn configure(config: std.json.Value) -> History needs { GtkClipboard } {
+priv fn configure(config: std.json.Value) -> History needs { Clipboard } {
     let raw = field(field(config, "plugins"), ID)
     let settings = policy("{\"op\":\"settings\",\"raw\":${raw.encode()}}")
     if field(settings, "errors").len() > 0 { return History { error: "Invalid clipboard settings. Capture paused." } }
@@ -49,36 +48,30 @@ priv fn configure(config: std.json.Value) -> History needs { GtkClipboard } {
     History { active: true, settings, max_item, patterns }
 }
 
-pub fn load(config: std.json.Value) -> History needs { xcast.ui.Gtk, GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+pub fn load(config: std.json.Value) -> History needs { Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let h = configure(config)
     if !h.active { return h }
-    h.queue = xcast.ui.Gtk.queue()
-    h.regular = watch(h.queue, c"CLIPBOARD")
-    if h.regular.handler == 0 {
+    h.regular = watch(c"CLIPBOARD")
+    if h.regular.connection == 0 {
         stop(mut h)
-        h.error = "No GTK clipboard available"
+        h.error = "X11 clipboard monitoring unavailable"
         return h
     }
-    if field(h.settings, "selection").as_bool() == .Some(true) { h.primary = watch(h.queue, c"PRIMARY") }
+    if field(h.settings, "selection").as_bool() == .Some(true) { h.primary = watch(c"PRIMARY") }
     h.serial = std.sys.Clock.wall().ns.to_u64()
     h.check_at = std.sys.Clock.now() + 60000000000
     if field(h.settings, "persist").as_bool() == .Some(true) { restore(mut h) }
     h
 }
 
-pub fn stop(mut h: History) needs { xcast.ui.Gtk, GtkClipboard } {
+pub fn stop(mut h: History) needs { Clipboard } {
     if !h.active { return }
     stop_watch(h.regular)
     stop_watch(h.primary)
-    if h.queue != 0 {
-        while GtkClipboard.empty(h.queue) == 0 { GtkClipboard.free(xcast.ui.Gtk.pop(h.queue)) }
-        GtkClipboard.destroy(h.queue)
-        h.queue = 0
-    }
     h.active = false
 }
 
-priv fn admissible(h: History, value: str) -> bool needs { GtkClipboard } {
+priv fn admissible(h: History, value: str) -> bool needs { Clipboard } {
     if !h.active || value.len() > h.max_item || value.trim().is_empty() || value.contains("\0") { return false }
     if h.patterns.is_empty() { return true }
     let lower = folded(value)
@@ -103,7 +96,7 @@ priv fn bounded(settings: std.json.Value, rows: Vec<Entry>, now: f64) -> Vec<Ent
     result
 }
 
-priv fn capture(mut h: History, value: str, now: f64) -> bool needs { GtkClipboard } {
+priv fn capture(mut h: History, value: str, now: f64) -> bool needs { Clipboard } {
     if !h.active { return false }
     let own = value == h.copying
     h.copying = ""
@@ -117,10 +110,13 @@ priv fn capture(mut h: History, value: str, now: f64) -> bool needs { GtkClipboa
     true
 }
 
-pub fn poll(mut h: History) -> bool needs { xcast.ui.Gtk, GtkClipboard, std.sys.Fs, std.sys.Clock } {
+pub fn poll(mut h: History) -> bool needs { Clipboard, std.Unsafe, std.sys.Fs, std.sys.Clock } {
     if !h.active { return false }
     let dirty = false
-    while next(h.queue) is .Some(value) {
+    if next(mut h.regular, h.max_item) is .Some(value) {
+        if capture(mut h, value, seconds()) { dirty = true }
+    }
+    if next(mut h.primary, h.max_item) is .Some(value) {
         if capture(mut h, value, seconds()) { dirty = true }
     }
     let clock = std.sys.Clock.now()

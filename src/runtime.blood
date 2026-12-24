@@ -70,7 +70,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
     sync_clips(mut app)
 }
 
-priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
         app.state = xcast.store.load()
@@ -143,7 +143,7 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
     }
 }
 
-priv fn host(p: Paths) -> u8 needs { xcast.clips.GtkClipboard, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let dir = std.path.parent(p.binary) ?? "."
     let .Some(window) = xcast.ui.open("$dir/assets") else { fail Problem { message: "Cannot connect to the desktop display" } }
     let .Some(server) = xcast.ipc.listen(p.socket) else { fail Problem { message: "Cannot listen on ${p.socket}" } }
