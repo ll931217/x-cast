@@ -1,12 +1,18 @@
 """~/.config/x-cast/config.yaml and theme.yaml, parsed once and re-sent to QML on every save."""
+
+import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal
+from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal, Slot
+
+if __package__:
+    from . import themes
+else:
+    import themes
 
 CONFIG_EXAMPLE = """\
 # x-cast options. Every key is optional; delete a line to get its default back.
@@ -89,7 +95,7 @@ def camelize(value):
     return value
 
 
-def load(path, previous):
+def load(path, previous, convert=camelize):
     """Parsed mapping, {} when the file is absent or empty, `previous` when it is unreadable."""
     try:
         text = path.read_text(encoding="utf-8")
@@ -106,50 +112,18 @@ def load(path, previous):
     if data is None:
         return {}
     if not isinstance(data, dict):
-        print(f"x-cast: ignoring {path}, the top level must be a mapping", file=sys.stderr)
+        print(
+            f"x-cast: ignoring {path}, the top level must be a mapping", file=sys.stderr
+        )
         return previous
-    return camelize(data)
+    return convert(data)
 
 
-HEX = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-
-
-def alacritty_path(theme):
-    value = theme.get("fromAlacritty")
-    return Path(value).expanduser() if isinstance(value, str) and value else None
-
-
-def alacritty_colors(path):
-    """x-cast colors derived from an Alacritty theme: [D] cursor is the accent, selection the highlight."""
-    try:
-        toml = tomllib.loads(path.read_text(encoding="utf-8")).get("colors", {})
-    except (OSError, tomllib.TOMLDecodeError) as e:
-        print("x-cast: cannot use Alacritty theme %s: %s" % (path, e), file=sys.stderr)
-        return {}
-    def pick(*keys):
-        node = toml
-        for key in keys:
-            node = node.get(key, {}) if isinstance(node, dict) else {}
-        return node if isinstance(node, str) and HEX.match(node) else None
-    derived = {
-        "background": pick("primary", "background"),
-        "text": pick("primary", "foreground"),
-        "selectedText": pick("cursor", "cursor") or pick("normal", "blue"),
-        "selectedBackground": pick("selection", "background"),
-        "border": pick("cursor", "cursor") or pick("normal", "black"),  # [D] the accent outlines the card
-        "error": pick("normal", "red"),
-    }
-    return {k: v for k, v in derived.items() if v}
-
-
-def resolve_theme(theme):
-    """theme.yaml with `from_alacritty` expanded; explicit `colors` override the imported ones."""
-    path = alacritty_path(theme)
-    if path is None:
-        return theme
-    colors = alacritty_colors(path)
-    colors.update(theme.get("colors") or {})
-    return {**theme, "colors": colors}
+# Preserve existing imports/callers while keeping theme logic usable without Qt.
+HEX = themes.HEX
+alacritty_path = themes.alacritty_path
+alacritty_colors = themes.alacritty_colors
+resolve_theme = themes.resolve_theme
 
 
 def write_examples(directory):
@@ -169,7 +143,7 @@ class HostConfig(QObject):
         self._dir = config_dir()
         write_examples(self._dir)
         self._config = load(self._dir / "config.yaml", {})
-        self._raw_theme = load(self._dir / "theme.yaml", {})
+        self._raw_theme = load(self._dir / "theme.yaml", {}, themes.to_public)
         self._theme = resolve_theme(self._raw_theme)
         self._watcher = QFileSystemWatcher(self)
         self._debounce = QTimer(self)
@@ -194,15 +168,59 @@ class HostConfig(QObject):
 
     def _reload(self):
         config = load(self._dir / "config.yaml", self._config)
-        self._raw_theme = load(self._dir / "theme.yaml", self._raw_theme)
+        raw_theme = load(self._dir / "theme.yaml", self._raw_theme, themes.to_public)
+        raw_changed = raw_theme != self._raw_theme
+        self._raw_theme = raw_theme
         theme = resolve_theme(self._raw_theme)
         if config != self._config:
             self._config = config
             self.configChanged.emit()
-        if theme != self._theme:
+        if theme != self._theme or raw_changed:
             self._theme = theme
             self.themeChanged.emit()
         self._rewatch()
+
+    @Slot(result=str)
+    def getThemeSettings(self):
+        try:
+            raw, revision = themes.read_theme(self._dir / "theme.yaml")
+            return json.dumps(
+                {"ok": True, "data": themes.settings(raw, revision, resolve_theme)}
+            )
+        except (OSError, ValueError, TypeError) as e:
+            return json.dumps({"ok": False, "error": str(e)})
+
+    def _prepare_theme_settings(self, request_json):
+        request = themes.parse_request(request_json)
+        path = self._dir / "theme.yaml"
+        raw, revision = themes.read_theme(path)
+        if revision != request["revision"]:
+            raise ValueError(
+                "Theme revision conflict: theme.yaml changed; refresh settings before saving"
+            )
+        updated = themes.apply_request(raw, request)
+        data = themes.settings(updated, revision, resolve_theme)
+        # Resolve and serialize before any write: failures leave file and state intact.
+        json.dumps(data)
+        return path, updated, data
+
+    @Slot(str, result=str)
+    def previewThemeSettings(self, request_json):
+        try:
+            _path, _updated, data = self._prepare_theme_settings(request_json)
+            return json.dumps({"ok": True, "data": data})
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+            return json.dumps({"ok": False, "error": str(e)})
+
+    @Slot(str, result=str)
+    def updateThemeSettings(self, request_json):
+        try:
+            path, updated, data = self._prepare_theme_settings(request_json)
+            data["revision"] = themes.write_theme(path, updated, data["revision"])
+            self._reload()
+            return json.dumps({"ok": True, "data": data})
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+            return json.dumps({"ok": False, "error": str(e)})
 
     config = Property("QVariantMap", lambda s: s._config, notify=configChanged)
     theme = Property("QVariantMap", lambda s: s._theme, notify=themeChanged)
