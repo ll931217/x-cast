@@ -1,0 +1,46 @@
+namespace xcast.convert
+
+// Source parsers can return only data and a closed set of string operations.
+// The emitter never accepts a fragment of code from an extension.
+pub struct Part {
+    text: str = ""
+    arg: str = ""
+    ops: Vec<str> = []
+}
+
+pub struct Effect {
+    title: str = ""
+    copy: Vec<Part> = []
+    url: Vec<Part> = []
+    hud: Vec<Part> = []
+}
+
+pub struct Item {
+    title: str = ""
+    subtitle: str = ""
+    keywords: Vec<str> = []
+    actions: Vec<Effect> = []
+}
+
+pub struct Port {
+    items: Vec<Item> = []
+    reason: str = ""
+}
+
+priv struct Spec {
+    name: str
+    id: str
+    title: str
+    mode: str
+    subtitle: str
+    keywords: Vec<str>
+    args: Vec<str>
+    arguments: std.json.Value
+}
+
+priv struct Entry {
+    spec: Spec
+    port: Port
+}
+
+pub struct Rejected { message: str }

@@ -1,0 +1,100 @@
+namespace xcast.convert
+
+priv fn property(value: std.json.Value, name: str) -> str {
+    (value.get(name) ?? .Null).as_str() ?? ""
+}
+
+priv fn extension_api(manifest: std.json.Value, source: str) -> str fails { Rejected } {
+    let deps = manifest.get("dependencies") ?? .Null
+    let dev = manifest.get("devDependencies") ?? .Null
+    let schema = property(manifest, "$$schema").lower()
+    let found = ""
+    for api in ["@raycast/api", "@vicinae/api"] {
+        let platform = if api == "@raycast/api" { "raycast" } else { "vicinae" }
+        if source.contains(api) || deps.get_view(api).is_some() || dev.get_view(api).is_some() || schema.contains(platform) {
+            if !found.is_empty() { fail Rejected { message: "ambiguous Raycast and Vicinae APIs" } }
+            found = api.clone()
+        }
+    }
+    if found.is_empty() { fail Rejected { message: "no @raycast/api or @vicinae/api import or dependency" } }
+    found
+}
+
+priv fn command_name(raw: str) -> str fails { Rejected } {
+    let invalid = Rejected { message: "expected a command name of 1–64 ASCII letters, digits, hyphens or underscores" }
+    if raw.is_empty() || raw.len() > 64 { fail invalid }
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c != '-' && c != '_' && !std.text.is_ascii_alpha(c) && !std.text.is_ascii_digit(c) { fail invalid }
+    }
+    std.text.ascii_lower_str(raw)
+}
+
+@derive(std.Json)
+priv struct Parameter {
+    name: str
+    placeholder: str
+    r#type: str
+    optional: bool
+    data: Vec<str>
+}
+
+priv fn parameter(raw: std.json.Value) -> Parameter fails { Rejected } {
+    let name = property(raw, "name")
+    let kind = property(raw, "type")
+    if name.trim().is_empty() || name.len() > 128 { fail Rejected { message: "invalid argument name" } }
+    if kind != "text" && kind != "password" && kind != "dropdown" {
+        fail Rejected { message: "only text, password and dropdown arguments are supported" }
+    }
+    let required = (raw.get("required") ?? .Bool(false)).as_bool() ?? fail Rejected { message: "argument required must be boolean" }
+    let options: Vec<str> = []
+    if kind == "dropdown" {
+        let choices = raw.get("data") ?? .Null
+        let bad = Rejected { message: "dropdown requires distinct nonempty string values" }
+        if !choices.is_array() || choices.len() == 0 || choices.len() > 256 { fail bad }
+        for i in 0..choices.len() {
+            let item = choices.at_view(i) ?? fail bad
+            let value = item.as_str() ?? property(item, "value")
+            if value.trim().is_empty() || options.contains(value) { fail bad }
+            options.push(value)
+        }
+    }
+    Parameter { name, placeholder: property(raw, "placeholder"), r#type: kind, optional: !required, data: options }
+}
+
+priv fn command_spec(raw: std.json.Value, extension: str) -> Spec fails { Rejected } {
+    let name = property(raw, "name")
+    let id = command_name(name)?
+    let title = property(raw, "title").trim()
+    if title.is_empty() { fail Rejected { message: "missing command title" } }
+    let mode = property(raw, "mode")
+    if mode != "no-view" && mode != "view" { fail Rejected { message: "expected mode no-view or view" } }
+    if raw.get_view("interval").is_some() { fail Rejected { message: "scheduled commands require a manual port" } }
+    let arguments = raw.get("arguments") ?? std.json.Value.parse("[]") ?? .Null
+    if !arguments.is_array() || arguments.len() > 3 { fail Rejected { message: "expected up to three arguments" } }
+    let args: Vec<str> = []
+    let params: Vec<Parameter> = []
+    for i in 0..arguments.len() {
+        let input = parameter(arguments.at(i) ?? .Null)?
+        if args.contains(input.name) { fail Rejected { message: "duplicate argument name" } }
+        args.push(input.name.clone())
+        params.push(input)
+    }
+    let keywords = std.json.decode<Vec<str>>((raw.get("keywords") ?? .Null).encode()) ?? []
+    let subtitle = property(raw, "subtitle")
+    Spec {
+        name, id, title, mode, args, keywords
+        subtitle: if subtitle.is_empty() { extension.clone() } else { subtitle }
+        arguments: std.json.Value.parse(std.json.encode(params)) ?? .Null
+    }
+}
+
+test "manifest keeps positional parameters and dropdown values in SDK order" {
+    let raw = std.json.Value.parse(r#"{"name":"Find-It","mode":"no-view","title":"Find","arguments":[{"name":"q","type":"text","required":true},{"name":"lang","type":"dropdown","data":[{"title":"English","value":"en"}]}]}"#)?
+    let spec = command_spec(raw, "Search")?
+    assert spec.id == "find-it" && spec.args == ["q", "lang"]
+    assert spec.arguments.at(0)?.get("optional")?.as_bool() == .Some(false)
+    assert spec.arguments.at(1)?.get("data")?.encode() == r#"["en"]"#
+    assert (try command_name("../run")).is_err()
+    assert (try parameter(std.json.Value.parse(r#"{"type":"dropdown","name":"a"}"#)?)).is_err()
+}
