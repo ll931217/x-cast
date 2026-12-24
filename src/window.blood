@@ -38,10 +38,32 @@ priv fn row(list: u64) -> Row needs { Gtk } {
     Row { box, title, detail, icon }
 }
 
-pub fn open() -> Option<Window> needs { Gtk } {
+// Register on this process's Fontconfig configuration before GTK starts Pango.
+priv fn fonts(assets: str) needs { Gtk } {
+    let config = Gtk.font_config()
+    if config == 0 { return }
+    provide { std.mem.Arena } {
+        for file in ["anton.ttf", "openmono-kinky-400.ttf", "openmono-brand-700.ttf"] {
+            let path = std.ffi.CStr.from_str("$assets/fonts/$file") ?? continue
+            let _ = Gtk.add_font(config, path)
+        }
+    }
+}
+
+priv fn mark(assets: str, size: i32) -> u64 needs { Gtk } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str("$assets/x-cast.svg") ?? return 0
+        Gtk.load_mark(path, size, size, 1, 0)
+    }
+}
+
+pub fn open(assets: str) -> Option<Window> needs { Gtk } {
+    fonts(assets)
     Gtk.name(c"x-cast")
     if Gtk.init(0, 0) == 0 { return .None }
     let frame = Gtk.window(0)
+    let icon = mark(assets, 48)
+    if icon != 0 { Gtk.window_icon(frame, icon); Gtk.unref(icon) }
     Gtk.title(frame, c"x-cast")
     Gtk.wm(frame, c"x-cast", c"x-cast")
     Gtk.decorated(frame, 0)

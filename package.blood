@@ -5,8 +5,8 @@ Package {
     toolchain: "0.0.22"
     entry: "xcast.main"
     ffi: Ffi {
-        symbols: ["gtk_*", "gdk_*", "g_*", "xcast_*"]
-        linux: Link { libs: ["gtk-3", "gdk-3", "glib-2.0", "gobject-2.0"] }
+        symbols: ["gtk_*", "gdk_*", "g_*", "xcast_*", "FcConfigGetCurrent", "FcConfigAppFontAddFile"]
+        linux: Link { libs: ["gtk-3", "gdk-3", "glib-2.0", "gobject-2.0", "fontconfig", "gdk_pixbuf-2.0"] }
     }
     deps: [Dep { name: "yaml", source: .Blood }]
 }

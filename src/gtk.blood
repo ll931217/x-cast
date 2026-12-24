@@ -9,6 +9,10 @@ priv struct Word { value: u32 = 0 }
 priv struct Area { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 }
 
 pub extern service Gtk {
+    fn font_config() -> u64 = "FcConfigGetCurrent"
+    fn add_font(config: u64, path: std.ffi.CStr) -> i32 = "FcConfigAppFontAddFile"
+    fn load_mark(path: std.ffi.CStr, width: i32, height: i32, aspect: i32, error: u64) -> u64 = "gdk_pixbuf_new_from_file_at_scale"
+    fn window_icon(frame: u64, buffer: u64) = "gtk_window_set_icon"
     fn display() -> u64 = "gdk_display_get_default"
     fn x11() -> u64 = "gdk_x11_display_get_type"
     fn instance(display: u64, kind: u64) -> i32 = "g_type_check_instance_is_a"

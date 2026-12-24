@@ -96,7 +96,8 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
 }
 
 priv fn host(p: Paths) -> u8 needs { xcast.clips.GtkClipboard, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
-    let .Some(window) = xcast.ui.open() else { fail Problem { message: "Cannot connect to the desktop display" } }
+    let dir = std.path.parent(p.binary) ?? "."
+    let .Some(window) = xcast.ui.open("$dir/assets") else { fail Problem { message: "Cannot connect to the desktop display" } }
     let .Some(server) = xcast.ipc.listen(p.socket) else { fail Problem { message: "Cannot listen on ${p.socket}" } }
     defer xcast.ipc.close(move server)
     let state = xcast.store.load()
