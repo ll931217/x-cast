@@ -105,7 +105,7 @@ priv fn expand(data: std.json.Value, args: Vec<str>, action: str, link: bool) ->
     parse("{\"url\":${result.encode()},\"close\":true,\"visit\":true}")
 }
 
-priv fn application(candidate: std.json.Value, action: str) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn application(candidate: std.json.Value, action: str) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let id = text(candidate, "appId")
     let title = field(candidate, "title").encode()
     let input = "{\"op\":\"appPerform\",\"action\":${std.json.encode(action)},\"id\":${std.json.encode(id)},\"title\":$title}"
@@ -132,7 +132,7 @@ priv fn application(candidate: std.json.Value, action: str) -> std.json.Value ne
     failure("Could not launch application")
 }
 
-priv fn dispatch(candidate: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn dispatch(candidate: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let allowed = false
     for item in actions(candidate) {
         if text(item, "id") == action { allowed = true }
@@ -162,10 +162,10 @@ priv fn dispatch(candidate: std.json.Value, action: str, args: Vec<str>, query: 
     }
 }
 
-pub fn perform(candidate: std.json.Value, action: str, args: Vec<str>, query: str) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn perform(candidate: std.json.Value, action: str, args: Vec<str>, query: str) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
     dispatch(candidate, action, args, query, false)
 }
 
-pub fn perform_confirmed(candidate: std.json.Value, action: str, args: Vec<str>, query: str) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn perform_confirmed(candidate: std.json.Value, action: str, args: Vec<str>, query: str) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
     dispatch(candidate, action, args, query, true)
 }

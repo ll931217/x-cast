@@ -2,7 +2,7 @@ namespace xcast.catalog
 
 // Pass arguments through a private pipe. The worker owns the timeout and
 // notification so long-running script commands never block the launcher.
-priv fn spawn(cmd: std.sys.Command, payload: str) -> bool needs { xcast.ui.Gtk, std.sys.Process } {
+priv fn spawn(cmd: std.sys.Command, payload: str) -> bool needs { xcast.ui.Desktop, std.sys.Process } {
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: if payload.is_empty() { .Null } else { .Pipe }
         stdout: .Null, stderr: .Null, detached: true
@@ -17,7 +17,7 @@ priv fn spawn(cmd: std.sys.Command, payload: str) -> bool needs { xcast.ui.Gtk, 
         }
     }
     match std.sys.IoChild.detach(move child) {
-        .Ok(pid) => { xcast.ui.watch(pid); true }
+        .Ok(pid) => { xcast.ui.track_child(pid); true }
         .Err(e) => {
             let std.sys.IoDetachError { child: handle, .. } = move e
             std.sys.IoChild.abort(move handle)
@@ -34,7 +34,7 @@ priv fn script_at(path: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env }
     parse(xcast.scripts.request(input) ?? "null")
 }
 
-priv fn start_script(script: std.json.Value, args: std.json.Value, inline: bool) -> bool needs { xcast.ui.Gtk, std.sys.Process } {
+priv fn start_script(script: std.json.Value, args: std.json.Value, inline: bool) -> bool needs { xcast.ui.Desktop, std.sys.Process } {
     let cmd = std.sys.command(std.sys.Process.self_path() ?? return false)
     cmd.args = ["script-worker"]
     cmd.timeout_ns = 2_000_000_000
@@ -55,7 +55,7 @@ priv fn due(script: std.json.Value, cache: str) -> bool needs { std.sys.Fs, std.
     now < stat.modified.ns || (now - stat.modified.ns) / 1_000_000_000 >= interval
 }
 
-priv fn scripts(prefs: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Gtk, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+priv fn scripts(prefs: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Desktop, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     let dirs = std.json.decode<Vec<str>>(field(prefs, "directories").encode()) ?? []
     if dirs.is_empty() {
         let home = env("HOME", "")
@@ -136,7 +136,7 @@ pub fn worker() needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env,
     }
 }
 
-priv fn script_action(id: str, script: std.json.Value, args: Vec<str>, confirmed: bool) -> std.json.Value needs { xcast.ui.Gtk, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn script_action(id: str, script: std.json.Value, args: Vec<str>, confirmed: bool) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if id != text(script, "path") || script_at(id) != script { return failure("Script changed; search again") }
     let input = "{\"op\":\"perform\",\"action\":\"run\",\"script\":${script.encode()},\"values\":${std.json.encode(args)},\"confirmed\":$confirmed}"
     let result = parse(xcast.scripts.request(input) ?? "null")

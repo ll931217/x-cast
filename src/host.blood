@@ -109,7 +109,7 @@ priv fn launch_url(url: str) -> bool needs { std.sys.Process, xcast.ui.Desktop }
     }
 }
 
-priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop } fails { Problem } {
+priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
     let id = text(target.item, "id")
     if field(field(app.state.commands, id), "enabled").as_bool() == .Some(false) { fail Problem { message: "Command is disabled" } }
     let options = menu(target.item)
@@ -154,7 +154,7 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     public_result.finish()
 }
 
-priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop } fails { Problem } {
+priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
     let target = lookup(app, data)?
     for key in ["action", "continuation"] {
         if data.get_view(key) is .Some(value) && !value.is_str() {
@@ -181,7 +181,7 @@ priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Val
     execute_target(mut app, move target, confirmed)?
 }
 
-priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop } fails { Problem } {
+priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
     let link = json(xcast.links.request("{\"op\":\"parse\",\"args\":[${std.json.encode(url)}]}"))
     if link.is_null() { return json(r#"{"unsupported":true}"#) }
     let pool = app.items.filter { item => field(field(app.state.commands, text(item, "id")), "enabled").as_bool() != .Some(false) }
@@ -191,7 +191,7 @@ priv fn open_ray(mut app: Launcher, url: str) -> std.json.Value needs { std.sys.
     perform_request(mut app, request)?
 }
 
-priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk, xcast.ui.Desktop } fails { Problem } {
+priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
     let session = text(data, "session")
     match method {
         "system.healthPing" => .Null
