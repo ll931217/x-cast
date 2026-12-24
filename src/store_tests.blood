@@ -95,6 +95,22 @@ test "visits persist both ranking and distinct history while reset clears only t
     }
 }
 
+test "a fresh theme uses Blood and an explicit Tokyo Night choice survives reload" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Env.Test.set("X_CAST_CONFIG_DIR", "/cfg")
+        let state = load()
+        assert text(field(state.theme, "colors"), "background") == "#0a0a0a"
+        assert text(field(state.theme, "font"), "family") == "OpenMono Kinky"
+        assert field(field(state.theme, "font"), "body").as_i64() == .Some(15)
+        let result = field(call(mut state, "settings.getThemeSettings", .Null, []), "data")
+        assert text(result, "preset") == "blood"
+        let request = change(change(empty(), "preset", .Str("tokyo-night")), "revision", field(result, "revision"))
+        assert field(call(mut state, "settings.updateThemeSettings", request, []), "ok") == .Bool(true)
+        assert text(field(load().theme, "colors"), "background") == "#1a1b26"
+    }
+}
+
 test "theme preview is isolated and stale revisions cannot overwrite a symlink target" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
         std.sys.Env.Test.set("HOME", "/h")

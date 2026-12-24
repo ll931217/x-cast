@@ -170,16 +170,18 @@ priv const THEME_EXAMPLE: str = """
     # Anything under `colors:` below still wins over the imported value.
     # from_alacritty: ~/.config/alacritty/amp.toml
 
-    colors:
-      background: "#1a1b26"
-      text: "#c0caf5"
-      selected_text: "#7aa2f7"        # caret and selected text
-      selected_background: "#2a2e45"
-      border: "#3b4261"
-      error: "#e06c75"
+    # Blood defaults. Uncomment a section and the values you want to override.
+    # colors:
+    #   background: "#0a0a0a"
+    #   text: "#ffffff"
+    #   selected_text: "#ff465a"     # caret and action stamps
+    #   selected_background: "#281216"
+    #   border: "#303030"
+    #   error: "#ff6170"
 
-    font:
-      body: 14
+    # font:
+    #   family: OpenMono Kinky
+    #   body: 15
     """
 
 priv fn example(path: str, contents: str) -> bool needs { std.sys.Fs } {

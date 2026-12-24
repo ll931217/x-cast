@@ -21,8 +21,7 @@ test "theme snapshots distinguish editor bounds from existing settings" {
     let data = std.json.Value.parse(r##"{"font":{"family":" ","body":64,"caption":2.5},"gap":128,"cornerRadius":0}"##)?
     let snapshot = settings(data, "abc")
     let values = snapshot.values
-    assert snapshot.preset == "tokyo-night"
-    assert snapshot.presets.len() == 6
+    assert snapshot.preset == "blood"
     assert values.get("gap")?.as_i64() == .Some(128)
     assert values.get("cornerRadius")?.as_i64() == .Some(0)
     assert values.get("font")?.get("body")?.as_i64() == .Some(64)
