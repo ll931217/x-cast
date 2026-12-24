@@ -1,0 +1,101 @@
+namespace xcast.rayconfig
+
+pub struct Error { pub message: str }
+
+@derive(std.Json)
+pub struct Summary {
+    pub general: Map<str, std.json.Value>
+    pub skipped: Map<str, u64>
+}
+
+priv const MAX_HEADER: u64 = 1_048_576
+
+priv fn inflate(input: [u8], limit: u64, part: str) -> std.json.Value fails { Error } {
+    let decoded = std.compress.gzip.decompress(input, limit) catch {
+        e => fail Error { message: "cannot decompress $part: $e" }
+    }
+    let value = std.json.Value.parse_bytes(decoded) ?? fail Error { message: "invalid JSON in $part" }
+    if !value.is_object() { fail Error { message: "the $part is not a JSON object" } }
+    value
+}
+
+priv fn payload(input: [u8]) -> std.json.Value fails { Error } {
+    let encrypted = Error { message: "this export is encrypted; export it again without a password" }
+    let offset: u64 = 0
+    if std.bytes.starts_with(input, "RAYCFG3\n") {
+        if input.len() < 12 { fail Error { message: "truncated header" } }
+        let size = std.bytes.load_u32_le(input, 8).to_u64()
+        if size == 0 || size > MAX_HEADER || size > input.len() - 12 {
+            fail Error { message: "bad header length" }
+        }
+        offset = 12 + size
+        let head = inflate(input[12..offset], MAX_HEADER, "header")?
+        if head.get_view("encryption") is .Some(flag) {
+            if !flag.is_null() && flag.as_bool() != .Some(false) { fail encrypted }
+        }
+    } else if input.len() < 2 || input[0] != 31 || input[1] != 139 {
+        fail encrypted
+    }
+    inflate(input[offset..input.len()], std.compress.gzip.DEFAULT_MAX_OUT, "payload")?
+}
+
+priv fn valid(key: str, v: std.json.Value) -> bool {
+    let text = v.as_str_view() ?? ""
+    match key {
+        "windowMode" => text == "expanded" || text == "compact"
+        "showFavoritesInCompactMode" => v.is_bool()
+        "windowPresentationMode" => text == "mouse-screen" || text == "active-screen" || text == "primary-screen"
+        "popToRootTimeout" => v.as_i64().is_some()
+        "escapeKeyBehavior" => text == "pop-back-or-close" || text == "close-and-pop-to-root"
+        "navigationBindings" => text == "emacs" || text == "vim-motions"
+        "rootSearchSensitivity" => text == "low" || text == "medium" || text == "high"
+        "uiZoom" => v.as_f64().is_some()
+        _ => false
+    }
+}
+
+priv fn general_settings(root: std.json.Value) -> Map<str, std.json.Value> {
+    let result: Map<str, std.json.Value> = Map.new()
+    let settings = root.get_view("settings") ?? return result
+    let general = settings.get_view("general") ?? return result
+    if general is .Object { keys, values } {
+        for i in 0..general.len() {
+            if valid(keys.get(i), values.get(i)) {
+                result.insert(keys.get(i).clone(), values.get(i).clone())
+            }
+        }
+    }
+    result
+}
+
+// A category may contain several independent item arrays alongside metadata.
+priv fn count(v: std.json.Value) -> Option<u64> {
+    if v.is_array() { return .Some(v.len()) }
+    let .Object { values, .. } = v else { return .None }
+    let total: u64 = 0
+    let found = false
+    for i in 0..values.len() {
+        if values.get(i).is_array() {
+            total += values.get(i).len()
+            found = true
+        }
+    }
+    .Some(if found { total } else { 1 })
+}
+
+priv fn summarize(input: [u8]) -> Summary fails { Error } {
+    let root = payload(input)?
+    let skipped: Map<str, u64> = Map.new()
+    if root is .Object { keys, values } {
+        for i in 0..root.len() {
+            if keys.get(i) == "settings" { continue }
+            if count(values.get(i)) is .Some(n) { skipped.insert(keys.get(i).clone(), n) }
+        }
+    }
+    Summary { general: general_settings(root), skipped }
+}
+
+/// Read a classic gzip or RAYCFG3 export and keep only supported general settings.
+pub fn read(path: str) -> Summary needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    summarize(std.sys.Fs.read(path)?)?
+}

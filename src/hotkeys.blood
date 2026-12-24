@@ -1,0 +1,59 @@
+namespace xcast.hotkeys
+
+pub struct Error { pub message: str }
+
+priv fn allowed(text: str, punctuation: str) -> bool {
+    let extra = std.bytes.ByteSet.of(punctuation)
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_alnum(b) && !extra.contains(b) { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn quote(word: str) -> str fails { Error } {
+    if std.bytes.ByteSet.ascii_ctrl_or("").contains_any(word) {
+        fail Error { message: "control character in i3 command" }
+    }
+    if allowed(word, "_@%+=:,./-") { word.clone() } else { std.os.shell_quote(word) }
+}
+
+priv fn scalar(doc: yaml.Doc, node: yaml.NodeId) -> str fails { Error } {
+    let resolved = doc.resolve(node) ?? fail Error { message: "unresolved hotkey alias" }
+    doc.as_str(resolved) ?? fail Error { message: "expected a scalar hotkey or command id" }
+}
+
+/// Render the complete i3 include before the caller replaces the user's file.
+pub fn render(config: str, bin: str) -> str fails { Error } {
+    let out = "# Written by `x-cast setup hotkeys` from config.yaml. Edit that, not this.\n"
+    let doc = yaml.parse(config) catch { e => fail Error { message: "invalid config.yaml: $e" } }
+    let root = doc.root_id() ?? return out
+    if doc.is_null(root) { return out }
+    if doc.kind(root) != .Map { fail Error { message: "expected a mapping in config.yaml" } }
+    let node = doc.get(root, "hotkeys") ?? return out
+    let keys = doc.resolve(node) ?? fail Error { message: "unresolved hotkeys alias" }
+    if doc.is_null(keys) { return out }
+    if doc.kind(keys) != .Map { fail Error { message: "hotkeys must map command ids to keys" } }
+
+    let bindings: Map<str, str> = Map.new()
+    let cursor = doc.first_child(keys)
+    while cursor is .Some(id) {
+        let value = doc.next_child(keys, id) ?? fail Error { message: "missing hotkey" }
+        let command = scalar(doc, id)?
+        let key = scalar(doc, value)?.trim()
+        if !allowed(key, "_$+- ") || key.ends_with("+") {
+            fail Error { message: "bad key '$key' for $command" }
+        }
+        bindings.insert(move command, move key)
+        cursor = doc.next_child(keys, value)
+    }
+    let ids: Vec<str> = []
+    for id in bindings.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    let cli = quote(bin)?
+    for id in ids {
+        let key = bindings.lookup(id) ?? fail Error { message: "missing hotkey for $id" }
+        out.push("bindsym $key exec --no-startup-id $cli run ${quote(id)?}\n")
+    }
+    out
+}

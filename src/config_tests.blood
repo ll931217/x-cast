@@ -1,0 +1,100 @@
+namespace xcast.hotkeys
+
+test "quote command ids and order i3 bindings by command id" {
+    let config = """
+        hotkeys:
+          app:z.desktop: $$mod+z
+          "app:my app.desktop": "$$mod+Shift+f"
+        """
+    let lines = render(config, "/bin/x-cast")?.lines()
+    assert lines[1] == "bindsym $$mod+Shift+f exec --no-startup-id /bin/x-cast run 'app:my app.desktop'"
+    assert lines[2] == "bindsym $$mod+z exec --no-startup-id /bin/x-cast run app:z.desktop"
+}
+
+test "bad keys and multiline command ids cannot inject i3 commands" {
+    for key in ["$$mod+", "a; exec rm", "$$mod+d\nexec x", ""] {
+        let result = try render("hotkeys: {\"app:x\": ${std.json.encode(key)}}", "/bin/x-cast")
+        assert result.is_err()
+    }
+    let bad = try render(r#"hotkeys: {"app:x\nexec y": "a"}"#, "/bin/x-cast")
+    assert bad.is_err()
+}
+
+test "missing and null hotkeys leave only the generated file comment" {
+    for config in ["", "# No bindings", "hotkeys: null", "hotkeys: {}", "general: {}"] {
+        assert render(config, "/bin/x-cast")?.lines().len() == 1
+    }
+}
+
+test "YAML aliases and inline maps work with quoted CLI paths" {
+    let config = "key: &key $$mod+F9\nhotkeys: {\"app:x\": *key}"
+    assert render(config, "/my bin/x-cast")?.contains("$$mod+F9 exec --no-startup-id '/my bin/x-cast' run app:x")
+}
+
+namespace xcast.rayconfig
+
+priv const DATA: str = """
+    {
+        "settings": {"general": {"windowMode": "compact", "popToRootTimeout": 30,
+            "uiZoom": 1.2, "escapeKeyBehavior": "nonsense", "theme": "x", "showFavoritesInCompactMode": 1}},
+        "quicklinks": {"quicklinks": [{}, {}], "schemaVersion": 1},
+        "snippets": {"snippets": [{}]},
+        "ai": {"chats": []}
+    }
+    """
+
+priv fn v3(header: str) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    let compressed = std.compress.gzip.compress(header)
+    bytes.push_str("RAYCFG3\n")
+    bytes.push_u32_le(compressed.len().to_u32())
+    bytes.push_bytes(compressed)
+    bytes.push_bytes(std.compress.gzip.compress(DATA))
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+test "v3 keeps only supported and correctly typed general settings" {
+    let s = summarize(v3(r#"{"schemaVersion":3}"#))?
+    assert s.general.len() == 3
+    assert s.general.get("windowMode")?.as_str() == .Some("compact")
+    assert s.general.get("popToRootTimeout")?.as_i64() == .Some(30)
+    assert s.general.get("uiZoom")?.as_f64() == .Some(1.2)
+}
+
+test "classic gzip imports work without a header" {
+    let s = summarize(std.compress.gzip.compress(DATA))?
+    assert s.general.get("windowMode")?.as_str() == .Some("compact")
+}
+
+test "non-settings categories are counted, including arrays of length zero" {
+    let s = summarize(std.compress.gzip.compress(DATA))?
+    assert s.skipped.len() == 3
+    assert s.skipped.get("quicklinks")? == 2
+    assert s.skipped.get("snippets")? == 1
+    assert s.skipped.get("ai")? == 0
+}
+
+test "both encrypted formats are refused with export advice" {
+    let encrypted = v3(r#"{"schemaVersion":3,"encryption":{"iv":"00","salt":"00"}}"#)
+    for data in [encrypted, std.bytes.of_str("\0\0\0")] {
+        let .Err(e) = try summarize(data) else { assert false; return }
+        assert e.message.contains("without a password")
+    }
+}
+
+test "imports reject truncated headers, invalid gzip and non-object payloads" {
+    for data in ["RAYCFG3\n", "RAYCFG3\n\0\0\0\0", "RAYCFG3\nxxxx", "RAYCFG3\n\x01\0\0\0x"] {
+        let result = try summarize(data)
+        assert result.is_err()
+    }
+    let result = try summarize(std.compress.gzip.compress("[]"))
+    assert result.is_err()
+}
+
+test "read uses the file named by the caller" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sample.rayconfig", v3("{}"))?
+        let s = read("sample.rayconfig")?
+        assert s.general.get("windowMode")?.as_str() == .Some("compact")
+    }
+}

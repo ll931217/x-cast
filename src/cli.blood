@@ -167,13 +167,7 @@ priv fn link_search(reply: str) -> str fails { Problem, std.json.Bad } {
     data.str_or("search", "")?
 }
 
-@derive(std.Json)
-priv struct Summary {
-    general: Map<str, std.json.Value>
-    skipped: Map<str, u64>
-}
-
-priv fn report(summary: Summary) -> str {
+priv fn report(summary: xcast.rayconfig.Summary) -> str {
     let keys: Vec<str> = []
     for key in summary.general.keys_view() { keys.push(key.clone()) }
     keys.sort()
@@ -193,8 +187,10 @@ priv fn report(summary: Summary) -> str {
 
 priv fn import_settings(p: Paths, file: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem, std.json.Bad } {
     if !succeeds("test", ["-f", file.clone()]) { fail Problem { message: "usage: x-cast import <file.rayconfig>" } }
-    let json = run(p.python, ["${p.repo}/host/rayconfig.py", file.clone()])?
-    let summary = std.json.decode<Summary>(json)?
+    let summary = xcast.rayconfig.read(file) catch {
+        xcast.rayconfig.Error { message } => fail Problem { message }
+        e => fail e
+    }
     let patch = std.json.encode(summary.general)
     let reply = ipc(p, "call settings.updateGeneralSettings $patch")?
     if !std.json.Cursor.new(reply).field("ok")?.as_bool()? {
@@ -231,7 +227,7 @@ test "a prompt is terminal and only an unresolved link triggers search" {
 }
 
 test "import summaries retain typed settings and sort labels" {
-    let s = std.json.decode<Summary>(r#"{"general":{"uiZoom":1.2,"showFavoritesInCompactMode":false},"skipped":{"notes":4}}"#)?
+    let s = std.json.decode<xcast.rayconfig.Summary>(r#"{"general":{"uiZoom":1.2,"showFavoritesInCompactMode":false},"skipped":{"notes":4}}"#)?
     assert report(s).contains("2 general settings: showFavoritesInCompactMode, uiZoom")
     assert report(s).contains("notes (4)")
 }
@@ -296,7 +292,10 @@ priv fn setup(p: Paths, mode: str) -> str needs { std.sys.Fs, std.sys.Process } 
         return "x-cast: bound $$mod+d in ${p.binding} (backup: ${p.binding}.bak-before-x-cast); reload i3 with $$mod+Shift+c\n"
     }
     let out = "${p.config}/i3-hotkeys.conf"
-    let keys = run(p.python, ["${p.repo}/host/hotkeys.py", p.bin.clone(), "${p.config}/config.yaml"])?
+    let config = std.sys.Fs.read_text("${p.config}/config.yaml")?
+    let keys = xcast.hotkeys.render(config, p.bin) catch {
+        xcast.hotkeys.Error { message } => fail Problem { message }
+    }
     std.sys.write_text(out, keys)?
     if !original.lines().contains("include $out") { save_i3(p, "$original\ninclude $out\n")? }
     let _ = run("i3-msg", ["reload"])?
