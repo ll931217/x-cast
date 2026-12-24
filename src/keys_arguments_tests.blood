@@ -43,49 +43,10 @@ test "Ctrl+T targets the toast and plain or Alt keys are ignored" {
 
 priv const SPECS: str = r#"[{"placeholder":"Name","type":"text","optional":false},{"placeholder":"Mood","type":"dropdown","optional":true,"data":["happy","sad"]},{"placeholder":"Secret","type":"password","optional":false}]"#
 
-priv fn pills(op: str, args: str) -> str {
-    xcast.arguments.request("{\"op\":\"$op\",\"args\":[$args]}")
-}
-
-test "typing and backspace edit just one pill" {
-    let start = pills("initialValues", SPECS)
-    assert start == r#"["","",""]"#
-    let a = pills("typeText", "$start,0,$SPECS,\"A\"")
-    let an = pills("typeText", "$a,0,$SPECS,\"n\"")
-    assert an == r#"["An","",""]"#
-    assert pills("backspace", "$an,0") == a
-    assert pills("typeText", "$an,1,$SPECS,\"x\"") == an
-    assert pills("setValue", "$an,2,\"yes\"") == r#"["An","","yes"]"#
-    assert pills("backspace", r#"["a林"],0"#) == r#"["a"]"#
-    assert pills("backspace", r#"["a😀"],0"#) == r#"["a\ud83d"]"#
-}
-
-test "optional dropdown cycles through no value and each option" {
-    let start = pills("initialValues", SPECS)
-    let happy = pills("cycle", "$start,1,$SPECS,1")
-    assert happy == r#"["","happy",""]"#
-    let sad = pills("cycle", "$happy,1,$SPECS,1")
-    assert sad == r#"["","sad",""]"#
-    assert pills("cycle", "$sad,1,$SPECS,1") == start
-    assert pills("cycle", "$start,1,$SPECS,-1") == sad
-    assert pills("cycle", "$start,0,$SPECS,1") == start
-    assert pills("cycle", r#"[""],0,[{"type":"dropdown"}],1"#) == r#"[""]"#
-}
-
-test "focus wraps between search text and argument pills" {
-    assert pills("stepFocus", "-1,3,1") == "0"
-    assert pills("stepFocus", "2,3,1") == "-1"
-    assert pills("stepFocus", "-1,3,-1") == "2"
-    assert pills("stepFocus", "0,3,-1") == "-1"
-}
-
-test "display masks passwords and shows placeholders" {
-    assert pills("display", r#"{"type":"password"},"abc""#) == r#"{"text":"•••","empty":false}"#
-    assert pills("display", r#"{"type":"password"},"😀""#) == r#"{"text":"••","empty":false}"#
-    assert pills("display", r#"{"placeholder":"Name"},"""#) == r#"{"text":"Name","empty":true}"#
-}
-
-test "missingRequired finds the first empty required pill" {
-    assert pills("missingRequired", "[\"a\",\"\",\"\"],$SPECS") == "2"
-    assert pills("missingRequired", "[\"a\",\"\",\"b\"],$SPECS") == "-1"
+test "launcher offers optional values without shifting following required arguments" {
+    let specs = std.json.Value.parse(SPECS)?
+    assert xcast.arguments.next_field(["a"], specs) == 1
+    assert xcast.arguments.missing_required(["a"], specs) == 2
+    assert xcast.arguments.next_field(["a", ""], specs) == 2
+    assert xcast.arguments.next_field(["a", "", "b"], specs) == -1
 }

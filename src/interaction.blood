@@ -4,6 +4,11 @@ priv fn paint(app: Launcher) needs { xcast.ui.Gtk } {
     let n = app.results.len()
     let count = if n == 0 { "No results" } else { "${app.selected + 1} / $n" }
     let footer = if !app.notice.is_empty() { app.notice.clone() }
+        else if app.mode == "arguments" {
+            let spec = argument(app)
+            let action = if flag(spec, "optional") { "Optional · Enter to skip" } else { "Enter to continue" }
+            "${text(spec, "placeholder")}     ·     $action      Esc   Cancel"
+        }
         else if app.mode == "root" { "$count     ${app.filter}      ↵   Open       Ctrl K   Actions       Ctrl P   Filter       Ctrl ,   Settings" }
         else { "Esc   Back         ↵   Select          $count" }
     app.window.render(app.results, app.selected, footer)
@@ -30,7 +35,7 @@ priv fn preferences(mut app: Launcher) -> Vec<std.json.Value> needs { std.sys.En
 
 priv fn argument(app: Launcher) -> std.json.Value {
     let specs = field(app.target.item, "arguments")
-    let i = xcast.arguments.missing_required(app.target.args, specs)
+    let i = xcast.arguments.next_field(app.target.args, specs)
     if i < 0 { return .Null }
     specs.at(i.to_u64()) ?? .Null
 }
@@ -61,6 +66,9 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
             }
             "arguments" => {
                 let choices: Vec<std.json.Value> = []
+                if flag(argument(app), "optional") && text(argument(app), "type") == "dropdown" {
+                    choices.push(json(r#"{"title":"Skip","skip":true}"#))
+                }
                 for value in rows(field(argument(app), "data")) { choices.push(put(.Null, "title", value)) }
                 choices
             }
@@ -167,15 +175,20 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
         "actions" => { app.target.action = text(row, "id") }
         "arguments" => {
             let spec = argument(app)
-            let value = if text(spec, "type") == "dropdown" { text(row, "title") } else { app.input.clone() }
-            if value.is_empty() { return }
-            let i = xcast.arguments.missing_required(app.target.args, field(app.target.item, "arguments"))
+            let value = if flag(row, "skip") { "" } else if text(spec, "type") == "dropdown" { text(row, "title") } else { app.input.clone() }
+            if value.is_empty() && !flag(spec, "optional") { return }
+            let i = xcast.arguments.next_field(app.target.args, field(app.target.item, "arguments"))
             if i < 0 { return }
             while app.target.args.len() <= i.to_u64() { app.target.args.push("") }
             app.target.args[i.to_u64()] = value
         }
         "confirmation" => {}
         _ => return
+    }
+    if app.mode != "confirmation" && !generic(app.target.action) && !argument(app).is_null() {
+        let hint = text(argument(app), "placeholder")
+        panel(mut app, "arguments", "", hint)
+        return
     }
     let target = app.target.clone()
     let confirmed = app.mode == "confirmation"
