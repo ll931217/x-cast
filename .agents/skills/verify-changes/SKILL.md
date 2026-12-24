@@ -1,50 +1,55 @@
 ---
 name: verify-changes
-description: Verify the Blood core, Python providers, JavaScript adapters and native QML changes in x-cast.
+description: Verify x-cast's Blood launcher, GTK 3 desktop host, IPC and native plugin SDK.
 ---
 
 # Verify x-cast changes
 
-Use the repo's `.venv/bin/python`; dependencies are in `pyproject.toml`.
-The automatic handbook detector incorrectly suggests pytest: tests use unittest.
+Run from the repository root with the Blood version pinned in `package.blood`
+and GTK 3 development libraries installed. Start with the relevant Blood test
+file, for example `blood test src/catalog_tests.blood`. Use the native engine
+for code that reaches host services.
 
-Run `blood test && blood check && blood lint && blood build` from the repository root.
-The CLI and the Python, Node and Qt tests use the generated `xcast` executable.
-Rebuild it after editing Blood sources.
+## Launcher
 
-1. Run changed Python test modules by name:
-   `.venv/bin/python -m unittest discover -s tests -p 'test_<feature>.py'`.
-2. Before landing a phase run regressions:
-   - `.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`
-   - `node --test tests/*.test.js tests/*.test.mjs`
-   - `.venv/bin/python tests/qml-integration.py` (isolated offscreen native Qt).
-   - `.venv/bin/python tests/features-ui.py` (real TSX → native UI interaction).
-   - `.venv/bin/python tests/extension-form-ui.py` and `.venv/bin/python tests/extension-outcomes-ui.py`.
-3. Run `ruff check <changed-python-files>` and
-   `ruff format --check <changed-python-files>`; preserve unrelated user changes.
-4. No static Python/JS type-checker is configured. Run
-   `.venv/bin/python -m compileall -q <changed-python-files>` and
-   `node --check <changed-js-files>` as syntax checks, not type-check claims.
-5. Run `git diff --check`. Stage only the current phase's owned files.
+```sh
+blood check
+blood lint
+blood test
+blood build
+git diff --check
+```
 
-For extensions also run the fixture tests in `tests/test_node_extensions.py`;
-install optional runtime dependencies as documented in `docs/extensions.md`.
-Their absence is a missing prerequisite, not proof of runtime compatibility.
-For the real upstream target, set `X_CAST_VICINAE_SOURCE` to an unmodified external
-Vicinae extensions clone at the revision pinned by
-`tests/test_vicinae_number_converter.py`, then run that module and
-`tests/features-ui.py` with the same environment. Tests skip explicitly when
-optional dependencies/source inputs are missing; report those skips.
+`blood check` checks types and ownership. Rebuild before testing the CLI or
+desktop host. The tracked `bin/x-cast` link points to the generated `xcast`
+binary. A running host keeps its old executable until restarted.
 
-`tests/test_wayland.py` starts a private headless Weston compositor and exercises
-the real host. It skips only when Weston or Qt's Wayland plugin is absent.
-Use `X_CAST_WAYLAND_SCREENSHOT=/absolute/path.png` to retain its rendered capture.
+## SDK and plugins
 
-For desktop behavior use an isolated native Qt host with temporary XDG paths.
-Browser automation cannot inspect a QML application. Do not send desktop keys
-without verifying the active window belongs to that isolated launcher. Use
-`tests/smoke.sh` only when the live desktop is intended for testing.
+The SDK has its own workspace. Check the example against the local SDK and
+inspect its command response without installing it into the user's profile.
 
-Property-based/mutation packages (Hypothesis/mutmut) are not configured.
-Use deterministic boundary/corpus tests and report this tooling gap explicitly;
-do not claim property-based or mutation coverage.
+```sh
+(cd sdk/example && blood check && blood lint && printf '%s\n' '{"protocol":1,"op":"commands"}' | blood run)
+```
+
+For plugin changes also exercise a valid action, invalid input and any
+confirmation path. Keep stdout reserved for the protocol response.
+
+## Desktop integration
+
+Build the launcher first. The isolated integration suite needs Blood, GTK 3,
+`xvfb-run`, `Xvfb`, `xauth`, `xdotool` and `xclip` on Linux.
+
+```sh
+(cd integration && blood run)
+```
+
+Use a private display and temporary HOME and XDG directories for additional
+desktop checks. Confirm the focused window belongs to the test host before
+sending keys. Keep test plugins, bindings and clipboard data inside that
+isolated session.
+
+Report skipped or blocked checks and the reason. An Xvfb run exercises X11.
+Wayland focus and cross-application clipboard behavior require a separate
+session check. Browser tools cannot inspect the native GTK window.

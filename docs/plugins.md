@@ -1,120 +1,82 @@
-# Writing x-cast plugins
+# Native Blood plugins
 
-A plugin is one Python file in `~/.config/x-cast/plugins/`. x-cast loads every `*.py` there (files starting with `_` are skipped) when the host starts. Bundled plugins live in `host/plugins/` and use the same API. Restart the host to pick up a new file (`pkill -f 'host/main.py$'`, then any `x-cast` command starts it again).
+A plugin is a Blood executable that contributes commands and actions to search.
+It runs with your user permissions. Review the source and its dependencies before
+installing. Installation builds the package and runs it to read its commands.
 
-A plugin adds a **provider**: a source of rows for root search.
+## Try the example
 
-```python
-class Notes:
-    id = "notes"                                   # lowercase letters, digits, dashes
+From the x-cast checkout, build x-cast first with `blood build`. Then run
 
-    def candidates(self):
-        return [{"id": "inbox", "title": "Open Inbox", "subtitle": "Notes", "keywords": ["todo"]}]
-
-    def actions_for(self, candidate):
-        return [{"id": "open", "title": "Open Inbox"}]   # the first action runs on Enter
-
-    def perform(self, candidate, action, ctx):
-        # ctx = {"query": str, "arguments": [str, ...]}
-        return {"close": True, "visit": True}
-
-def register(api):
-    api.add_provider(Notes())
+```sh
+bin/x-cast plugin install greeting sdk/example
+bin/x-cast run native-greeting:hello
 ```
 
-## Adding, turning off and removing plugins
+Enter a name at the prompt and press Enter. The host puts the greeting on the
+clipboard. You can also search for **Copy Greeting**. To remove the example, run
 
-- **Add.** Settings window, Plugins page: paste a path or an `https://` link to a `.py` file and press Add. The file is copied to `~/.config/x-cast/plugins/`, checked (valid Python, has `register(api)`, 1 MiB at most, a name of letters, digits and underscores) and loaded at once. Nothing is kept if loading fails. A plugin runs with your permissions, so add only code you trust.
-- **Turn off.** Each plugin has an Enabled button. It is remembered in `~/.local/share/x-cast/plugin-state.json`. In `config.yaml`, `plugins: {<provider id>: {enabled: false}}` also turns one off, and then the button is locked.
-- **Remove.** The Remove button (press twice) deletes a file you added. Plugins that ship with x-cast can only be turned off.
+```sh
+bin/x-cast plugin remove greeting
+```
 
-## Candidate fields
+The general form is `x-cast plugin install NAME DIRECTORY [ENTRY]`. The CLI runs
+`blood build` in `DIRECTORY` with the optional entry point, validates the command
+list and installs the executable as `~/.config/x-cast/native/NAME.blood-plugin`.
+Use the same name to replace an installed plugin. Reinstall after source edits.
+Installation and removal reload a running host. If the host is stopped, it
+reads the updated list on startup.
 
-`id` is required. The rest are optional.
+## Write a plugin
 
-| Field | Meaning |
-|---|---|
-| `title`, `subtitle` | Row text. |
-| `keywords` | Extra words that match in search. |
-| `type_label` | Right-hand label, and the entry in the Ctrl+P type filter. Default `Command`. |
-| `icon` | Absolute path to an image. |
-| `glyph` | A Nerd Font glyph, used when there is no icon. |
-| `arguments` | Up to three pills: `{"placeholder", "type": "text" or "password" or "dropdown", "optional", "data": [options]}`. |
-| `data` | Anything JSON. It comes back to you in `actions_for` and `perform`. |
-| `section` | For `answers()` rows: a section title such as `History`. Rows without one come first, untitled. |
-| `category` | Which of your `filters()` entries this row belongs to. |
-| `root` | `"always"` (default), `"searching"` (only when a query is typed) or `"empty"`. |
+Start with the [example](../sdk/example/src/main.blood) and the
+[SDK types](../sdk/lib/src/sdk.blood). The [SDK workspace](../sdk/workspace.blood)
+contains both the library and the example package. Keep the `xcast_sdk` dependency
+available in your workspace when adapting the example.
 
-x-cast prefixes ids with your provider id so plugins cannot collide. Your code always sees its own short id.
+The host starts a fresh process for each request. Read one JSON line with
+`xcast_sdk.receive()`, write one reply to stdout and exit. Keep each request
+under three seconds and each reply at or below 1 MiB. The host discards stderr.
+Do not rely on process memory carrying over between calls.
 
-## Outcomes
+1. For `commands`, return a nonempty list with `xcast_sdk.commands`. Each command
+   needs a unique ID, a title and at least one action. The SDK supplies a default
+   `run` action. Enter uses the first action. Ctrl+K exposes the others.
+2. For `perform`, check `req.id`, `req.action` and the supplied `req.args` before
+   running any effect. The command ID here is the local ID, such as `hello`.
+   The host prefixes it as `native-NAME:ID` for search, hotkeys and CLI use.
+3. Return `xcast_sdk.finish(xcast_sdk.Outcome { ... })`. Use `copy` for text,
+   `url` for a URL or `error` for a failure. Successful
+   outcomes default to `close: true` and `visit: true`, which hide the launcher
+   and record the visit for ranking.
+4. To require confirmation, return `confirm` with a question before doing the
+   work. Only perform the operation when `req.confirmed` is true.
 
-`perform` returns a dict, or `None` for "not mine".
-
-| Key | Effect |
-|---|---|
-| `close` | Hide the launcher. |
-| `visit` | Count it as a launch for ranking. |
-| `toast` | `{"style": "success" or "failure", "title": str, "actions": [...]}`. A toast action is `{"title", "copy": text}` or `{"title", "open": url}`. Ctrl+T opens them. |
-| `hud` | Text for a desktop notification once the window closes. |
-| `prompt` | Optional `{"kind": "confirmation" or "arguments", "title": str}`. Requests input before starting the action; cannot accompany `close` or `visit`. |
-
-Exceptions and malformed `perform` outcomes become failure feedback with a "Copy Error" action. The action is never automatically retried: side effects may already have occurred. Diagnostic summaries identify the provider, operation and exception type without including argument values or arbitrary plugin payloads. A plugin that fails to load is skipped.
-
-A prompt means the action has **not started**. On confirmation, the host calls the same action again with `ctx["confirmed"] = True`, bound to the same candidate and argument values. Changing arguments requires confirmation again. Argument prompts are collected before dispatch; ordinary toasts never imply confirmation. Hidden hotkey/link prompts open the launcher on the exact command with supplied arguments retained. Ordinary hidden failures use desktop notifications.
-
-Displayed rows retain a private snapshot of their JSON `data` and query. `actions_for` and `perform` receive copies of that snapshot, not a newly generated row. Replacing displayed results or closing the launcher expires its references; opening the action panel does not. Invalid entries in candidate, answer, fallback, filter or action lists are skipped individually; valid siblings remain in order. Invalid list containers safely contribute no rows and generate diagnostics. `None` from `perform` still means "not mine"; malformed outcomes do not.
-
-## Optional provider methods
-
-`answers(query)` returns candidate dicts shown above the results for that exact query, unstored and unranked. Their `perform` and `actions_for` work as usual. The bundled calculator uses it.
-
-`filters()` returns `[{"id", "title"}]`. They are added to the Ctrl+P dropdown, and picking one shows only your rows whose `category` equals its id.
-
-`fallbacks(query)` returns rows for the "Use "query" with..." section. Each row is a candidate dict whose `perform` gets the query in `ctx["query"]`.
-
-`view_info()` optionally returns native header metadata: `searchText`,
-`searchBarPlaceholder`, and `navigationTitle` (strings, at most 16,000 characters
-each), or `{}` when inactive. The first enabled provider with active metadata owns
-the header. Emit `api.changed()` when metadata changes. The launcher applies only
-changed search text; providers must order pending input and asynchronous renders
-so stale frames cannot rewind typing. Active views remain visible in compact mode.
-
-## Search references over IPC
-
-`rootSearch.search` without a session remains a detached inspection: it does not alter the launcher's displayed results. Stored commands can still execute by ID. Virtual answers and fallbacks require a live opaque `ref`, not their candidate ID.
-
-For executable search results, call `rootSearch.openSession`, then `rootSearch.search` with `{session, query}`. Pass the returned row's `ref` to `rootSearch.getActions` or `rootSearch.performAction`; omit `action` to use the provider's first offered action. Each replacement expires that session's previous refs. Finish with `rootSearch.closeSession` (`{session}`). Sessions are independent, have no timeout, and are capped at 32; explicitly close unused sessions.
-
-A prompt outcome includes `continuation`, `target`, `candidate` and `arguments`. Resume with the original `target` fields, the `continuation` and current `arguments`. Enter accepts the pending action; an explicit different action or changed arguments requires fresh confirmation. External callers own their continuations: cancel abandoned ones with `rootSearch.cancelPrompt` (`{continuation}`), including when closing their result session. At most 128 prompts may be pending. Showing a different caller's prompt does not cancel another caller's continuation. No reference or continuation survives host restart.
-
-## The `api` object
-
-| Call | Use |
-|---|---|
-| `api.add_provider(provider)` | Register a provider. |
-| `api.settings(provider_id)` | Your section of `config.yaml`: `plugins: {<id>: {...}}`. |
-| `api.data_dir()` | `~/.local/share/x-cast` as a `Path`, for state you keep (the calculator's history). |
-| `api.config_dir()` | `~/.config/x-cast` as a `Path`. |
-| `api.watch(path)` | Refresh the rows when this file or folder changes. |
-| `api.changed()` | Refresh the rows now. |
-| `api.notify(style, text)` | Desktop notification. |
-| `api.copy(text)` | Put text on the native Qt clipboard (X11/Wayland); call on the UI thread. Raises when unavailable. |
-| `api.run_in_background(work, done)` | Run `work()` on a thread. `done(result)` runs on the UI thread. |
-
-Never block in `candidates`, `actions_for` or `perform`. They run on the UI thread. Use `run_in_background` for anything slow.
+Use 1–64 lowercase ASCII letters, digits, underscores or hyphens for plugin,
+command and action IDs. Action IDs must be unique within each command. The host
+reserves `favorite-add`, `favorite-remove`, `favorite-up`, `favorite-down`,
+`disable`, `set-alias`, `remove-alias` and `reset-ranking`. Commands can declare
+up to three arguments. See `Argument` in the SDK for names, placeholders,
+types, choices and optional values.
 
 ## Script Commands
 
-The bundled `script_commands.py` reads Raycast-format scripts from `~/.config/x-cast/script-commands` (override with `plugins: {script-commands: {directories: [...]}}`). Scripts must be executable and start with:
+Existing Raycast-format executable files can also run as commands. Put them in
+`~/.config/x-cast/script-commands/` or set `plugins.script-commands.directories`
+in `config.yaml`. The scan reads the top level of each directory and skips
+template files and files over 2 MiB. A header can look like this
 
-```bash
-#!/bin/bash
+```text
 # @raycast.schemaVersion 1
 # @raycast.title Say Hello
 # @raycast.mode compact
-# @raycast.argument1 { "type": "text", "placeholder": "Name" }
-echo "hello $1"
+# @raycast.argument1 {"type":"text","placeholder":"Name"}
+# @raycast.needsConfirmation true
 ```
 
-Press Tab to move into the argument pills, type a value, then Enter. All modes (`compact`, `silent`, `fullOutput`) run in the background and show the last output line as a notification. `inline` scripts need `# @raycast.refreshTime 10s` (or `5m`, `1h`, `1d`; at least 10 s) and no arguments. Their last output line becomes the row's subtitle and refreshes in the background. `# @raycast.needsConfirmation true` asks for explicit Enter confirmation tied to the current command, action and arguments. Confirmation has no timer; closing or abandoning the prompt cancels it. Each script's `packageName` is a Ctrl+P filter.
+The script runs in a separate worker with a 120-second timeout. It receives
+positional arguments and reports the last output line through `notify-send`.
+An `inline` script with a valid `@raycast.refreshTime` such as `5m` and no
+arguments can run automatically during discovery. Its last output becomes the
+subtitle. The minimum refresh interval is ten seconds. Only place trusted
+executables in these directories.

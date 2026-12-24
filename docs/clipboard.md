@@ -1,15 +1,18 @@
-# Clipboard History
+# Clipboard access and history
 
-Disabled until **`capture: true` is explicitly configured**. No clipboard reads
-or history-file reads occur without that opt-in. `enabled: false` also disables
-capture. Uses Qt's regular clipboard change signal, never subprocess polling,
-keyboard injection or automatic paste. Requires a Qt GUI application.
+Copy actions use GTK's regular clipboard. Paste the result in the destination
+application yourself. A snippet containing `{clipboard}` reads the clipboard
+through `xclip` when you run it, independently of history capture.
+
+## Enable history
+
+History is off by default. To record subsequent text changes, add this
+section to `~/.config/x-cast/config.yaml` and run `bin/x-cast reload`.
 
 ```yaml
 plugins:
   clipboard-history:
     capture: true
-    enabled: true
     persist: false
     selection: false
     max_items: 100
@@ -19,43 +22,42 @@ plugins:
     excluded_patterns: ["my-private-prefix", "password="]
 ```
 
-Only text is retained. Empty/whitespace content, oversized items and MIME
-formats containing `password`, `concealed` or `sensitive` (including
-`x-kde-passwordManagerHint`) are ignored. `excluded_patterns` are
-**case-insensitive literal substrings**, not regular expressions, avoiding
-unbounded regex execution in the UI thread. They apply to loaded history too.
-These filters are best-effort, not a password detector. X11 does not reliably
-identify the source application: there is no source-app exclusion claim.
-Selection/PRIMARY monitoring requires the separate `selection: true` opt-in.
-Images, rich-text formatting and files are not retained; MIME offers with a
-plain-text representation can contribute that text only.
+`capture: true` enables GTK clipboard monitoring. `selection: true` also
+monitors PRIMARY where supported, which may capture text simply selected
+with the mouse. Wayland compositor policies can limit what GTK receives.
 
-Captured items appear only while searching; full text is searchable, previews
-are truncated. Enter copies through Qt; Delete and Clear History require
-confirmation. Neither operation clears the system clipboard. No clipboard
-content is included in notifications or diagnostic messages. Search results
-necessarily expose captured content inside x-cast and its search IPC interface.
+Type a query to find history items. The launcher shows up to 160 characters
+per preview and searches the full text. Press Enter to copy the item. Use
+Ctrl+K to delete it or clear the history. Both deletion actions require
+confirmation and leave the system clipboard alone.
 
-Default history is memory-only and is lost on exit. `persist: true` explicitly
-permits **unencrypted plaintext** in `$XDG_DATA_HOME/x-cast/clipboard-history.json`
-(normally `~/.local/share/x-cast`). Loading and atomic file writes run in the
-background; replacement files have mode `0600`. Retention, count, item-byte and
-total UTF-8 text-byte limits apply on load and capture. Defaults and maximums:
-100/1000 items, 1/8 MiB total text, 64 KiB/1 MiB per item, 7/365 days. JSON
-metadata is extra; input files above 64 MiB are rejected. Invalid bounds or
-patterns pause capture and show a notification. Corrupt files are left intact
-and writes are blocked until an explicitly confirmed deletion or restart.
+## Privacy and limits
 
-Retention expires on capture/config changes and once per minute while active.
-Config filesystem events immediately disconnect capture and stop retention;
-a one-shot 250 ms reload accommodates the host's 150 ms config debounce.
-Disabled operation has no periodic timers. Capture does not import the current
-clipboard when enabled: only subsequent change events are recorded. Disabling
-capture hides history but does not erase existing memory or disk data; disabling
-persistence stops future saves but does not delete previously saved plaintext.
-An already-running atomic write may finish. Clear history while persistence is
-enabled to replace the saved history with an empty list. Deletion is not secure
-disk erasure and cannot remove backups, swap or another clipboard manager's data.
+**Captured text is searchable through the launcher and its local IPC API.**
+Keep capture disabled if your clipboard regularly carries secrets. The filter
+skips blank or oversized text and ignores clipboard offers with format names
+containing `password`, `concealed` or `sensitive`. Applications may expose
+secrets as ordinary text. `excluded_patterns` matches case-insensitive literal
+substrings, including when loading saved entries. Use up to 100 patterns
+of at most 256 characters each.
 
-Offscreen tests exercise real Qt clipboard signals, not cross-application X11
-ownership/clipboard-manager interoperability. Those require a live desktop.
+| Limit | Default | Maximum |
+| --- | ---: | ---: |
+| Items | 100 | 1,000 |
+| Total UTF-8 text | 1 MiB | 8 MiB |
+| One item | 64 KiB | 1 MiB |
+| Retention | 7 days | 365 days |
+
+Use positive integers for all limits. Invalid limits or patterns pause capture.
+
+The default history stays in the host's memory. `persist: true` stores
+**unencrypted plaintext** in `$XDG_DATA_HOME/x-cast/clipboard-history.json`,
+normally `~/.local/share/x-cast/clipboard-history.json`. The host replaces the
+file atomically with owner-only permissions. It rejects input files larger
+than 64 MiB and blocks ordinary writes after a load failure.
+
+Disabling capture hides existing history. Disabling persistence stops future
+saves. Neither setting deletes previously saved text. To empty the saved file,
+use **Clear Clipboard History** with capture and persistence still enabled,
+then turn off capture and reload. Clearing history cannot remove backups or
+copies retained by other clipboard managers.
