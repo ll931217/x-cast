@@ -183,7 +183,16 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, footer: 
                 else if detail.is_empty() { field(item, "typeLabel") } else { detail.replace("\n", " ") }
             let name = field(item, "iconName")
             let icon = if !name.is_empty() && !name.contains("/") { name } else { "system-run-symbolic" }
-            Gtk.icon(line.icon, std.ffi.CStr.from_str(icon) ?? c"system-run-symbolic", 4)
+            // A theme can be installed without working SVG or PNG loaders.
+            // Supplying a null pixbuf clears the row without GTK trying to
+            // render another, potentially equally unavailable, fallback icon.
+            let info = Gtk.lookup_icon(Gtk.icon_theme(), std.ffi.CStr.from_str(icon) ?? c"system-run-symbolic", 24, 16)
+            let buffer = if info == 0 { 0u64 } else {
+                defer Gtk.unref(info)
+                Gtk.load_icon(info, 0)
+            }
+            Gtk.pixbuf(line.icon, buffer)
+            if buffer != 0 { Gtk.unref(buffer) }
             Gtk.text(line.title, std.ffi.CStr.from_str(title) ?? c"")
             Gtk.text(line.detail, std.ffi.CStr.from_str(tag) ?? c"")
             Gtk.show(line.box)

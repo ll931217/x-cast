@@ -70,7 +70,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
         "[Desktop Entry]\nType=Application\nName=Xcast Fixture\nExec=/usr/bin/true\n")?
     // GTK needs its system loaders. Keep the application catalog fixture-only.
     std.sys.Fs.make_dir_all("$home/system")?
-    for name in ["mime", "glycin-loaders"] {
+    for name in ["mime", "glycin-loaders", "icons"] {
         if std.sys.Fs.exists("/usr/share/$name")? {
             std.sys.Fs.symlink("/usr/share/$name", "$home/system/$name")?
         }
