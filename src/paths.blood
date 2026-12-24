@@ -34,12 +34,19 @@ priv struct Paths {
     runtime: str
 }
 
+priv fn config_dir(env: std.json.Cursor, home: str) -> str {
+    let custom = env.str_or("X_CAST_CONFIG_DIR", "") ?? ""
+    if custom.is_empty() { return directory(env, "XDG_CONFIG_HOME", "$home/.config") }
+    let path = strip_end(custom)
+    if path.is_empty() { "/" } else { path }
+}
+
 priv fn resolve(env: std.json.Cursor) -> str {
     let home = strip_end(env.str_or("HOME", "") ?? "")
     if home.is_empty() { return r#"{"exception":"HOME is not set"}"# }
     let uid = env.str_or("UID", "") ?? ""
     let runtime = if uid.is_empty() { "/tmp" } else { "/run/user/$uid" }
-    let config = directory(env, "XDG_CONFIG_HOME", "$home/.config")
+    let config = config_dir(env, home)
     let data = directory(env, "XDG_DATA_HOME", "$home/.local/share")
     let state = directory(env, "XDG_STATE_HOME", "$home/.local/state")
     std.json.encode(Paths {
@@ -68,6 +75,7 @@ pub fn request(json: str) -> str fails { std.json.Bad } {
     match call.field("op")?.as_str()? {
         "APP" => std.json.encode(APP)
         "resolve" => resolve(input)
+        "config" => std.json.encode(config_dir(input, strip_end(input.field("HOME")?.as_str()?)))
         "directoriesToCreate" => {
             let paths: Vec<str> = []
             for key in ["config", "db", "cache", "logs", "backups", "runtime"] {
@@ -77,4 +85,10 @@ pub fn request(json: str) -> str fails { std.json.Bad } {
         }
         _ => "null"
     }
+}
+
+test "a custom config directory wins for the CLI host, installer and Qt" {
+    let data = r#"[{"HOME":"/h","X_CAST_CONFIG_DIR":"/custom/","XDG_CONFIG_HOME":"/cfg"}]"#
+    assert request("{\"op\":\"config\",\"args\":$data}")? == r#""/custom""#
+    assert request("{\"op\":\"resolve\",\"args\":$data}")?.contains("/custom/theme.yaml")
 }

@@ -18,9 +18,9 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .native import invoke
+    from .native import config_directory, invoke
 else:
-    from native import invoke
+    from native import config_directory, invoke
 
 MAX_DOWNLOAD = 32 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
@@ -244,16 +244,6 @@ def publish(source, destination):
     if rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(destination))
-
-
-def config_directory():
-    return Path(
-        os.environ.get("X_CAST_CONFIG_DIR")
-        or str(
-            Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-            / "x-cast"
-        )
-    )
 
 
 def install(reference, expected_sha256=None):

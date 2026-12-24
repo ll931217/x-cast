@@ -1,18 +1,18 @@
 """~/.config/x-cast/config.yaml and theme.yaml, parsed once and re-sent to QML on every save."""
 
 import json
-import os
 import re
 import sys
-from pathlib import Path
 
 import yaml
 from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal, Slot
 
 if __package__:
     from . import themes
+    from .native import config_directory as config_dir
 else:
     import themes
+    from native import config_directory as config_dir
 
 CONFIG_EXAMPLE = """\
 # x-cast options. Every key is optional; delete a line to get its default back.
@@ -69,15 +69,6 @@ font:
 corner_radius: 8
 gap: 10                           # minimum space between the card and the window edge
 """
-
-
-def config_dir():
-    override = os.environ.get("X_CAST_CONFIG_DIR")
-    if override:
-        return Path(override)
-    base = os.environ.get("XDG_CONFIG_HOME")
-    base = base if base and base.startswith("/") else str(Path.home() / ".config")
-    return Path(base) / "x-cast"
 
 
 def camelize(value):

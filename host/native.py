@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -69,3 +70,13 @@ def invoke(method, payload):
         if result.get("type") == "ValueError":
             raise ValueError(result["error"])
     return result
+
+
+def config_directory():
+    """Read only path variables, including overrides changed after startup."""
+    env = {
+        "HOME": str(Path.home()),
+        "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME", ""),
+        "X_CAST_CONFIG_DIR": os.environ.get("X_CAST_CONFIG_DIR", ""),
+    }
+    return Path(invoke("paths", {"op": "config", "args": [env]}))
