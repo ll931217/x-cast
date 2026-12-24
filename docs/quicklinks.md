@@ -1,6 +1,7 @@
 # Quicklinks
 
-Add named HTTP(S) links to `~/.config/x-cast/config.yaml`:
+Add named HTTP or HTTPS links to `~/.config/x-cast/config.yaml`. Run
+`bin/x-cast reload` from the checkout after saving.
 
 ```yaml
 plugins:
@@ -14,18 +15,27 @@ plugins:
         url: "https://example.com/dashboard"
 ```
 
-Saved configuration changes reload automatically. Search by name, add aliases or
-favorites as for any other command, or choose Quicklinks in the Ctrl+P filter.
-Press Tab to fill argument pills. Enter opens the URL; Ctrl+K offers Copy URL.
+Search by name or hostname, or choose **Quicklink** with Ctrl+P. Press Enter
+on **Search GitHub**, enter the search term and press Enter. At the optional
+`type` prompt, press Enter to use `repositories` or supply a different type.
+The launcher opens the resulting URL with `xdg-open`. To inspect the URL
+without opening it, choose **Copy URL** with Ctrl+K.
 
-IDs must be unique and stable. Up to three distinct `{name}` or `{name:default}`
-arguments are supported. Repeated names reuse the same value and must have the
-same default. Empty inputs use their default, if provided. Values are always
-percent-encoded and never interpreted as a second template or shell command.
+## Template rules
 
-Only HTTP(S) URLs are accepted. Credentials and placeholders in the URL authority
-are rejected. Invalid entries are omitted; the first entry wins for duplicate IDs.
-Disabling the provider uses `plugins.quicklinks.enabled: false`.
+- `{query}` is a required argument in this example. `{type:repositories}`
+  uses `repositories` when the corresponding value is empty or omitted.
+- Use up to three distinct argument names. Names start with an ASCII letter
+  or underscore and may also contain digits. Repeated names share one value
+  and must have identical defaults.
+- The launcher percent-encodes each inserted value once. For example, `a/b`
+  becomes `a%2Fb`. Inserted text cannot introduce new placeholders.
+- Use a fixed hostname. Credentials and placeholders in the authority are
+  rejected. Keep secrets out of URLs, which may appear in search results
+  and browser history.
 
-This first increment does **not** implement GUI creation/editing, import/export,
-custom browser selection, favicons, or the full snippet placeholder language.
+Use stable, unique IDs such as `github-search`. Its command ID is
+`quicklinks:github-search`. Invalid entries are skipped and the first valid
+entry for each ID wins. Set `plugins.quicklinks.enabled: false` and reload
+to disable all quicklinks. Edit the YAML to manage entries. The provider
+uses the system URL handler and has no per-link browser setting.

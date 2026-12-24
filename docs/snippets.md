@@ -1,6 +1,7 @@
 # Snippets
 
-Search and copy named text snippets. Configure them in `config.yaml`:
+Add named text snippets to `~/.config/x-cast/config.yaml`, then run
+`bin/x-cast reload` from the checkout.
 
 ```yaml
 plugins:
@@ -9,36 +10,42 @@ plugins:
       - id: greeting
         name: Greeting
         keywords: [hello, email]
-        text: |
-          Hello {argument name="Who" default="World"},
+        text: |-
+          Hello {argument name="Who"},
 
           Sent on {date}.
 ```
 
-Search by name/keywords, use Ctrl+P → Snippets to filter, Tab into argument pills,
-and Enter to copy. Paste normally in your destination app. Changes reload live.
-IDs must be unique and stable; first duplicate wins. Invalid entries are omitted.
-At most 500 configured entries and 256 Ki characters per snippet are accepted.
+Search by name or keyword. Ctrl+P and **Snippet** narrow the results. Press
+Enter on **Greeting**, supply a name and press Enter again. The launcher
+copies the expanded text through GTK. Paste it in the destination application.
 
-Supported placeholders:
+## Placeholders
 
 | Placeholder | Expansion |
-|---|---|
-| `{argument name="Who"}` | Required text argument; at most three distinct names |
-| `{argument name="Who" default="World"}` | Optional argument using its default when empty |
-| `{clipboard}` | Current clipboard text, read only when explicitly copying the snippet |
-| `{uuid}` | One generated UUID, reused for repeated placeholders in that expansion |
+| --- | --- |
+| `{argument name="Who"}` | Required text argument |
+| `{argument name="Who" default="World"}` | Uses `World` for an empty or omitted value |
+| `{clipboard}` | Current text from the regular GTK clipboard |
+| `{uuid}` | One UUID reused throughout this expansion |
 | `{date}` | Local `YYYY-MM-DD` |
 | `{time}` | Local `HH:MM:SS` |
-| `{datetime}` | Local date/time with numeric UTC offset |
-| `{cursor}` | Removed when copying; does not reposition the cursor |
+| `{datetime}` | Local date and time with numeric UTC offset |
+| `{cursor}` | Removed without moving the cursor |
 
-Repeated arguments must use the same default. Substituted text is never evaluated
-as a second template. Ordinary code braces and unrecognized placeholders are
-preserved literally; double braces such as `{{date}}` remain literal too.
+Use up to three distinct argument names. Repeated names must have identical
+defaults. Substitutions are literal. Ordinary braces, unknown placeholders
+and double braces such as `{{date}}` are preserved. Date and time values
+come from the local `date` command.
 
-No automatic typing/expansion, snippet nesting, custom date formats, modifiers,
-dropdown arguments, or GUI CRUD/import/export is implemented. These are not
-claimed as Raycast-compatible. Snippets live in your config as plaintext: avoid
-putting passwords in configuration. Clipboard contents are never indexed or
-persisted by this provider. Disable with `plugins.snippets.enabled: false`.
+The launcher reads `{clipboard}` only when you run the snippet, after checking
+arguments. This works independently of [clipboard history](clipboard.md).
+If history capture is enabled, it can retain the expanded text you copy.
+Store no secrets in snippets. The YAML file is plaintext, and search results
+can expose snippet templates through the local IPC API.
+
+The provider considers the first 500 entries and keeps the first valid entry
+for each ID. Both the template and the expanded text are limited to 262,144
+characters. Set `plugins.snippets.enabled: false` and reload to disable
+snippets. There is no automatic typing, nested expansion, custom date format
+or graphical snippet editor.
