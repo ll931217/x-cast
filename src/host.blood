@@ -96,7 +96,11 @@ priv fn record_prompt(mut app: Launcher, move target: Target, prompt: std.json.V
 
 priv fn launch_url(url: str) -> bool needs { std.sys.Process, xcast.ui.Desktop } {
     if url.is_empty() || url.starts_with("-") || url.contains("\0") { return false }
-    let child = std.sys.spawn_io(command("xdg-open", [url.clone()]), std.sys.SpawnOptions {
+    launch_helper(command("xdg-open", [url.clone()]))
+}
+
+priv fn launch_helper(cmd: std.sys.Command) -> bool needs { std.sys.Process, xcast.ui.Desktop } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, detached: true, own_group: false, reset_sigpipe: true
     }) ?? return false
     match std.sys.IoChild.detach(move child) {
@@ -141,6 +145,11 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     if !copy.is_empty() && !app.window.copy_text(copy) { fail Problem { message: "Clipboard unavailable" } }
     let url = text(result, "url")
     if !url.is_empty() && !launch_url(url) { fail Problem { message: "Cannot open URL" } }
+    let hud = text(result, "hud")
+    if provider.starts_with("native-") && !hud.is_empty() {
+        let shown = !hud.contains("\0") && launch_helper(command("notify-send", ["--", "x-cast", hud]))
+        if !shown && copy.is_empty() && url.is_empty() { fail Problem { message: "Desktop notifications unavailable" } }
+    }
     if provider != "clipboard-history" && flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
     // The desktop has already consumed these effects. Do not echo expanded
     // clipboard contents, private links or snippet text back through IPC.

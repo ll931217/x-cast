@@ -87,6 +87,7 @@ priv fn emit(entry: Entry) -> Fragment fails { Rejected } {
     let spec = entry.spec
     let items = entry.port.items
     let fragment = Fragment {}
+    let bytes = 0u64
     if items.is_empty() || items.len() > 256 { fail Rejected { message: "expected 1–256 commands" } }
     for i in 0..items.len() {
         let item = items[i]
@@ -116,7 +117,10 @@ priv fn emit(entry: Entry) -> Fragment fails { Rejected } {
             fragment.handlers.push("        if req.id == \"$id\" && req.action == \"$key\" {\n            return xcast_sdk.finish($body)\n        }\n")
         }
         row.push("actions", std.json.Value.parse(std.json.encode(actions)) ?? .Null)
-        fragment.commands.push(row.finish().encode())
+        let encoded = row.finish().encode()
+        bytes += encoded.len()
+        if bytes > 512 * 1024 { fail Rejected { message: "generated catalog too large" } }
+        fragment.commands.push(encoded)
         fragment.ids.push(id)
     }
     fragment

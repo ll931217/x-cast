@@ -33,6 +33,8 @@ test "list conversion rejects dynamic or unrecognized behavior with no partial c
     let api = "@raycast/api"
     let item = r##"<List.Item title="First" actions={<ActionPanel><Action.CopyToClipboard content="ok"/></ActionPanel>}/>"##
     let good = list_source(api, item)
+    let separator = std.json.decode<str>(r#""\u2028""#)?
+    assert !view("$good // $separator extra()", api, []).reason.is_empty()
     for bad in [good.replace("return", "run(); return"), "$good\nrun()", list_source(api, "$item{data.map(render)}"),
         good.replace("content=\"ok\"", "content={secret}"), good.replace("content=", "onCopy={run} content="),
         good.replace("CopyToClipboard", "Paste"), good.replace(api, "./shim"), good.replace("title=", "title='x' title="),

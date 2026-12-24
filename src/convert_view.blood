@@ -113,6 +113,9 @@ priv fn Jsx.keywords(mut p: Jsx) -> Vec<str> fails { JsxProblem } {
 priv fn view(source: str, api: str, args: Vec<str>) -> Port {
     if !args.is_empty() { return Port { reason: "static lists cannot use command arguments" } }
     if source.len() > 1024 * 1024 { return Port { reason: "JSX source exceeds 1 MiB" } }
+    for ch in source.chars() {
+        if ch == 0x2028 || ch == 0x2029 { return Port { reason: "Unsupported Unicode line separator" } }
+    }
     let parser = Jsx { source: source.clone() }
     let items = parser.module(api) catch { e => return Port { reason: e.reason } }
     Port { items }
