@@ -24,7 +24,6 @@ priv fn answer(line: str, mut catalog: xcast.root.Catalog) -> str needs { std.sy
         "files" => xcast.files.request(json)
         "clipboard" => xcast.clipboard.request(json)
         "apps" => xcast.apps.request(json)
-        "execution" => xcast.execution.request(json)
         "themes" => xcast.themes.request(json)?
         "settings" => xcast.settings.request(json)
         "plugin_api" => xcast.plugin_api.request(json)?

@@ -36,11 +36,3 @@ test "virtual rows use the original index and fallback defaults" {
     let answer = request(raw.replace("fallbacks", "answers"))?
     assert answer.contains("demo:answer-8")
 }
-
-test "only plugins accept animated notices and null outcomes" {
-    let input = r#"{"op":"outcome","value":{"toast":{"style":"animated","title":"Running"}}}"#
-    assert request(input)? == "true"
-    assert xcast.execution.request(input.replace("value", "outcome")).contains("Invalid toast")
-    assert request(r#"{"op":"outcome","value":null}"#)? == "true"
-    assert request(r#"{"op":"outcome","value":{"prompt":{"kind":"confirmation"},"visit":false}}"#)? == "false"
-}

@@ -98,10 +98,6 @@ priv fn candidate(provider: str, fallback: bool, query: str, move row: Row) -> C
 pub fn request(json: str) -> str fails { std.json.Bad } {
     let input = std.json.Cursor.new(json)
     let op = input.field("op")?.as_str()?
-    if op == "outcome" {
-        let value = input.field("value")?.decode<std.json.Value>()?
-        return std.json.encode(xcast.execution.valid_plugin_outcome(value))
-    }
     let provider = input.field("provider")?.as_str()?
     let query = input.str_or("query", "")?
     let items = input.field("rows")?
