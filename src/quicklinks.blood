@@ -1,0 +1,74 @@
+namespace xcast.quicklinks
+
+pub fn request(json: str) -> str { xcast.templates.request(json, false) }
+
+pub fn hostname(url: str) -> str fails { xcast.templates.Invalid } {
+    let invalid = xcast.templates.Invalid { message: "Quicklink URL must use HTTP or HTTPS" }
+    for i in 0..url.len() {
+        if url.byte(i) < 33 {
+            fail xcast.templates.Invalid { message: "Quicklink URL cannot contain whitespace or control characters" }
+        }
+    }
+    let split = std.text.split_once(url, "://") ?? fail invalid
+    let scheme = std.text.lower(split.before)
+    if scheme != "https" && scheme != "http" { fail invalid }
+    let tail = split.after
+    let end = std.text.find_byte_from(tail, 0, { c => c == '/' || c == '?' || c == '#' }) ?? tail.len()
+    let authority = tail[0..end].clone()
+    if authority.contains("@") || authority.contains("{") || authority.contains("}") || authority.contains("\\") {
+        fail xcast.templates.Invalid { message: "Quicklink authority cannot contain credentials or arguments" }
+    }
+    let host = ""
+    let suffix = ""
+    if authority.starts_with("[") {
+        let close = authority.find("]") ?? fail invalid
+        host = authority[1..close].clone()
+        let _ = std.sys.Ipv6Addr.parse(host) ?? fail invalid
+        suffix = authority[close + 1..authority.len()].clone()
+    } else {
+        if authority.contains("[") || authority.contains("]") { fail invalid }
+        let stop = authority.find(":") ?? authority.len()
+        host = authority[0..stop].clone()
+        suffix = authority[stop..authority.len()].clone()
+    }
+    if host.is_empty() { fail invalid }
+    if !suffix.is_empty() {
+        if !suffix.starts_with(":") { fail invalid }
+        if suffix.len() > 1 {
+            for i in 1..suffix.len() {
+                if !std.text.is_ascii_digit(suffix.byte(i)) { fail invalid }
+            }
+            let port = std.num.parse_u64(suffix[1..suffix.len()]) ?? fail invalid
+            if port > 65535 { fail invalid }
+        }
+    }
+    std.text.lower(host)
+}
+
+pub fn parse(text: str) -> Vec<xcast.templates.Part> fails { xcast.templates.Invalid } {
+    let parts: Vec<xcast.templates.Part> = []
+    let invalid = xcast.templates.Invalid { message: "Unsupported quicklink placeholder" }
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '}' { fail invalid }
+        if text.byte(i) != '{' {
+            i += 1
+            continue
+        }
+        let close = text.find_from("}", i + 1) ?? fail invalid
+        let token = text[i + 1..close].clone()
+        if token.contains("{") { fail invalid }
+        let split = token.find(":") ?? token.len()
+        let name = token[0..split].clone()
+        if name.is_empty() { fail invalid }
+        for j in 0..name.len() {
+            let c = name.byte(j)
+            if c != '_' && !std.text.is_ascii_alpha(c) && !(j > 0 && std.text.is_ascii_digit(c)) { fail invalid }
+        }
+        let fallback: Option<str> = if split == token.len() { .None } else { .Some(token[split + 1..token.len()].clone()) }
+        let slot = xcast.templates.Slot { name, fallback }
+        parts.push(xcast.templates.Part { start: i, end: close + 1, argument: .Some(move slot) })
+        i = close + 1
+    }
+    parts
+}

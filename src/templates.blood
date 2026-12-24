@@ -1,0 +1,202 @@
+namespace xcast.templates
+
+pub struct Invalid {
+    pub message: str
+    pub kind: str = "ValueError"
+}
+
+pub struct Slot {
+    pub name: str
+    pub fallback: Option<str>
+}
+
+pub struct Part {
+    pub start: u64
+    pub end: u64
+    pub argument: Option<Slot> = .None
+    pub token: str = ""
+}
+
+@derive(std.Json)
+priv struct Pill {
+    name: str
+    placeholder: str
+    r#type: str = "text"
+    optional: bool
+}
+
+@derive(std.Json)
+priv struct Candidate {
+    id: str
+    title: str
+    subtitle: str
+    type_label: str
+    category: str
+    keywords: Vec<str>
+    arguments: Vec<Pill>
+    data: Map<str, std.json.Value>
+}
+
+priv fn slots(parts: Vec<Part>, snippet: bool) -> Vec<Slot> fails { Invalid } {
+    let result: Vec<Slot> = []
+    for part in parts {
+        let .Some(slot) = part.argument else { continue }
+        let found = false
+        for current in result {
+            if current.name != slot.name { continue }
+            if current.fallback != slot.fallback {
+                let label = if snippet { "snippet" } else { "quicklink" }
+                fail Invalid { message: "Repeated $label arguments must have the same default" }
+            }
+            found = true
+        }
+        if !found {
+            if result.len() == 3 {
+                let label = if snippet { "Snippets" } else { "Quicklinks" }
+                fail Invalid { message: "$label support at most three arguments" }
+            }
+            result.push(slot.clone())
+        }
+    }
+    result
+}
+
+priv fn field(entry: std.json.Value, name: str, snippet: bool) -> str fails { Invalid } {
+    let value = entry.get(name) ?? std.json.Value.Null
+    let text = value.as_str() ?? ""
+    if text.is_empty() || (!snippet && text.trim().is_empty()) {
+        let label = if snippet { "Snippet needs" } else { "Quicklink needs a nonempty" }
+        fail Invalid { message: "$label $name" }
+    }
+    text
+}
+
+priv fn candidate(entry: std.json.Value, snippet: bool) -> Candidate fails { Invalid } {
+    let label = if snippet { "Snippet" } else { "Quicklink" }
+    if !entry.is_object() { fail Invalid { message: "$label must be a mapping", kind: "TypeError" } }
+    let id = field(entry, "id", snippet)?
+    let title = field(entry, "name", snippet)?
+    let key = if snippet { "text" } else { "url" }
+    let text = field(entry, key, snippet)?
+    let keywords: Vec<str> = []
+    if snippet {
+        if entry.get_view("keywords") is .Some(list) {
+            let invalid = Invalid { message: "Snippet keywords must be a list of text" }
+            if !list.is_array() { fail invalid }
+            for i in 0..list.len() {
+                let item = list.at(i) ?? std.json.Value.Null
+                let .Some(word) = item.as_str() else { fail invalid }
+                keywords.push(move word)
+            }
+        }
+    } else {
+        keywords.push("quicklink")
+        keywords.push(xcast.quicklinks.hostname(text)?)
+    }
+    let parts = if snippet { xcast.snippets.parse(text)? } else { xcast.quicklinks.parse(text)? }
+    let pills: Vec<Pill> = []
+    let defaults = Map.new<str, Option<str>>()
+    let specs: Vec<Map<str, str>> = []
+    for slot in slots(parts, snippet)? {
+        let name = slot.name.clone()
+        pills.push(Pill { name: name.clone(), placeholder: name.clone(), optional: slot.fallback.is_some() })
+        if snippet {
+            let spec = Map.new<str, str>()
+            spec.insert("name", name.clone())
+            if slot.fallback is .Some(value) { spec.insert("default", value.clone()) }
+            specs.push(move spec)
+        } else {
+            defaults.insert(name.clone(), slot.fallback.clone())
+        }
+    }
+    let data = Map.new<str, std.json.Value>()
+    data.insert(key.clone(), .Str(text.clone()))
+    let meta = if snippet { std.json.encode(specs) } else { std.json.encode(defaults) }
+    let value = std.json.Value.parse(meta) ?? std.json.Value.Null
+    data.insert(if snippet { "arguments" } else { "defaults" }, move value)
+    Candidate {
+        id, title, subtitle: if snippet { "Copy text snippet" } else { text }
+        type_label: label
+        category: if snippet { "snippets" } else { "quicklinks" }
+        keywords, arguments: pills, data
+    }
+}
+
+priv fn expand(root: std.json.Cursor, snippet: bool) -> str fails { Invalid, std.json.Bad } {
+    let key = if snippet { "text" } else { "url" }
+    let text = root.field("data")?.field(key)?.as_str()?
+    if !snippet { let _ = xcast.quicklinks.hostname(text)? }
+    let parts = if snippet { xcast.snippets.parse(text)? } else { xcast.quicklinks.parse(text)? }
+    let values = root.field("values")?.decode<Vec<std.json.Value>>()?
+    let replacements = Map.new<str, str>()
+    for slot in slots(parts, snippet)? {
+        let index = replacements.len()
+        let value = ""
+        if index < values.len() {
+            let .Some(s) = values[index].as_str() else {
+                let label = if snippet { "Snippet" } else { "Quicklink" }
+                fail Invalid { message: "$label arguments must be text", kind: "TypeError" }
+            }
+            value = s
+        }
+        if value.is_empty() {
+            let .Some(default_value) = slot.fallback else { fail Invalid { message: "${slot.name} is required" } }
+            value = default_value.clone()
+        }
+        replacements.insert(slot.name.clone(), move value)
+    }
+    let tokens = Map.new<str, str>()
+    if snippet && root.opt_field("tokens")? is .Some(obj) { tokens = obj.decode<Map<str, str>>()? }
+    let need: Vec<str> = []
+    for part in parts {
+        if !part.token.is_empty() && !tokens.contains(part.token) && !need.contains(part.token) {
+            need.push(part.token.clone())
+        }
+    }
+    if !need.is_empty() { return "{\"need\":${std.json.encode(need)}}" }
+    let output = ""
+    let offset: u64 = 0
+    for part in parts {
+        output.push(text[offset..part.start])
+        if part.argument is .Some(slot) {
+            let value = replacements.lookup(slot.name) ?? ""
+            if snippet { output.push(value) } else { std.enc.push_percent(mut output, value, .Component) }
+        } else if !part.token.is_empty() {
+            output.push(tokens.lookup(part.token) ?? "")
+        }
+        offset = part.end
+        if snippet && output.len() > 4 * xcast.snippets.MAX_TEXT {
+            fail Invalid { message: "Expanded snippet is too large" }
+        }
+    }
+    output.push(text[offset..text.len()])
+    if snippet && xcast.snippets.oversized(output) { fail Invalid { message: "Expanded snippet is too large" } }
+    std.json.encode(output)
+}
+
+priv fn handle(json: str, snippet: bool) -> str fails { Invalid, std.json.Bad } {
+    let root = std.json.Cursor.new(json)
+    match root.field("op")?.as_str()? {
+        "parse" => std.json.encode(candidate(root.field("entry")?.decode<std.json.Value>()?, snippet)?)
+        "expand" => expand(root, snippet)?
+        "candidates" => {
+            let rows: Vec<Candidate> = []
+            let ids = Set.new<str>()
+            let entries = root.field("entries")?.decode<Vec<std.json.Value>>()?
+            for i in 0..entries.len() {
+                if snippet && i == 500 { break }
+                let row = candidate(entries[i], snippet) ?? continue
+                if ids.insert(row.id.clone()) { rows.push(move row) }
+            }
+            std.json.encode(rows)
+        }
+        _ => fail Invalid { message: "Invalid template operation" }
+    }
+}
+
+pub fn request(json: str, snippet: bool) -> str {
+    try { handle(json, snippet)? } catch {
+        Invalid { message, kind } => "{\"error\":${std.json.encode(message)},\"type\":${std.json.encode(kind)}}"
+        std.json.Bad { .. } => r#"{"error":"Expected valid template input","type":"TypeError"}"#
+    }
+}

@@ -1,0 +1,296 @@
+namespace xcast.calculator
+
+// Parse the bounded arithmetic grammar directly. A malformed expression, domain
+// error or non-finite result falls through to normal launcher search.
+@derive(Copy)
+priv struct Invalid {}
+
+priv enum Number {
+    Integer { value: std.bigint.BigInt }
+    Real { value: f64 }
+}
+
+priv fn Number.real(x: Number) -> f64 {
+    match x {
+        .Integer(i) => i.to_f64()
+        .Real(v) => v
+    }
+}
+
+priv fn Number.negate(x: Number) -> Number {
+    match x {
+        .Integer(i) => .Integer(i.neg())
+        .Real(v) => .Real(-v)
+    }
+}
+
+priv fn checked(value: f64) -> Number fails { Invalid } {
+    if !value.is_finite() { fail Invalid {} }
+    .Real(value)
+}
+
+priv fn integer_op(a: std.bigint.BigInt, b: std.bigint.BigInt, op: str) -> Number fails { Invalid } {
+    let value = match op {
+        "+" => a.add(b)
+        "-" => a.sub(b)
+        "*" => a.mul(b)
+        "^" => {
+            let power = b.to_i64_checked() ?? fail Invalid {}
+            if power < 0 { return checked(a.to_f64().pow(b.to_f64()))? }
+            // Bound intermediate integers too, including nested exponents.
+            if power > 1000 || a.bit_len() * power.to_u64() > 8192 { fail Invalid {} }
+            a.pow(power.to_u32())
+        }
+        "//" | "%" => {
+            let (q, r) = a.div_rem(b) ?? fail Invalid {}
+            let adjust = !r.is_zero() && r.is_neg() != b.is_neg()
+            if op == "%" {
+                if adjust { r.add(b) } else { r }
+            } else {
+                if adjust { q.sub(std.bigint.BigInt.one()) } else { q }
+            }
+        }
+        _ => fail Invalid {}
+    }
+    if value.bit_len() > 8192 { fail Invalid {} }
+    .Integer(move value)
+}
+
+priv fn combine(left: Number, right: Number, op: str) -> Number fails { Invalid } {
+    if op != "/" && left is .Integer(a) && right is .Integer(b) { return integer_op(a, b, op)? }
+    let a = left.real()
+    let b = right.real()
+    if b == 0.0 && (op == "/" || op == "//" || op == "%") { fail Invalid {} }
+    if op == "^" && b.abs() > 1000.0 { fail Invalid {} }
+    let value = match op {
+        "+" => a + b
+        "-" => a - b
+        "*" => a * b
+        "/" => a / b
+        "//" => (a / b).floor()
+        "%" => a - (a / b).floor() * b
+        "^" => a.pow(b)
+        _ => fail Invalid {}
+    }
+    checked(value)?
+}
+
+priv fn rounded(x: f64, digits: f64) -> f64 fails { Invalid } {
+    if digits.fract() != 0.0 { fail Invalid {} }
+    if digits > 18.0 { return x }
+    if digits >= 0.0 {
+        return std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(x, digits.to_u64())) ?? fail Invalid {}
+    }
+    if digits < -308.0 { return 0.0 }
+    let scale = std.f64.pow(10.0, -digits)
+    (x / scale).round_ties_even() * scale
+}
+
+priv fn call(name: str, first: Number, second: Option<f64>, degrees: bool) -> Number fails { Invalid } {
+    let x = first.real()
+    let unit = if degrees { std.f64.PI / 180.0 } else { 1.0 }
+    if second.is_some() && name != "round" && name != "ln" { fail Invalid {} }
+    if name == "fact" {
+        if x < 0.0 || x > 170.0 || x.fract() != 0.0 { fail Invalid {} }
+        let n = std.bigint.BigInt.one()
+        for i in 1..=x.to_u64() { n = n.mul(std.bigint.BigInt.from_i64(i.to_i64())) }
+        return .Integer(move n)
+    }
+    let value = match name {
+        "sqrt" => x.sqrt()
+        "cbrt" => x.cbrt()
+        "abs" => x.abs()
+        "exp" => x.exp()
+        "floor" => x.floor()
+        "ceil" => x.ceil()
+        "round" => rounded(x, second ?? 0.0)?
+        "ln" => if second is .Some(base) { x.ln() / base.ln() } else { x.ln() }
+        "log" => x.log10()
+        "log2" => x.log2()
+        "sin" => (x * unit).sin()
+        "cos" => (x * unit).cos()
+        "tan" => (x * unit).tan()
+        "asin" => x.asin() / unit
+        "acos" => x.acos() / unit
+        "atan" => x.atan() / unit
+        _ => fail Invalid {}
+    }
+    checked(value)?
+}
+
+priv struct Parser {
+    input: str
+    degrees: bool
+    pos: u64 = 0
+    math: bool = false
+}
+
+priv fn Parser.peek(p: Parser) -> u8 {
+    if p.pos < p.input.len() { p.input.byte(p.pos) } else { 0 }
+}
+
+priv fn Parser.skip(mut p: Parser) {
+    while std.text.is_ascii_space(p.peek()) { p.pos += 1 }
+}
+
+priv fn Parser.take(mut p: Parser, c: u8) -> bool {
+    if p.peek() != c { return false }
+    p.pos += 1
+    true
+}
+
+priv fn Parser.number(mut p: Parser) -> Number fails { Invalid } {
+    let start = p.pos
+    while std.text.is_ascii_digit(p.peek()) { p.pos += 1 }
+    let decimal = p.take('.')
+    if decimal { while std.text.is_ascii_digit(p.peek()) { p.pos += 1 } }
+    let exponent = p.take('e')
+    if exponent {
+        if p.peek() == '-' || p.peek() == '+' { p.pos += 1 }
+        while std.text.is_ascii_digit(p.peek()) { p.pos += 1 }
+    }
+    let raw = p.input[start..p.pos].clone()
+    let value: Number = if decimal || exponent {
+        let x = std.num.parse_f64(raw) ?? fail Invalid {}
+        checked(x)?
+    } else {
+        let i = std.bigint.BigInt.parse(raw) ?? fail Invalid {}
+        .Integer(move i)
+    }
+    p.skip()
+    if p.peek() == '%' {
+        let mark = p.pos
+        p.pos += 1
+        p.skip()
+        let c = p.peek()
+        if p.pos == p.input.len() || c == '+' || c == '-' || c == '*' || c == '/' || c == ')' || c == '^' || p.input[p.pos..p.input.len()].starts_with("of") {
+            p.math = true
+            return .Real(value.real() / 100.0)
+        }
+        p.pos = mark
+    }
+    value
+}
+
+priv fn Parser.atom(mut p: Parser) -> Number fails { Invalid } {
+    p.skip()
+    if p.take('-') { return p.expression(3)?.negate() }
+    if p.take('+') { return p.expression(3)? }
+    if p.take('(') {
+        let value = p.expression(0)?
+        if !p.take(')') { fail Invalid {} }
+        return value
+    }
+    if std.text.is_ascii_digit(p.peek()) || p.peek() == '.' { return p.number()? }
+    if !std.text.is_ascii_alpha(p.peek()) { fail Invalid {} }
+    let start = p.pos
+    while std.text.is_ascii_alnum(p.peek()) { p.pos += 1 }
+    let name = p.input[start..p.pos].clone()
+    p.skip()
+    if !p.take('(') {
+        return match name {
+            "pi" => .Real(std.f64.PI)
+            "tau" => .Real(std.f64.TAU)
+            "e" => .Real(std.f64.E)
+            _ => fail Invalid {}
+        }
+    }
+    p.math = true
+    let first = p.expression(0)?
+    let second: Option<f64> = if p.take(',') { .Some(p.expression(0)?.real()) } else { .None }
+    if !p.take(')') { fail Invalid {} }
+    call(name, first, second, p.degrees)?
+}
+
+// Power binds more tightly than unary signs and associates to the right.
+priv fn Parser.expression(mut p: Parser, minimum: u64) -> Number fails { Invalid } {
+    let value = p.atom()?
+    while true {
+        p.skip()
+        let c = p.peek()
+        let op = match c {
+            '+' => "+"
+            '-' => "-"
+            '*' => "*"
+            '/' => if p.input[p.pos..p.input.len()].starts_with("//") { "//" } else { "/" }
+            '%' => "%"
+            '^' => "^"
+            'o' => if p.input[p.pos..p.input.len()].starts_with("of") && p.input[0..p.pos].trim().ends_with("%") { "of" } else { break }
+            _ => break
+        }
+        let precedence: u64 = if op == "^" { 4 } else if op == "+" || op == "-" { 1 } else { 2 }
+        if precedence < minimum { break }
+        p.math = true
+        p.pos += op.len()
+        let rhs = p.expression(if op == "^" { precedence } else { precedence + 1 })?
+        value = combine(value, rhs, if op == "of" { "*" } else { op })?
+    }
+    value
+}
+
+priv fn trim_fraction(text: str) -> str {
+    if !text.contains(".") { return text.clone() }
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '.' { end -= 1 }
+    text[0..end].clone()
+}
+
+priv fn display(number: Number) -> str fails { Invalid } {
+    if number is .Integer(i) && i.bit_len() <= 60 {
+        let value = i.to_i64_checked() ?? fail Invalid {}
+        if value > -1000000000000000000 && value < 1000000000000000000 { return "$value" }
+    }
+    let value = number.real()
+    if !value.is_finite() { fail Invalid {} }
+    let sci = std.text.fmt_f64_sci(value, 11)
+    let split = std.text.split_once(sci, "e") ?? fail Invalid {}
+    let power = std.num.parse_i64(split.after) ?? fail Invalid {}
+    if power >= 12 && power < 15 {
+        let rounded = std.num.parse_f64(sci) ?? fail Invalid {}
+        return "${rounded.to_i64()}"
+    }
+    if power >= 12 || power < -4 { return "${trim_fraction(split.before)}e${split.after}" }
+    trim_fraction(std.text.fmt_f64_fixed_ties_even(value, (11 - power).to_u64()))
+}
+
+// A trailing "+10%" or "-10%" adjusts the entire expression to its left.
+priv fn normalize(query: str) -> str {
+    let s = std.text.lower(query.trim()).replace("×", "*").replace("÷", "/").replace("**", "^")
+    if !s.ends_with("%") { return s }
+    let body = s[0..s.len() - 1].trim()
+    let start = body.len()
+    while start > 0 && (std.text.is_ascii_digit(body.byte(start - 1)) || body.byte(start - 1) == '.') {
+        start -= 1
+    }
+    if start == body.len() { return s }
+    let prefix = body[0..start].trim()
+    if prefix.len() > 1 && (prefix.ends_with("+") || prefix.ends_with("-")) {
+        let base = prefix[0..prefix.len() - 1]
+        let op = prefix[prefix.len() - 1..prefix.len()]
+        let amount = body[start..body.len()]
+        return "($base)*(1$op$amount/100)"
+    }
+    s
+}
+
+pub fn evaluate(query: str, degrees: bool) -> Option<str> {
+    if query.is_empty() || query.len() > 400 { return .None }
+    let length: u64 = 0
+    for _ in query.chars() { length += 1 }
+    if length > 200 { return .None }
+    let parser = Parser { input: normalize(query), degrees }
+    let value = parser.expression(0) ?? return .None
+    if !parser.math || parser.pos != parser.input.len() { return .None }
+    let answer = display(value) ?? return .None
+    .Some(move answer)
+}
+
+pub fn request(json: str) -> str {
+    let root = std.json.Cursor.new(json)
+    let text = root.str_or("query", "") ?? ""
+    let degrees = root.bool_or("degrees", false) ?? false
+    let .Some(answer) = evaluate(text, degrees) else { return "null" }
+    let result: Vec<str> = [move answer, text.trim()]
+    std.json.encode(result)
+}

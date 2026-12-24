@@ -8,6 +8,9 @@ priv fn answer(line: str) -> str fails { std.json.Bad } {
     match parts.before {
         "history" => xcast.history.request(json)?
         "ranker" => xcast.ranker.request(json)
+        "calculator" => xcast.calculator.request(json)
+        "snippets" => xcast.snippets.request(json)
+        "quicklinks" => xcast.quicklinks.request(json)
         _ => r#"{"error":"unknown core method"}"#
     }
 }

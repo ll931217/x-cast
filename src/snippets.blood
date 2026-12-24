@@ -1,0 +1,85 @@
+namespace xcast.snippets
+
+pub const MAX_TEXT: u64 = 262144
+
+pub fn request(json: str) -> str { xcast.templates.request(json, true) }
+
+pub fn oversized(text: str) -> bool {
+    if text.len() <= MAX_TEXT { return false }
+    let length: u64 = 0
+    for _ in text.chars() {
+        length += 1
+        if length > MAX_TEXT { return true }
+    }
+    false
+}
+
+// Parse shell-style quoting without evaluating substitutions or escapes as commands.
+priv fn argument(token: str) -> xcast.templates.Slot fails { xcast.templates.Invalid } {
+    let invalid = xcast.templates.Invalid { message: "Invalid snippet argument option" }
+    let opts = Map.new<str, str>()
+    let i = "argument".len()
+    while i < token.len() {
+        if std.text.is_ascii_space(token.byte(i)) {
+            i += 1
+            continue
+        }
+        let word = std.bytes.Bytes.new()
+        let quote: u8 = 0
+        while i < token.len() {
+            let c = token.byte(i)
+            i += 1
+            if quote == 0 && std.text.is_ascii_space(c) { break }
+            if quote == 0 && (c == 34 || c == 39) {
+                quote = c
+            } else if c == quote && quote != 0 {
+                quote = 0
+            } else if c == 92 && quote != 39 {
+                if i == token.len() { fail invalid }
+                let next = token.byte(i)
+                if quote == 34 && next != 92 && next != 34 { word.push_byte(c) }
+                word.push_byte(next)
+                i += 1
+            } else {
+                word.push_byte(c)
+            }
+        }
+        if quote != 0 { fail invalid }
+        let item = word.to_str() ?? fail invalid
+        let pair = std.text.split_once(item, "=") ?? fail invalid
+        if (pair.before != "name" && pair.before != "default") || opts.contains(pair.before) { fail invalid }
+        opts.insert(pair.before.clone(), pair.after.clone())
+    }
+    let name = opts.lookup("name") ?? ""
+    if name.is_empty() { fail xcast.templates.Invalid { message: "Snippet arguments need a name" } }
+    xcast.templates.Slot { name, fallback: opts.lookup("default") }
+}
+
+pub fn parse(text: str) -> Vec<xcast.templates.Part> fails { xcast.templates.Invalid } {
+    if oversized(text) { fail xcast.templates.Invalid { message: "Snippet is too large" } }
+    let parts: Vec<xcast.templates.Part> = []
+    let offset: u64 = 0
+    while offset < text.len() {
+        let start = text.find_from("{", offset) ?? break
+        offset = start + 1
+        if start > 0 && text.byte(start - 1) == '{' { continue }
+        let close = offset
+        while close < text.len() && text.byte(close) != '{' && text.byte(close) != '}' { close += 1 }
+        if close == text.len() { break }
+        if text.byte(close) == '{' {
+            offset = close
+            continue
+        }
+        offset = close + 1
+        if offset < text.len() && text.byte(offset) == '}' { continue }
+        let token = text[start + 1..close].clone()
+        if token == "argument" || (token.starts_with("argument") && std.text.is_ascii_space(token.byte(8)) && !token.contains("\n")) {
+            parts.push(xcast.templates.Part { start, end: offset, argument: .Some(argument(token)?) })
+        } else if token == "cursor" {
+            parts.push(xcast.templates.Part { start, end: offset })
+        } else if token == "date" || token == "time" || token == "datetime" || token == "uuid" || token == "clipboard" {
+            parts.push(xcast.templates.Part { start, end: offset, token })
+        }
+    }
+    parts
+}
