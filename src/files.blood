@@ -1,0 +1,218 @@
+namespace xcast.files
+
+@derive(std.Json)
+priv struct Config {
+    roots: Vec<str>
+    excludes: Vec<str>
+    include_hidden: bool
+    max_files: u64
+    max_entries: u64
+    refresh_seconds: u64
+    invalid: bool
+}
+
+priv fn strings(raw: std.json.Value, key: str, limit: u64, fallback: Vec<str>, mut invalid: bool) -> Vec<str> {
+    let .Some(values) = raw.get_view(key) else { return fallback.clone() }
+    if !values.is_array() {
+        invalid = true
+        return fallback.clone()
+    }
+    if values.len() > limit { invalid = true }
+    let out: Vec<str> = []
+    for i in 0..std.num.min(values.len(), limit) {
+        let item = values.at(i) ?? std.json.Value.Null
+        let text = item.as_str() ?? ""
+        if text.trim().is_empty() || text.contains("\0") {
+            invalid = true
+        } else if !out.contains(text) {
+            out.push(move text)
+        }
+    }
+    out
+}
+
+priv fn number(raw: std.json.Value, key: str, fallback: u64, low: u64, high: u64, mut invalid: bool) -> u64 {
+    let .Some(item) = raw.get_view(key) else { return fallback }
+    let value = item.as_u64() ?? 0
+    if value >= low && value <= high { return value }
+    invalid = true
+    fallback
+}
+
+priv fn config(raw: std.json.Value) -> Config {
+    let invalid = false
+    let roots = strings(raw, "roots", 64, [], mut invalid)
+    if raw.get_view("enabled") is .Some(value) && value.as_bool() == .Some(false) {
+        roots.clear()
+    }
+    let excludes = strings(raw, "excludes", 128, ["node_modules", ".git", ".cache", "__pycache__"], mut invalid)
+    let hidden = false
+    if raw.get_view("include_hidden") is .Some(value) {
+        if value.as_bool() is .Some(flag) { hidden = flag } else { invalid = true }
+    }
+    let files = number(raw, "max_files", 10000, 1, 50000, mut invalid)
+    let entries = number(raw, "max_entries", 100000, 1, 500000, mut invalid)
+    let refresh = number(raw, "refresh_seconds", 60, 5, 3600, mut invalid)
+    Config {
+        roots, excludes, include_hidden: hidden,
+        max_files: files, max_entries: entries, refresh_seconds: refresh,
+        invalid
+    }
+}
+
+// Match fnmatchcase-style classes by Unicode code point. A missing closing
+// bracket means a literal '['. Leading ']' and trailing '-' are literal.
+priv fn character_class(pattern: str, start: u64, c: u32) -> (bool, u64) {
+    let i = start + 1
+    let negate = i < pattern.len() && pattern.byte(i) == '!'
+    if negate { i += 1 }
+    let first = i
+    let matched = false
+    while i < pattern.len() {
+        if i > first && pattern.byte(i) == ']' { return (matched != negate, i + 1) }
+        let lo = std.text.decode_char(pattern, i)
+        i += lo.len
+        if i + 1 < pattern.len() && pattern.byte(i) == '-' && pattern.byte(i + 1) != ']' {
+            let hi = std.text.decode_char(pattern, i + 1)
+            if lo.c <= c && c <= hi.c { matched = true }
+            i += 1 + hi.len
+        } else if lo.c == c {
+            matched = true
+        }
+    }
+    (c == 91, start + 1)
+}
+
+// Only the most recent '*' needs a retry point. Slashes match wildcards too.
+priv fn matches(pattern: str, text: str) -> bool {
+    let pos: u64 = 0
+    let i: u64 = 0
+    let retry: u64 = 0
+    let star: u64 = 0
+    while i < text.len() {
+        if pos < pattern.len() && pattern.byte(pos) == '*' {
+            pos += 1
+            star = pos
+            retry = i
+            continue
+        }
+        let ch = std.text.decode_char(text, i)
+        if pos < pattern.len() {
+            let part = std.text.decode_char(pattern, pos)
+            let (matched, after) = if pattern.byte(pos) == '[' {
+                character_class(pattern, pos, ch.c)
+            } else {
+                (pattern.byte(pos) == '?' || part.c == ch.c, pos + part.len)
+            }
+            if matched {
+                i += ch.len
+                pos = after
+                continue
+            }
+        }
+        if star == 0 { return false }
+        retry += std.text.decode_char(text, retry).len
+        i = retry
+        pos = star
+    }
+    while pos < pattern.len() && pattern.byte(pos) == '*' { pos += 1 }
+    pos == pattern.len()
+}
+
+@derive(std.Json)
+priv struct Entry {
+    name: str
+    directory: bool
+}
+
+@derive(std.Json)
+priv struct Batch {
+    base: str
+    directory: str
+    entries: Vec<Entry>
+    excludes: Vec<str>
+    hidden: bool
+}
+
+@derive(std.Json)
+priv struct PathData { path: str }
+
+@derive(std.Json)
+priv struct Row {
+    id: str
+    title: str
+    subtitle: str
+    keywords: Vec<str>
+    type_label: str = "File"
+    category: str = "files"
+    root: str = "searching"
+    data: PathData
+}
+
+@derive(std.Json)
+priv struct Selection {
+    directories: Vec<str> = []
+    rows: Vec<Row> = []
+}
+
+priv fn excluded(patterns: Vec<str>, name: str, relative: str) -> bool {
+    for pattern in patterns {
+        if matches(pattern, name) || (name != relative && matches(pattern, relative)) { return true }
+    }
+    false
+}
+
+priv fn select(batch: Batch) -> Selection {
+    let out = Selection {}
+    let prefix = std.path.relative(batch.base, batch.directory)
+    for entry in batch.entries {
+        let name = entry.name
+        if name.is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\0") { continue }
+        if !batch.hidden && name.starts_with(".") { continue }
+        let relative = if prefix == "." { name.clone() } else { std.path.join(prefix, name) }
+        if excluded(batch.excludes, name, relative) { continue }
+        let path = std.path.join(batch.directory, name)
+        if entry.directory {
+            out.directories.push(move path)
+        } else {
+            out.rows.push(Row {
+                id: path.clone(), title: name.clone(), subtitle: batch.directory.clone()
+                keywords: [path.clone()], data: PathData { path }
+            })
+        }
+    }
+    out
+}
+
+priv fn perform(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    let action = root.field("action")?.as_str()?
+    if action != "open" && action != "reveal" && action != "copy" { return "null" }
+    let path = root.field("path")?.as_str()?
+    let data = root.field("data")?.decode<std.json.Value>()?
+    let actual = data.get("path") ?? std.json.Value.Null
+    if !path.starts_with("/") || path.contains("\0") || data.len() != 1 || actual.as_str() != .Some(path.clone()) {
+        return r#"{"toast":{"style":"failure","title":"File index changed; search again"}}"#
+    }
+    if action == "copy" { return r#"{"close":true,"visit":true,"hud":"Copied absolute path"}"# }
+    let file = if action == "reveal" { std.path.parent(path) ?? "/" } else { path }
+    let encoded = ""
+    std.enc.push_percent(mut encoded, file, .Component)
+    let uri = encoded.replace("%2F", "/")
+    "{\"close\":true,\"visit\":true,\"uri\":\"file://$uri\"}"
+}
+
+priv fn handle(json: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(json)
+    match root.field("op")?.as_str()? {
+        "config" => std.json.encode(config(root.field("settings")?.decode<std.json.Value>()?))
+        "batch" => std.json.encode(select(root.field("batch")?.decode<Batch>()?))
+        "filters" => r#"[{"id":"files","title":"Files"}]"#
+        "actions" => r#"[{"id":"open","title":"Open File"},{"id":"reveal","title":"Reveal in File Manager"},{"id":"copy","title":"Copy Absolute Path"}]"#
+        "perform" => perform(root)?
+        _ => r#"{"type":"ValueError","error":"Unknown file operation"}"#
+    }
+}
+
+pub fn request(json: str) -> str {
+    handle(json) ?? r#"{"type":"TypeError","error":"Invalid file-search input"}"#
+}

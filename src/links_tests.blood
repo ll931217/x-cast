@@ -1,0 +1,58 @@
+namespace xcast.links
+
+priv fn call(op: str, args: str) -> str {
+    request("{\"op\":\"$op\",\"args\":[$args]}")
+}
+
+test "extension and script-command links with arguments" {
+    let link = call("parse", r#""raycast://extensions/acme/My%20Tools/Say-Hello?arguments=%7B%22argument1%22%3A%22Ann%22%7D""#)
+    assert link == r#"{"command":"say-hello","extension":"my-tools","arguments":{"argument1":"Ann"}}"#
+    assert call("parse", r#""raycast://script-commands/hello""#) == r#"{"command":"hello","extension":"","arguments":null}"#
+}
+
+test "unsupported links and junk" {
+    assert call("parse", r#""raycast://confetti""#) == "null"
+    assert call("parse", r#""https://example.com""#) == "null"
+    assert call("parse", r#""""#) == "null"
+}
+
+priv const HELLO: str = r#"{"id":"script-commands:/s/hello.sh","title":"Say Hello","subtitle":"Demo","arguments":[{"name":"argument1","optional":false},{"name":"argument2","optional":true}]}"#
+priv const OTHER: str = r#"{"id":"script-commands:/t/hello.sh","title":"Say Hello","subtitle":"Other","arguments":[]}"#
+
+test "resolve prefers the matching extension and preserves the candidate" {
+    let named = r#"{"command":"say-hello","extension":"demo","arguments":{"argument1":"Ann"}}"#
+    let hit = call("resolve", "[$OTHER,$HELLO],$named")
+    assert hit == "{\"candidate\":$HELLO,\"arguments\":[\"Ann\",\"\"],\"missingArguments\":false}"
+    let fallback = call("resolve", "[$OTHER,$HELLO],{\"command\":\"say-hello\",\"extension\":\"other-pkg\"}")
+    assert fallback == "{\"candidate\":$OTHER,\"arguments\":[],\"missingArguments\":false}"
+}
+
+test "resolve reports missing arguments, accepts positional values and misses unknown commands" {
+    let missing = r#"{"command":"say-hello","extension":"","arguments":null}"#
+    let positional = r#"{"command":"say-hello","extension":"","arguments":["Bo","x"]}"#
+    let unknown = r#"{"command":"nope","extension":"","arguments":null}"#
+    assert call("resolve", "[$HELLO],$missing") == "{\"candidate\":$HELLO,\"arguments\":[\"\",\"\"],\"missingArguments\":true}"
+    assert call("resolve", "[$HELLO],$positional") == "{\"candidate\":$HELLO,\"arguments\":[\"Bo\",\"x\"],\"missingArguments\":false}"
+    assert call("resolve", "[$HELLO],$unknown") == "null"
+}
+
+test "slug drops desktop suffix and punctuation" {
+    assert call("slug", "42") == r#""42""#
+    assert call("slug", "false") == r#""""#
+    assert call("slug", r#""Firefox Web Browser.desktop""#) == r#""firefox-web-browser""#
+    assert call("slug", r#""--A b..C--.DESKTOP""#) == r#""a-b-c""#
+}
+
+test "decoding preserves plus signs, malformed escapes and the last query value" {
+    assert call("decode", r#""A%20B+C""#) == r#""A B+C""#
+    assert call("decode", r#""%20A%FF""#) == r#""%20A%FF""#
+    assert call("parseArguments", r#""42""#) == "null"
+    assert call("parseArguments", r#""%7B""#) == "null"
+    let url = r#""raycast:///script-commands//test?arguments=[]&arguments=%5Bfalse%5D#ignored""#
+    assert call("parse", url) == r#"{"command":"test","extension":"","arguments":[false]}"#
+}
+
+test "argumentValues keeps specification order and stringifies JSON values" {
+    assert call("argumentValues", r#"[{"name":"b"},{"name":"a"},{}],{"a":false,"b":0}"#) == r#"["0","false",""]"#
+    assert call("argumentValues", r#"[{},{},{},{}],[null,[1,"x"],{}]"#) == r#"["","1,x","[object Object]",""]"#
+}

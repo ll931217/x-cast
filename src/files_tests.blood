@@ -1,0 +1,41 @@
+namespace xcast.files
+
+test "file search validates siblings while remaining opt-in" {
+    let defaults = config(std.json.Value.Null)
+    assert defaults.roots.is_empty() && !defaults.invalid
+    assert defaults.max_files == 10000 && defaults.max_entries == 100000
+    let settings = config(std.json.Value.parse(r#"{"roots":[1,null,"","/home/a","/home/a"],"max_files":true,"include_hidden":"yes","refresh_seconds":1}"#)?)
+    assert settings.invalid
+    assert settings.roots.len() == 1 && settings.roots[0] == "/home/a"
+    assert settings.max_files == 10000 && !settings.include_hidden && settings.refresh_seconds == 60
+    assert config(std.json.Value.parse(r#"{"roots":["/tmp"],"enabled":false}"#)?).roots.is_empty()
+}
+
+test "file exclusion supports wildcards, Unicode and negated ranges" {
+    assert matches("*.txt", "reports/a.txt")
+    assert matches("docs/**/?.[tT][!a-z]t", "docs/f/台.TXt")
+    assert !matches("docs/?.txt", "docs/ab.txt")
+    assert matches("a[0-9]*", "a7")
+    assert !matches("[!知文]", "文")
+    assert matches("[[]a[]]", "[a]")
+    assert matches("[oops", "[oops")
+    assert matches("a*b*c", "abbbc")
+    assert !matches("*x", "file")
+}
+
+test "file search prunes subtrees by root-relative paths and basename" {
+    let payload = r#"{"op":"batch","batch":{"directory":"/root/dir","base":"/root","hidden":false,"excludes":["dir/private","*.tmp"],"entries":[{"name":"private","directory":true},{"name":"ok","directory":true},{"name":"a.tmp","directory":false},{"name":"文.txt","directory":false},{"name":".x","directory":false}]}}"#
+    let result = std.json.decode<Selection>(request(payload))?
+    assert result.directories.len() == 1 && result.directories[0] == "/root/dir/ok"
+    assert result.rows.len() == 1 && result.rows[0].data.path == "/root/dir/文.txt"
+}
+
+test "file open and reveal use percent encoded URIs and reject stale actions" {
+    let payload = r#"{"op":"perform","path":"/tmp/a #;$(x)","data":{"path":"/tmp/a #;$(x)"},"action":"open"}"#
+    let reply = request(payload)
+    assert std.json.Cursor.new(reply).field("uri")?.as_str()? == "file:///tmp/a%20%23%3B%24%28x%29"
+    let parent = request(payload.replace("open", "reveal"))
+    assert std.json.Cursor.new(parent).field("uri")?.as_str()? == "file:///tmp"
+    let stale = request(r#"{"op":"perform","path":"","data":{"path":"/private"},"action":"copy"}"#)
+    assert stale.contains("failure")
+}

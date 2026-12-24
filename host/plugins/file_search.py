@@ -1,6 +1,5 @@
 """Opt-in, bounded filename indexing; filesystem and process work stays off Qt."""
 
-import fnmatch
 import os
 import subprocess
 import time
@@ -8,53 +7,25 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
+try:
+    from native import invoke
+except ModuleNotFoundError:
+    from host.native import invoke
+
 DEFAULT_EXCLUDES = ("node_modules", ".git", ".cache", "__pycache__")
+BATCH_SIZE = 128
 
 
 def configuration(raw):
-    """Keep good siblings; no filesystem access while reading live settings."""
-    raw = raw if isinstance(raw, dict) else {}
-    warnings = []
-
-    def strings(key, default, limit):
-        value = raw.get(key, default)
-        if not isinstance(value, list):
-            warnings.append(key)
-            return tuple(default)
-        valid = []
-        for item in value[:limit]:
-            if isinstance(item, str) and item.strip() and "\0" not in item:
-                valid.append(item)
-            else:
-                warnings.append(key)
-        if len(value) > limit:
-            warnings.append(key)
-        return tuple(dict.fromkeys(valid))
-
-    def number(key, default, minimum, maximum):
-        value = raw.get(key, default)
-        if type(value) is not int or not minimum <= value <= maximum:
-            warnings.append(key)
-            return default
-        return value
-
-    roots = strings("roots", [], 64)
-    if raw.get("enabled", True) is False:
-        roots = ()
-    excludes = strings("excludes", list(DEFAULT_EXCLUDES), 128)
-    hidden = raw.get("include_hidden", False)
-    if type(hidden) is not bool:
-        hidden = False
-        warnings.append("include_hidden")
-    config = (
-        roots,
-        excludes,
-        hidden,
-        number("max_files", 10000, 1, 50000),
-        number("max_entries", 100000, 1, 500000),
-        number("refresh_seconds", 60, 5, 3600),
-    )
-    return config, bool(warnings)
+    settings = invoke("files", {"op": "config", "settings": raw})
+    return (
+        tuple(settings["roots"]),
+        tuple(settings["excludes"]),
+        settings["include_hidden"],
+        settings["max_files"],
+        settings["max_entries"],
+        settings["refresh_seconds"],
+    ), settings["invalid"]
 
 
 def scan(config):
@@ -63,6 +34,33 @@ def scan(config):
     rows, seen, visited = [], set(), set()
     errors, entries, limited = 0, 0, False
     deadline = time.monotonic() + 10
+
+    def collect():
+        if not batch:
+            return False
+        result = invoke(
+            "files",
+            {
+                "op": "batch",
+                "batch": {
+                    "base": str(base),
+                    "directory": str(directory),
+                    "hidden": hidden,
+                    "excludes": excludes,
+                    "entries": batch,
+                },
+            },
+        )
+        batch.clear()
+        pending.extend(Path(path) for path in result["directories"])
+        for row in result["rows"]:
+            if row["id"] not in seen:
+                seen.add(row["id"])
+                rows.append(row)
+                if len(rows) == max_files:
+                    return True
+        return False
+
     for root in roots:
         try:
             base = Path(root).expanduser()
@@ -82,6 +80,7 @@ def scan(config):
                 if directory in visited:
                     continue
                 visited.add(directory)
+                batch = []
                 try:
                     with os.scandir(directory) as children:
                         for entry in children:
@@ -89,45 +88,26 @@ def scan(config):
                             if entries > max_entries or time.monotonic() >= deadline:
                                 limited = True
                                 break
-                            path = Path(entry.path)
-                            relative = path.relative_to(base).as_posix()
-                            if (
-                                (not hidden and entry.name.startswith("."))
-                                or any(
-                                    fnmatch.fnmatchcase(entry.name, pattern)
-                                    or fnmatch.fnmatchcase(relative, pattern)
-                                    for pattern in excludes
-                                )
-                                or entry.is_symlink()
-                            ):
-                                continue
                             try:
-                                if entry.is_dir(follow_symlinks=False):
-                                    pending.append(path)
-                                elif entry.is_file(follow_symlinks=False):
-                                    absolute = str(path)
-                                    if absolute in seen:
-                                        continue
-                                    seen.add(absolute)
-                                    rows.append(
-                                        {
-                                            "id": absolute,
-                                            "title": entry.name,
-                                            "subtitle": str(path.parent),
-                                            "keywords": [absolute],
-                                            "type_label": "File",
-                                            "category": "files",
-                                            "root": "searching",
-                                            "data": {"path": absolute},
-                                        }
-                                    )
-                                    if len(rows) >= max_files:
-                                        limited = True
-                                        break
-                            except OSError:
+                                if entry.is_symlink():
+                                    continue
+                                is_dir = entry.is_dir(follow_symlinks=False)
+                                if not is_dir and not entry.is_file(
+                                    follow_symlinks=False
+                                ):
+                                    continue
+                                # Skip non-UTF-8 filenames instead of corrupting their paths.
+                                entry.name.encode("utf-8")
+                                batch.append({"name": entry.name, "directory": is_dir})
+                                if len(batch) >= BATCH_SIZE and collect():
+                                    limited = True
+                                    break
+                            except (OSError, UnicodeError):
                                 errors += 1
                 except OSError:
                     errors += 1
+                if collect():
+                    limited = True
         except (OSError, ValueError, RuntimeError):
             errors += 1
         if limited:
@@ -209,32 +189,25 @@ class FileSearch:
         return self.rows
 
     def filters(self):
-        return [{"id": "files", "title": "Files"}]
+        return invoke("files", {"op": "filters"})
 
     def actions_for(self, candidate):
-        return [
-            {"id": "open", "title": "Open File"},
-            {"id": "reveal", "title": "Reveal in File Manager"},
-            {"id": "copy", "title": "Copy Absolute Path"},
-        ]
+        return invoke("files", {"op": "actions"})
 
     def perform(self, candidate, action, ctx):
-        if action not in ("open", "reveal", "copy"):
-            return None
         self.refresh()
         path = candidate.get("id")
-        if (
-            not isinstance(path, str)
-            or path not in self.paths
-            or candidate.get("data") != {"path": path}
-        ):
-            return {
-                "toast": {
-                    "style": "failure",
-                    "title": "File index changed; search again",
-                }
-            }
-
+        result = invoke(
+            "files",
+            {
+                "op": "perform",
+                "action": action,
+                "path": path if isinstance(path, str) and path in self.paths else "",
+                "data": candidate.get("data"),
+            },
+        )
+        if not result or "toast" in result:
+            return result
         if action == "copy":
             try:
                 self.api.copy(path)
@@ -242,26 +215,27 @@ class FileSearch:
                 return {
                     "toast": {"style": "failure", "title": "Could not copy file path"}
                 }
-            return {"close": True, "visit": True, "hud": "Copied absolute path"}
+            return result
+
+        uri = result.pop("uri")
 
         def work():
-            target = Path(path).parent if action == "reveal" else Path(path)
-            result = subprocess.run(
-                ["xdg-open", target.as_uri()],
+            process = subprocess.run(
+                ["xdg-open", uri],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=15,
                 check=False,
             )
-            return result.returncode == 0
+            return process.returncode == 0
 
         def done(result):
             if result is not True:
                 self.api.notify("failure", "Could not " + action + " file path")
 
         self.api.run_in_background(work, done)
-        return {"close": True, "visit": True}
+        return result
 
 
 def register(api):
