@@ -6,6 +6,8 @@ priv struct Target {
     action: str = ""
     args: Vec<str> = []
     token: str = ""
+    reference: str = ""
+    confirmation: bool = false
 }
 
 priv struct Launcher {
@@ -50,6 +52,9 @@ priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Secti
 }
 
 priv fn lookup(app: Launcher, data: std.json.Value) -> Target fails { Problem } {
+    if data.get_view("ref").is_some() == data.get_view("id").is_some() {
+        fail Problem { message: "Expected one target ID or reference" }
+    }
     let reference = text(data, "ref")
     if !reference.is_empty() {
         for name in app.sessions.keys_view() {
@@ -82,6 +87,7 @@ priv fn filters(app: Launcher) -> std.json.Value {
 
 priv fn record_prompt(mut app: Launcher, move target: Target, prompt: std.json.Value) -> std.json.Value {
     target.token = token(mut app)
+    target.confirmation = text(prompt, "kind") == "confirmation"
     let result = put(put(.Null, "prompt", prompt), "continuation", .Str(target.token.clone()))
     app.pending = move target
     result
@@ -149,16 +155,21 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
 
 priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
     let target = lookup(app, data)?
+    for key in ["action", "continuation"] {
+        if data.get_view(key) is .Some(value) && !value.is_str() {
+            fail Problem { message: "Expected $key string" }
+        }
+    }
     target.action = text(data, "action")
     let continuation = text(data, "continuation")
     let confirmed = false
     if !continuation.is_empty() {
         let prev = app.pending
-        if continuation != prev.token || prev.item != target.item || (!target.action.is_empty() && target.action != prev.action) {
+        if continuation != prev.token || prev.reference != target.reference || prev.item != target.item || (!target.action.is_empty() && target.action != prev.action) {
             fail Problem { message: "Expired or mismatched prompt" }
         }
         target = prev.clone()
-        confirmed = xcast.arguments.missing_required(target.args, field(target.item, "arguments")) < 0
+        confirmed = prev.confirmation
         app.pending = Target {}
     }
     if data.get_view("arguments") is .Some(args) {
@@ -211,7 +222,7 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
                         let key = token(mut app)
                         let item = groups[i].rows[j].clone()
                         groups[i].rows[j] = put(item, "ref", .Str(key.clone()))
-                        refs.insert(key, Target { item, query: q.clone() })
+                        refs.insert(key.clone(), Target { item, query: q.clone(), reference: key })
                     }
                 }
                 app.sessions.insert(session, refs)

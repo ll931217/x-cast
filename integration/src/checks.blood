@@ -62,6 +62,26 @@ priv fn clipboard(expected: str) needs { std.sys.Process, std.sys.Clock }
     fail Problem { message: "Clipboard did not receive '$expected'" }
 }
 
+priv fn snapshots(bin: str) needs { std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let session = rpc(bin, "rootSearch.openSession", "{}", true)?.encode()
+    let query = "{\"query\":\"Copy Greeting\",\"session\":$session}"
+    let results = rpc(bin, "rootSearch.search", query, true)?
+    let row = results.at(0)?.get("rows")?.at(0)?
+    let reference = row.get("ref")?.encode()
+    let data = "{\"ref\":$reference}"
+    let prompt = rpc(bin, "rootSearch.performAction", data, true)?
+    let token = prompt.get("continuation")?.encode()
+    let input = "\"arguments\":[\"world\"],\"continuation\":$token"
+    let _ = rpc(bin, "rootSearch.performAction", "{\"id\":\"native-greeting:hello\",$input}", false)?
+    let request = "{\"ref\":$reference,$input}"
+    let _ = rpc(bin, "rootSearch.performAction", request, true)?
+    let _ = rpc(bin, "rootSearch.performAction", request, false)?
+    let _ = rpc(bin, "rootSearch.search", query, true)?
+    let _ = rpc(bin, "rootSearch.getActions", data, false)?
+    let _ = rpc(bin, "rootSearch.closeSession", "{\"session\":$session}", true)?
+}
+
 priv fn checks(bin: str, pid: u32) needs { std.sys.Process, std.sys.Clock }
     fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
     catalog(bin)?
@@ -72,7 +92,6 @@ priv fn checks(bin: str, pid: u32) needs { std.sys.Process, std.sys.Clock }
     let value = rpc(bin, "rootSearch.performAction", r#"{"id":"snippets:hello"}"#, true)?
     if value.get_view("copy").is_some() { fail Problem { message: "Private snippet leaked in RPC response" } }
     clipboard("Hi 42")?
-    let _ = rpc(bin, "rootSearch.performAction",
-        r#"{"id":"native-greeting:hello","action":"copy","arguments":["world"]}"#, true)?
+    snapshots(bin)?
     clipboard("Hello, world!")?
 }
