@@ -1,0 +1,191 @@
+namespace xcast.ranker
+
+// SPEC §7.3, reference/02-backend.md §4.2–4.5. Keep the original candidate
+// objects in the caller. Indices preserve identity and break otherwise equal ties.
+priv fn string_field(c: std.json.Value, key: str) -> str {
+    let .Some(v) = c.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn number_field(c: std.json.Value, key: str) -> Option<f64> {
+    let .Some(v) = c.get_view(key) else { return .None }
+    v.as_f64()
+}
+
+priv fn flag(c: std.json.Value, key: str) -> bool {
+    let .Some(v) = c.get_view(key) else { return false }
+    v.as_bool() ?? false
+}
+
+priv fn strings(c: std.json.Value, key: str) -> Vec<str> {
+    let .Some(values) = c.get_view(key) else { return [] }
+    let results: Vec<str> = []
+    for i in 0..values.len() {
+        if values.at_view(i) is .Some(value) {
+            if value.as_str() is .Some(s) { results.push(move s) }
+            else if key == "searchTerms" { results.push(string_field(value, "term")) }
+        }
+    }
+    results
+}
+
+priv struct Query {
+    lower: str
+    units: Vec<u16>
+    folded: Vec<u16>
+    sensitivity: str
+    dots: bool
+    now: f64
+    boost: bool
+}
+
+priv fn make_query(query: str, options: std.json.Value) -> Query {
+    let lower = query.trim().lower()
+    let units = std.utf16.utf8_to_utf16(lower)
+    let boost = units.len() >= 3
+    for c in lower.chars() {
+        if std.text.is_whitespace(std.text.Char(c)) { boost = false; break }
+    }
+    Query {
+        boost
+        sensitivity: string_field(options, "sensitivity")
+        dots: flag(options, "literalQueryDots")
+        now: number_field(options, "nowMs") ?? 0.0
+        folded: std.utf16.utf8_to_utf16(transliterate(lower).lower())
+        lower: move lower
+        units: move units
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Kind { None, Prefix, Exact }
+
+priv fn prefix(text: str, q: str) -> Kind {
+    if q.is_empty() { return .None }
+    if text == q { .Exact } else if text.starts_with(q) { .Prefix } else { .None }
+}
+
+// 30 = exact, 20 = prefix, 11..13 = query extends the term by 1..3 units.
+priv fn learned(c: std.json.Value, q: Query, frecency: f64) -> u64 {
+    if frecency <= 1.0 || q.lower.is_empty() { return 0 }
+    let .Some(opened) = number_field(c, "openedAt") else { return 0 }
+    if q.now - opened > 1468800000.0 { return 0 }
+    let best: u64 = 0
+    for raw in strings(c, "searchTerms") {
+        let term = raw.lower()
+        if term.is_empty() { continue }
+        match prefix(term, q.lower) {
+            .Exact => return 30
+            .Prefix => best = 20
+            .None => {
+                if q.lower.starts_with(term) {
+                    let left = q.units.len() - std.utf16.utf8_to_utf16(term).len()
+                    if left <= 3 { best = std.num.max(best, 10 + left) }
+                }
+            }
+        }
+    }
+    best
+}
+
+priv struct Record {
+    index: u64
+    pin: Option<f64>
+    title: str
+    extension: str
+    priority: u64
+    contact: bool
+    heuristic: f64
+    frecency: f64
+    has_alias: bool
+    alias: Kind = .None
+    title_kind: Kind = .None
+    title_score: f64 = -9007199254740991.0
+    subtitle_score: f64 = -9007199254740991.0
+    term: u64 = 0
+    boosted: bool = false
+    matched: bool = false
+}
+
+priv fn priority(kind: str) -> u64 {
+    match kind {
+        "application" => 5
+        "command" => 4
+        "quicklink" | "menu-bar" => 3
+        "preference" | "file" | "calendar-event" => 1
+        _ => 0
+    }
+}
+
+priv fn test_field(text: str, q: Query) -> Hit {
+    fuzzy(normalize(text), q.units, q.dots)
+}
+
+priv fn record(c: std.json.Value, q: Query, index: u64) -> Record {
+    let kind = string_field(c, "type")
+    let alias = string_field(c, "alias")
+    let raw = string_field(c, "title")
+    let title = transliterate(raw)
+    let r = Record {
+        index
+        pin: number_field(c, "pinPriority")
+        title: title.lower()
+        extension: transliterate(string_field(c, "extensionTitle")).lower()
+        priority: priority(kind)
+        contact: kind == "contact"
+        heuristic: number_field(c, "sortHeuristic") ?? 0.0
+        frecency: number_field(c, "frecency") ?? 1.0
+        has_alias: !alias.is_empty()
+    }
+    if q.lower.is_empty() { return r }
+    if q.lower.starts_with("/") {
+        let parts = try std.text.split_once(title, "/")
+        if parts is .Ok(pair) { title = "${pair.before} ${pair.after}" }
+    }
+    let n = q.units.len()
+    r.alias = prefix(alias.lower(), q.lower)
+    r.term = learned(c, q, r.frecency)
+    for term in strings(c, "boostedTerms") {
+        if term.lower() == q.lower { r.boosted = true; break }
+    }
+    let normalized = normalize(title)
+    let hit = fuzzy(normalized, q.folded, q.dots)
+    r.title_score = hit.score
+    r.matched = r.alias != .None || passes(hit, n, q.sensitivity)
+    if hit.score == MAX_SCORE { r.title_kind = .Exact }
+    else if title.lower().starts_with(q.lower) { r.title_kind = .Prefix }
+    if q.boost && hit.score != MAX_SCORE && whole_word(normalized, q.folded) {
+        r.title_score = std.num.max(r.title_score, 2.5 + 2.0 * n.to_f64())
+    }
+
+    let alt_best = -MAX_SCORE
+    for alt in strings(c, "alternateTitles") {
+        let m = test_field(alt, q)
+        if r.title_kind == .None && alt.lower().starts_with(q.lower) { r.title_kind = .Prefix }
+        alt_best = std.num.max(alt_best, m.score)
+        if passes(m, n, q.sensitivity) { r.matched = true }
+    }
+    if q.boost {
+        if alt_best == MAX_SCORE { r.title_kind = .Exact }
+        else { r.title_score = std.num.max(r.title_score, alt_best) }
+    }
+
+    let subtitle = string_field(c, "subtitle")
+    if !subtitle.is_empty() && subtitle.lower() != raw.lower() {
+        let m = test_field(subtitle, q)
+        r.subtitle_score = m.score
+        if passes(m, n, q.sensitivity) { r.matched = true }
+    }
+    if !r.matched {
+        let keywords = strings(c, "keywords")
+        if !subtitle.is_empty() {
+            keywords.push("$raw $subtitle")
+            keywords.push("$subtitle $raw")
+        }
+        if q.lower.contains(".") { keywords.push(string_field(c, "bundleId")) }
+        for word in keywords {
+            if passes(test_field(word, q), n, q.sensitivity) { r.matched = true; break }
+        }
+    }
+    r
+}

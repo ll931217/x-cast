@@ -1,0 +1,202 @@
+namespace xcast.ranker
+
+// Non-numeric runs use pre-folded titles. Compare decimal runs as strings,
+// so the order is independent of floating-point precision and leading zeros.
+priv fn digits(s: str, start: u64) -> (u64, u64) {
+    let i = start
+    while i < s.len() && s.byte(i) == '0' { i += 1 }
+    let first = i
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    (first, i)
+}
+
+priv fn weight(b: u8) -> u64 {
+    let punctuation = r#" _-,;:!?.'"()[]{}@*/\&#%`^+<=>|~$"#
+    if b < 128 && !std.text.is_ascii_digit(b) && !std.text.is_ascii_lower(b) {
+        return std.text.find_byte_in(punctuation, 0, punctuation.len(), b)
+    }
+    b.to_u64()
+}
+
+priv fn collate(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(j)
+        if std.text.is_ascii_digit(x) && std.text.is_ascii_digit(y) {
+            let (l, end_l) = digits(a, i)
+            let (r, end_r) = digits(b, j)
+            if end_l - l != end_r - r { return std.Ord.cmp(end_l - l, end_r - r) }
+            for k in 0..(end_l - l) {
+                if a.byte(l + k) != b.byte(r + k) { return std.Ord.cmp(a.byte(l + k), b.byte(r + k)) }
+            }
+            i = end_l
+            j = end_r
+        } else {
+            if x != y { return std.Ord.cmp(weight(x), weight(y)) }
+            i += 1
+            j += 1
+        }
+    }
+    std.Ord.cmp(a.len() - i, b.len() - j)
+}
+
+priv fn first(left: bool) -> Ordering { if left { .Less } else { .Greater } }
+
+priv fn plain(a: Record, b: Record) -> Ordering {
+    if a.frecency != b.frecency { return std.Ord.cmp(b.frecency, a.frecency) }
+    if a.has_alias != b.has_alias { return first(a.has_alias) }
+    if a.priority != b.priority { return std.Ord.cmp(b.priority, a.priority) }
+    if a.heuristic != b.heuristic { return std.Ord.cmp(a.heuristic, b.heuristic) }
+    let ext = collate(a.extension, b.extension)
+    if ext is .Equal { collate(a.title, b.title) } else { ext }
+}
+
+priv fn strong(r: Record) -> bool {
+    r.alias != .None || r.title_kind != .None || r.subtitle_score == MAX_SCORE || r.term >= 20
+}
+
+priv fn more_frecent(a: Record, b: Record) -> bool {
+    a.frecency > 1.0 && a.frecency > b.frecency
+}
+
+priv fn contact_wins(contact: Record, other: Record) -> bool {
+    more_frecent(contact, other) || (strong(contact) && !strong(other))
+}
+
+priv fn compare(a: Record, b: Record, exact_title: bool, exact_term: bool) -> Ordering {
+    // Alias, then the bucket-wide exact-title + learned-term exception.
+    if (a.alias == .Exact) != (b.alias == .Exact) { return first(a.alias == .Exact) }
+    let ae = a.term == 30
+    let be = b.term == 30
+    if exact_title && exact_term {
+        if ae != be { return first(ae) }
+        if ae && a.frecency != b.frecency { return std.Ord.cmp(b.frecency, a.frecency) }
+    }
+    if a.boosted != b.boosted {
+        if a.boosted && !more_frecent(b, a) { return .Less }
+        if b.boosted && !more_frecent(a, b) { return .Greater }
+    }
+    if a.contact != b.contact {
+        if a.contact && !contact_wins(a, b) { return .Greater }
+        if b.contact && !contact_wins(b, a) { return .Less }
+    }
+
+    if exact_title {
+        if a.title_kind == .Exact && b.title_kind == .Exact {
+            if a.term != b.term { return std.Ord.cmp(b.term, a.term) }
+            return plain(a, b)
+        }
+        if (a.title_kind == .Exact) != (b.title_kind == .Exact) { return first(a.title_kind == .Exact) }
+    }
+    if ae != be { return first(ae) }
+    if ae { return plain(a, b) }
+    if (a.subtitle_score == MAX_SCORE) != (b.subtitle_score == MAX_SCORE) {
+        return first(a.subtitle_score == MAX_SCORE)
+    }
+    if a.subtitle_score == MAX_SCORE {
+        if a.frecency != b.frecency { return std.Ord.cmp(b.frecency, a.frecency) }
+        if a.title_score != b.title_score { return std.Ord.cmp(b.title_score, a.title_score) }
+        return plain(a, b)
+    }
+    if (a.alias == .Prefix) != (b.alias == .Prefix) { return first(a.alias == .Prefix) }
+    if (a.term == 20) != (b.term == 20) { return first(a.term == 20) }
+    if (a.alias == .Prefix || a.term == 20) && a.frecency != b.frecency {
+        return std.Ord.cmp(b.frecency, a.frecency)
+    }
+    if (a.term == 13) != (b.term == 13) { return first(a.term == 13) }
+
+    let left = std.num.max(a.title_score, a.subtitle_score)
+    let right = std.num.max(b.title_score, b.subtitle_score)
+    if left != right { return std.Ord.cmp(right, left) }
+    if a.frecency != b.frecency { return std.Ord.cmp(b.frecency, a.frecency) }
+    if a.title_score != b.title_score { return std.Ord.cmp(b.title_score, a.title_score) }
+    if a.priority != b.priority { return std.Ord.cmp(b.priority, a.priority) }
+    if a.heuristic != b.heuristic { return std.Ord.cmp(a.heuristic, b.heuristic) }
+    collate(a.title, b.title)
+}
+
+// Contact and boost exceptions are pairwise, so they can form a cycle.
+// For small result sets use the same binary-insertion order
+// as the JS reference. Large lists still need an O(n log n) stable sort.
+priv fn sort_rows(mut rows: Vec<Record>, cmp: (Record, Record) -> Ordering) {
+    if rows.len() < 2 { return }
+    if rows.len() >= 64 {
+        rows.sort_by { a, b => cmp(a, b) }
+        return
+    }
+    let run: u64 = 1
+    // The reference detects an existing sorted run for eight or more rows.
+    if rows.len() >= 8 {
+        let descending = cmp(rows[1], rows[0]) is .Less
+        run = 2
+        while run < rows.len() && (cmp(rows[run], rows[run - 1]) is .Less) == descending { run += 1 }
+        if descending {
+            for i in 0..(run / 2) { rows.swap(i, run - 1 - i) }
+        }
+    }
+    for i in run..rows.len() {
+        let lo: u64 = 0
+        let hi = i
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cmp(rows[i], rows[mid]) is .Less { hi = mid }
+            else { lo = mid + 1 }
+        }
+        let j = i
+        while j > lo {
+            rows.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+priv fn append_bucket(mut result: Vec<u64>, move rows: Vec<Record>, matched: bool) {
+    let exact_title = false
+    let exact_term = false
+    for r in rows {
+        if r.title_kind == .Exact { exact_title = true }
+        if r.term == 30 { exact_term = true }
+    }
+    sort_rows(mut rows) { a, b =>
+        let ap = a.pin ?? 0.0
+        let bp = b.pin ?? 0.0
+        if ap != bp { std.Ord.cmp(ap, bp) }
+        else if matched { compare(a, b, exact_title, exact_term) }
+        else { plain(a, b) }
+    }
+    for r in rows { result.push(r.index) }
+}
+
+/// Return the indices of matching candidates in display order.
+pub fn rank(candidates: Vec<std.json.Value>, query: str, options: std.json.Value) -> Vec<u64> {
+    let q = make_query(query, options)
+    let pinned_matches: Vec<Record> = []
+    let pinned: Vec<Record> = []
+    let matches: Vec<Record> = []
+    let rest: Vec<Record> = []
+    for i in 0..candidates.len() {
+        let r = record(candidates[i], q, i)
+        if !r.matched && !q.lower.is_empty() && !flag(candidates[i], "alwaysMatching") { continue }
+        if r.pin.is_some() {
+            if r.matched { pinned_matches.push(move r) } else { pinned.push(move r) }
+        } else if r.matched { matches.push(move r) }
+        else { rest.push(move r) }
+    }
+    let result: Vec<u64> = []
+    append_bucket(mut result, move pinned_matches, true)
+    append_bucket(mut result, move pinned, false)
+    append_bucket(mut result, move matches, true)
+    append_bucket(mut result, move rest, false)
+    result
+}
+
+/// Bridge request: {candidates, query, options}. Replies contain indices only.
+pub fn request(json: str) -> str {
+    let root = std.json.Cursor.new(json)
+    let rows = try { root.field("candidates")?.decode<Vec<std.json.Value>>()? } catch { std.json.Bad { .. } => return "[]" }
+    let query = root.str_or("query", "") ?? ""
+    let options = try { root.field("options")?.decode<std.json.Value>()? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    std.json.encode(rank(rows, query, options))
+}

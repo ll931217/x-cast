@@ -1,0 +1,125 @@
+namespace xcast.ranker
+
+// JS counts UTF-16 code units. In particular an emoji takes two cells.
+priv struct Text {
+    units: Vec<u16>
+    boundaries: Vec<bool>
+}
+
+priv fn normalize(text: str) -> Text {
+    let flags: Vec<bool> = []
+    let previous = false
+    for c in std.utf16.utf8_to_utf16(text) {
+        flags.push(previous && c >= 65 && c <= 90)
+        previous = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+    }
+    Text { units: std.utf16.utf8_to_utf16(text.lower()), boundaries: move flags }
+}
+
+priv fn separator(c: u16) -> bool {
+    match c {
+        9 | 10 | 32 | 45 | 46 | 47 | 40 | 41 | 91 | 93 => true
+        _ => false
+    }
+}
+
+priv fn whole_word(t: Text, query: Vec<u16>) -> bool {
+    if query.is_empty() || query.len() > t.units.len() { return false }
+    for i in 0..=(t.units.len() - query.len()) {
+        if i > 0 && !separator(t.units[i - 1]) && !t.boundaries[i] { continue }
+        let end = i + query.len()
+        if end < t.units.len() && !separator(t.units[end]) && !t.boundaries[end] { continue }
+        let found = for j in 0..query.len() {
+            if query[j] != t.units[i + j] { break false }
+        } else { true }
+        if found { return true }
+    }
+    false
+}
+
+priv const MAX_SCORE: f64 = 9007199254740991.0
+
+@derive(Copy, Eq)
+priv struct Hit {
+    score: f64 = -9007199254740991.0
+    skipped: u64 = 0
+}
+
+priv fn passes(hit: Hit, length: u64, sensitivity: str) -> bool {
+    if hit.score == MAX_SCORE { return true }
+    if hit.score == -MAX_SCORE { return false }
+    let n = length.to_f64() - hit.skipped.to_f64()
+    match sensitivity {
+        "low" => true
+        "high" => hit.score > 2.0 * n
+        _ => hit.score >= 1.5 * (n - 2.0) + 4.0
+    }
+}
+
+priv fn query_sep(c: u16, dots: bool) -> bool { (!dots || c != 46) && separator(c) }
+
+priv fn subsequence(t: Vec<u16>, q: Vec<u16>, dots: bool) -> bool {
+    let at: u64 = 0
+    for c in q {
+        if query_sep(c, dots) {
+            for i in at..t.len() {
+                if separator(t[i]) { at = i + 1; break }
+            }
+        } else {
+            while at < t.len() && t[at] != c { at += 1 }
+            if at == t.len() { return false }
+            at += 1
+        }
+    }
+    true
+}
+
+// A running maximum replaces a scan of every previous column at each cell.
+// An adjacent predecessor scores in full. Any earlier one pays a single point.
+priv fn fuzzy(t: Text, q: Vec<u16>, dots: bool) -> Hit {
+    if q.is_empty() { return Hit {} }
+    if t.units == q { return Hit { score: MAX_SCORE } }
+    let n = t.units.len()
+    let needed: u64 = 0
+    for c in q { if !query_sep(c, dots) { needed += 1 } }
+    if needed > n || (needed > 2 && !subsequence(t.units, q, dots)) { return Hit {} }
+    let prev = Vec.filled<i64>(n, -1)
+    let cur = Vec.filled<i64>(n, -1)
+    let start: u64 = 0
+    let matched: u64 = 0
+    let skipped: u64 = 0
+    let best: i64 = -1
+    for c in q {
+        let sep = query_sep(c, dots)
+        let end = if needed > matched { n - (needed - matched - 1) } else { n }
+        let first = n
+        let peak: i64 = -1
+        let earlier: i64 = -1
+        for e in start..end {
+            cur[e] = -1
+            let adjacent = if e > 0 { prev[e - 1] } else { -1 }
+            let parent = std.num.max(earlier - 1, adjacent)
+            earlier = std.num.max(earlier, adjacent)
+            let unit = t.units[e]
+            let sep_match = sep && separator(unit)
+            if unit != c && !sep_match { continue }
+            let boundary = t.boundaries[e] || (e > 0 && separator(t.units[e - 1]))
+            let points: i64 = if sep_match { 1 }
+                else if e == 0 && matched == 0 { 4 }
+                else if boundary && !separator(unit) { 3 }
+                else { 2 }
+            let score = if matched == 0 { points } else { parent + points }
+            cur[e] = score
+            peak = std.num.max(peak, score)
+            if first == n { first = e }
+        }
+        if first < n {
+            start = first + 1
+            matched += 1
+            best = peak
+            std.mem.swap(mut prev, mut cur)
+        } else if sep { skipped += 1 }
+        else { return Hit {} }
+    }
+    if best < 0 { Hit {} } else { Hit { score: best.to_f64(), skipped } }
+}
