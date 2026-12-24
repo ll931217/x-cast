@@ -13,87 +13,35 @@ from itertools import islice
 from pathlib import Path
 
 from extension_services import ExtensionServices
+from native import invoke
 from PySide6.QtCore import QCoreApplication, QTimer
 
 RUNTIME = Path(__file__).resolve().parents[2] / "extensions" / "runtime.mjs"
 LIMIT = 262144
 
 
-def discover(directories):
-    """Bound directory entries, manifest bytes, commands and total returned rows."""
-    rows, remaining = [], 200
+def _roots(directories):
+    """Stream only the first 200 entries per configured directory."""
     for directory in directories[:32]:
         try:
-            base = Path(directory).expanduser()
+            base = Path(directory).expanduser().absolute()
             if (base / "package.json").is_file():
-                manifests = [base / "package.json"]
-            else:
-                with os.scandir(base) as entries:
-                    manifests = [
-                        Path(entry.path) / "package.json"
-                        for entry in islice(entries, 200)
-                        if entry.is_dir()
-                    ]
+                yield str(base)
+                continue
+            with os.scandir(base) as entries:
+                for entry in islice(entries, 200):
+                    if entry.is_dir():
+                        with suppress(UnicodeDecodeError):
+                            yield os.fsencode(entry.path).decode()
         except (OSError, ValueError, TypeError, RuntimeError):
             continue
-        for manifest in manifests[:remaining]:
-            remaining -= 1
-            try:
-                with manifest.open("rb") as stream:
-                    raw = stream.read(65537)
-                if len(raw) > 65536:
-                    continue
-                package = json.loads(raw)
-                commands = package.get("commands", [])
-                if not isinstance(package.get("name"), str) or not isinstance(
-                    commands, list
-                ):
-                    continue
-                for command in commands[:100]:
-                    try:
-                        row = discover_command(manifest, package["name"], command)
-                        if row:
-                            rows.append(row)
-                        if len(rows) == 2000:
-                            return rows
-                    except (
-                        OSError,
-                        ValueError,
-                        KeyError,
-                        TypeError,
-                        AttributeError,
-                        RuntimeError,
-                    ):
-                        continue
-            except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
-                continue
-        if remaining <= 0:
-            break
-    return rows
 
 
-def discover_command(manifest, name, command):
-    if command.get("mode", "view") != "view":
-        return None
-    slug = command["name"]
-    if not isinstance(slug, str) or not slug:
-        return None
-    source = command.get("source", "src/" + slug + ".tsx")
-    entry = (manifest.parent / source).resolve()
-    if not entry.is_relative_to(manifest.parent.resolve()) or not entry.is_file():
-        return None
-    return {
-        "id": str(manifest.resolve()) + ":" + slug,
-        "title": command.get("title", slug),
-        "subtitle": name,
-        "type_label": "Local Extension",
-        "data": {
-            "source": str(entry),
-            "root": str(manifest.parent.resolve()),
-            "name": name,
-            "slug": slug,
-        },
-    }
+def discover(directories):
+    roots = list(islice(_roots(directories), 200))
+    if not roots:
+        return []
+    return invoke("extensions", {"op": "discover", "roots": roots})
 
 
 def supervise(argv, initial, commands, events, stopped, timeout=15, responses=None):
@@ -317,14 +265,9 @@ class NodeExtensions:
         }
 
     def actions_for(self, candidate):
-        data = candidate.get("data") or {}
-        if data.get("exit"):
-            return [{"id": "exit", "title": "Exit Extension"}]
-        if data.get("error"):
-            return [{"id": "restart", "title": "Restart Extension"}]
-        if "actions" in data:
-            return data["actions"]
-        return [{"id": "launch", "title": "Open Local Extension"}]
+        return invoke(
+            "extensions", {"op": "actions", "data": candidate.get("data") or {}}
+        )
 
     def perform(self, candidate, action, ctx):
         if self.api.settings(self.id).get("enabled") is not True:
@@ -450,35 +393,16 @@ class NodeExtensions:
                     self.fail(frame["message"])
                     return
                 if kind == "render":
-                    view = frame.get("view", {})
-                    if not isinstance(view, dict):
-                        raise TypeError("Invalid view metadata")
-                    if view.get("revision", 0) < self.search_revision:
-                        view = {**view, "searchText": self.view.get("searchText", "")}
-                    self.view = view
-                    rows = frame["rows"]
-                    if not isinstance(rows, list) or len(rows) > 500:
-                        raise ValueError("Invalid render rows")
-                    if any(
-                        not isinstance(row, dict)
-                        or not isinstance(row.get("keywords", ""), str)
-                        for row in rows
-                    ):
-                        raise TypeError("Invalid render row or keywords")
-                    self.rows = [
+                    render = invoke(
+                        "extensions",
                         {
-                            "id": row["id"],
-                            "title": row["title"],
-                            "subtitle": row.get("subtitle", ""),
-                            "section": row.get("section", ""),
-                            "icon": row.get("icon", ""),
-                            "data": {
-                                "actions": row["actions"],
-                                "keywords": row.get("keywords", ""),
-                            },
-                        }
-                        for row in rows
-                    ]
+                            "op": "render",
+                            "frame": frame,
+                            "revision": self.search_revision,
+                            "searchText": self.view.get("searchText", ""),
+                        },
+                    )
+                    self.view, self.rows = render["view"], render["rows"]
                     self.api.changed()
                 elif kind == "copy":
                     self.api.copy(frame["text"])

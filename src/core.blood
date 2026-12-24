@@ -33,6 +33,7 @@ priv fn answer(line: str, mut catalog: xcast.root.Catalog) -> str needs { std.sy
         "settings" => xcast.settings.request(json)
         "bundles" => xcast.bundles.request(json)
         "plugin_api" => xcast.plugin_api.request(json)?
+        "extensions" => xcast.extensions.request(json)?
         _ => r#"{"error":"unknown core method"}"#
     }
 }

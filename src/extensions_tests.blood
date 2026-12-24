@@ -1,0 +1,58 @@
+namespace xcast.extensions
+
+test "only regular view command sources inside the resolved package root are discoverable" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ext/src")?
+        std.sys.Fs.make_dir_all("/ext-other")?
+        std.sys.write_text("/ext-other/foreign.js", "")?
+        std.sys.write_text("/ext/src/view.tsx", "")?
+        std.sys.Fs.symlink("/ext-other/foreign.js", "/ext/escape.js")?
+        std.sys.Fs.symlink("/ext/src/view.tsx", "/ext/alias.js")?
+        std.sys.write_text("/ext/package.json", r#"{"name":"sample","commands":[
+            null,{},{"name":"missing"},{"name":"bad","source":true},
+            {"name":"headless","source":"alias.js","mode":"no-view"},
+            {"name":"directory","source":"src"},
+            {"name":"traversal","source":"../ext-other/foreign.js"},
+            {"name":"symlink","source":"escape.js"},
+            {"name":"view","title":"Default source"},{"name":"alias","source":"alias.js"}
+        ]}"#)?
+        let rows = std.json.decode<Vec<Command>>(discover(["/missing", "/ext"]))?
+        assert rows.len() == 2
+        assert rows[0].id == "/ext/package.json:view" && rows[0].title == "Default source"
+        assert rows[1].title == "alias" && rows[1].data.root == "/ext"
+        assert rows[1].data.source == "/ext/src/view.tsx"
+    }
+}
+
+test "catalog bounds malformed manifests, command counts and total rows" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ext")?
+        std.sys.write_text("/ext/view.js", "")?
+        let commands: Vec<str> = []
+        for _ in 0..101 { commands.push(r#"{"name":"view","source":"view.js"}"#) }
+        let items = std.text.join(commands, ",")
+        let package = "{\"name\":\"test\",\"commands\":[$items]}"
+        std.sys.write_text("/ext/package.json", package)?
+        assert std.json.decode<Vec<Command>>(discover(["/ext"]))?.len() == 100
+        let roots: Vec<str> = []
+        for _ in 0..21 { roots.push("/ext") }
+        assert std.json.decode<Vec<Command>>(discover(roots))?.len() == 2000
+        let padding = " "
+        for _ in 0..16 { padding.push(padding.clone()) }
+        std.sys.write_text("/ext/package.json", "$package$padding")?
+        assert discover(["/ext"]) == "[]"
+    }
+}
+
+test "render preserves pending search text, action IDs and nested metadata" {
+    provide { std.sys.MemFs } {
+        let json = request(r#"{"op":"render","revision":3,"searchText":"current","frame":{"view":{"revision":2,"searchText":"stale","filtering":false},"rows":[{"id":"item","title":"Result","keywords":"alias","actions":[{"id":"one","title":"Do"}]}]}}"#)?
+        let result = std.json.decode<Render>(json)?
+        assert result.view.get("searchText")? == .Str("current")
+        assert result.view.get("filtering")? == .Bool(false)
+        assert result.rows[0].data.keywords == "alias"
+        assert result.rows[0].data.actions[0].get("id")? == .Str("one")
+        assert request(r#"{"op":"render","frame":{"rows":[{"keywords":42}]}}"#)?.contains("Invalid render row")
+        assert request(r#"{"op":"actions","data":{"error":true}}"#)?.contains("restart")
+    }
+}
