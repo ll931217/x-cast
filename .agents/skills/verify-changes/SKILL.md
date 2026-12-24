@@ -1,27 +1,26 @@
 ---
 name: verify-changes
-description: Verify x-cast's Blood launcher, GTK 3 desktop host, IPC and native plugin SDK.
+description: Verify x-cast's Blood launcher, native Blood UI, IPC and native plugin SDK.
 ---
 
 # Verify x-cast changes
 
-Run from the repository root with the Blood version pinned in `package.blood`
-and GTK 3 development libraries installed. Start with the relevant Blood test
-file, for example `blood test src/catalog_tests.blood`. Use the native engine
-for code that reaches host services.
+Use the Blood version pinned in `workspace.blood` and the Linux dependencies
+in [the build guide](../../../README.md#build-and-run). Run GNU Make from
+the repository root. It verifies the pinned sources and wgpu-native bundle,
+then sets the compiler wrapper for native builds and tests.
 
 ## Launcher
 
 ```sh
-blood check
-blood lint
-blood test
-blood build
+make check lint test build
 git diff --check
 ```
 
-`blood check` checks types and ownership. Rebuild before testing the CLI or
-desktop host. The tracked `bin/x-cast` link points to the generated `xcast`
+The checks target `src/` to keep upstream workspace tests separate.
+For one test file, run `make deps` and then
+`BLOOD_CC="$PWD/.blood/native/wgpu-v29.0.1.1/clang" blood test src/catalog_tests.blood`.
+Rebuild before testing the CLI or desktop host. The tracked `bin/x-cast` link points to the generated `xcast`
 binary. A running host keeps its old executable until restarted.
 
 ## SDK and plugins
@@ -38,18 +37,24 @@ confirmation path. Keep stdout reserved for the protocol response.
 
 ## Desktop integration
 
-Build the launcher first. The isolated integration suite needs Blood, GTK 3,
-`xvfb-run`, `Xvfb`, `xauth`, `xdotool` and `xclip` on Linux.
+The isolated suite rebuilds the launcher and needs `xvfb-run`, `Xvfb`,
+`xauth`, `xdotool`, `xclip` and Mesa’s software Vulkan driver (Lavapipe).
+If no system Lavapipe driver is found on Arch, Make verifies and unpacks
+`vulkan-swrast` locally. To specify an existing driver manifest, pass
+`ICD=/absolute/path/to/lvp.json` to Make.
 
 ```sh
-(cd integration && blood run)
+make integration
 ```
 
 Use a private display and temporary HOME and XDG directories for additional
 desktop checks. Confirm the focused window belongs to the test host before
 sending keys. Keep test plugins, bindings and clipboard data inside that
-isolated session.
+isolated session. Check square selection edges, real app icons and fallback
+icons, keyboard navigation, dismissal and focus on reopen. Start the test
+host with `X_CAST_REDUCED_MOTION=1` to check the position indicator settles
+immediately. Verify clipboard actions and opt-in history with test data only.
 
 Report skipped or blocked checks and the reason. An Xvfb run exercises X11.
 Wayland focus and cross-application clipboard behavior require a separate
-session check. Browser tools cannot inspect the native GTK window.
+session check. Browser tools cannot inspect the native Blood panel.

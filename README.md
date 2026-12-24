@@ -1,7 +1,8 @@
 # x-cast
 
-A keyboard launcher for Linux written in [Blood](https://github.com/anomalyco/blood)
-with a GTK 3 window. Search desktop applications, switch i3 windows, open
+A keyboard launcher for Linux written in [Blood](https://github.com/anomalyco/blood).
+Blood’s native `pkg/ui` draws the panel on X11 or Wayland through Vulkan.
+Search desktop applications, switch i3 windows, open
 quicklinks, copy snippets or emoji, and run local commands. Ranking uses past
 launches and the queries that led to them.
 
@@ -9,15 +10,34 @@ launches and the queries that led to them.
 
 ## Build and run
 
-Use Blood 0.0.22 and development libraries for GTK 3, GDK 3, GdkPixbuf,
-GLib, GObject and Fontconfig. Run these commands from your desktop session
-in the repository root.
+The build targets x86-64 Linux. Use Blood 0.0.22, GNU Make, Clang 19 or
+newer, `curl`, `sha256sum`, `bsdtar` and a working Vulkan driver.
+
+- Install development libraries for Wayland, X11, XRandR, XCB (including
+  RandR and XFixes), xkbcommon, FreeType, HarfBuzz and Fontconfig. Icon
+  decoding uses GLib, GObject and standalone GdkPixbuf. Include an SVG loader.
+  Install Pango, Cairo and a color emoji font for emoji textures. Noto Sans
+  CJK TC supplies Chinese, Japanese and Korean text when installed.
+- On X11, `xdotool` sets the window class to `x-cast` when the host starts.
+  Clipboard actions use `xclip` on X11 and `wl-clipboard` on Wayland.
+  Opt-in history watches X11 selections via XCB and XFixes. On Wayland,
+  history depends on XWayland and the compositor’s clipboard bridge.
+- For desktop entries, install `gio` from GLib. If unavailable, x-cast
+  falls back to parsing the desktop entry’s `Exec` arguments.
+
+From the repository root in a desktop session, run
 
 ```sh
-blood build
+make build
 bin/x-cast ping
 bin/x-cast show
 ```
+
+The first build downloads and verifies the pinned Blood sources in `pkg/`
+and wgpu-native in `.blood/native/`. Make builds Blood UI in the local
+workspace and supplies its compiler wrapper. The build installs nothing
+system-wide. Keep `assets/` and `.blood/native/` in place and rebuild after
+moving the checkout.
 
 `bin/x-cast` points to the generated `xcast` executable. The CLI starts a
 resident host on demand. Run `bin/x-cast host` in a terminal to see startup
@@ -31,7 +51,6 @@ the previous `bindsym $mod+d` line when adding the binding. Reload i3 to
 activate it. For other desktops, bind the absolute path to `bin/x-cast toggle`
 in your shortcut settings. See [Wayland setup](docs/wayland.md).
 
-Keep `assets/` beside the compiled `xcast` executable when moving it.
 The launcher loads its icon and registers Anton and OpenMono privately for
 its own process. The [font files](assets/fonts) come from
 [Blood’s typefaces](https://github.com/anomalyco/blood/tree/625e8c74f8938a2f727e59770f5039bdccac9a8c/site/vendor/landing-base/public/fonts)
@@ -102,8 +121,8 @@ fallbacks:
   URL-encoded. `xdg-open` handles URLs and files. Omit `fallbacks` to use
   Google and DuckDuckGo, or set `fallbacks: []` to disable web search rows.
 - Snippets can include `{date}`, `{time}`, `{datetime}`, `{uuid}` and
-  `{clipboard}`. GTK reads the clipboard only when that placeholder is used or history capture is enabled. See
-  [clipboard access and history](docs/clipboard.md).
+  `{clipboard}`. The host reads the clipboard when expanding that placeholder
+  or capturing opt-in [clipboard history](docs/clipboard.md).
 - Emoji search uses local Unicode or rofi-emoji data when available and a
   smaller built-in list otherwise. Switching windows and workspaces needs
   `i3-msg` and an active i3 session.
@@ -115,8 +134,9 @@ fallbacks:
 
 New profiles use the Blood theme. To switch an existing profile, press
 **Ctrl+,**, type **Blood** and press **Enter**. Selecting a preset replaces
-the current palette and clears any Alacritty import. The position indicator
-and selection transitions follow GTK’s animation setting.
+the current palette and clears any Alacritty import. To disable motion in
+the position indicator, set `X_CAST_REDUCED_MOTION=1` in the host environment
+and restart the host.
 
 Edit `theme.yaml` to override the defaults below. To import a local
 Alacritty palette, set `from_alacritty` to its TOML file. Explicit colors
@@ -154,16 +174,14 @@ to `config.yaml` and run `bin/x-cast setup hotkeys`. This writes
 ## Develop
 
 ```sh
-blood check
-blood lint
-blood test
-blood build
+make check lint test build
+make integration
 ```
 
 The native test engine supports the desktop and process services used by
 the launcher. The [plugin SDK](sdk/lib/src/sdk.blood) and
 [example plugin](sdk/example/src/main.blood) share a separate Blood workspace.
 
-Run `(cd integration && blood run)` after building to exercise the launcher
-and a compiled plugin on an isolated X11 display. See the [verification
-guide](.agents/skills/verify-changes/SKILL.md) for test dependencies.
+`make integration` exercises the launcher and a compiled plugin on a private
+X11 display with software Vulkan. See the [verification guide](.agents/skills/verify-changes/SKILL.md)
+for test dependencies.

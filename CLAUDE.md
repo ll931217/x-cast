@@ -9,7 +9,9 @@ current architecture.
 ## Ground rules
 
 - Keep all launcher, SDK and test sources in Blood. Build with the version
-  pinned in the package manifests. GTK 3 provides native desktop services.
+  pinned in `workspace.blood`. Use `make deps` to fetch the pinned Blood
+  packages and wgpu-native locally. Treat `pkg/` as generated dependencies.
+  Run `make check lint test build` and `make integration` for desktop changes.
 - Never copy or redistribute application assets or code from Raycast.app.
   Never call Raycast servers. Keep telemetry and AI features out of the launcher.
 - Preserve the search algorithm documented in [the backend reference](reference/02-backend.md).
@@ -22,7 +24,9 @@ current architecture.
 ## Source map
 
 The CLI starts in `src/cli.blood`. The resident host connects the socket
-and GTK event loop in `src/runtime.blood`. Search and action routing live
+and Blood UI event loop in `src/runtime.blood`. The native X11/Wayland panel
+lives in `src/window.blood`. GdkPixbuf decodes icons. Clipboard actions use
+`xclip` on X11 or `wl-clipboard` on Wayland. Opt-in history uses XCB XFixes. Search and action routing live
 in `src/host.blood` and keyboard interaction in `src/interaction.blood`.
 Built-ins live in the catalog modules. Persistence lives in the store modules.
 

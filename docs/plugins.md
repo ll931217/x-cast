@@ -8,7 +8,9 @@ verify the source language or sandbox the executable. Installation builds the pa
 
 ## Try the example
 
-From the x-cast checkout, build x-cast first with `blood build`. Then run
+Build the launcher with `make build` from the checkout root. The example
+uses the separate SDK workspace. On X11, the copy action requires `xclip`.
+Then run
 
 ```sh
 bin/x-cast plugin install greeting sdk/example
