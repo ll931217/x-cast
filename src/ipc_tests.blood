@@ -1,0 +1,64 @@
+namespace xcast.ipc
+
+test "local socket refuses a second host, recovers stale sockets and preserves unrelated paths" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "xcast")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("ipc")?
+        let stale = std.os.unix_listen(path, 1)?
+        std.os.close_quiet(move stale)
+        {
+            let .Some(host) = listen(path) else { fail std.NotFound {} }
+            defer close(move host)
+            assert ready(path)
+            assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
+            if listen(path) is .Some(other) {
+                close(move other)
+                fail std.NotFound {}
+            }
+            let link = temp.join("alias")?
+            std.sys.Fs.symlink(path, link)?
+            assert !ready(link)
+            if listen(link) is .Some(other) {
+                close(move other)
+                fail std.NotFound {}
+            }
+            assert std.sys.Fs.lstat(link)?.kind is .Symlink
+            std.sys.Fs.remove(path)?
+            std.sys.write_text(path, "keep")?
+        }
+        if listen(path) is .Some(other) {
+            close(move other)
+            fail std.NotFound {}
+        }
+        assert std.sys.Fs.read_text(path)? == "keep"
+    }
+}
+
+test "a fragmented request does not hold up another client and replies reach the right peer" {
+    provide { std.sys.SystemFs, std.sys.Clock.Test, std.os.Libc } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "xcast")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("ipc")?
+        let .Some(host) = listen(path) else { fail std.NotFound {} }
+        defer close(move host)
+        let a = std.os.unix_connect_nonblocking(path)?
+        defer std.os.close_quiet(move a)
+        std.os.send_all(a, std.bytes.of_str("ca"))?
+        assert poll(mut host).is_none()
+        let b = std.os.unix_connect_nonblocking(path)?
+        defer std.os.close_quiet(move b)
+        std.os.send_all(b, std.bytes.of_str("ping\n"))?
+        assert poll(mut host) == .Some("ping")
+        reply(mut host, "ok\n")
+        let data = std.bytes.Bytes.new()
+        assert data.read_from_fd_upto(b, 100)? == 3
+        assert data.to_str()? == "ok\n"
+        std.os.send_all(a, std.bytes.of_str("ll test\n"))?
+        assert poll(mut host) == .Some("call test")
+        reply(mut host, "done")
+        data.clear()
+        assert data.read_from_fd_upto(a, 100)? == 5
+        assert data.to_str()? == "done\n"
+    }
+}

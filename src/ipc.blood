@@ -1,0 +1,219 @@
+namespace xcast.ipc
+
+// A connection carries one request. Keep stalled peers out of the GTK event loop.
+priv const MAX_CLIENTS: u64 = 16
+priv const MAX_REQUEST: u64 = 1_048_576
+priv const MAX_REPLY: u64 = 16_777_216
+priv const TIMEOUT: u64 = 5_000_000_000
+
+priv linear struct Peer {
+    fd: std.os.Fd
+    data: std.bytes.Bytes
+    sent: u64 = 0
+    writing: bool = false
+    deadline: u64
+}
+
+pub linear struct Server {
+    priv listener: std.os.Fd
+    priv path: str
+    priv id: std.sys.FileId
+    priv peers: Vec<Peer>
+    priv current: Option<u64> = .None
+}
+
+priv fn trusted(fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    let .Ok(peer) = try std.os.unix_peer(fd) else { return false }
+    std.os.current_euid() == .Some(peer.uid())
+}
+
+priv fn socket_id(path: str) -> Option<std.sys.FileId> needs { std.os.Libc } {
+    let .Ok(st) = try std.os.lstat(path) else { return .None }
+    if (std.sys.stat_mode(st) & 0o170000) != 0o140000 { return .None }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) { return .None }
+    std.sys.stat_meta(st).file_id()
+}
+
+priv fn connect(path: str) -> Option<std.os.Fd> needs { std.os.Libc } {
+    if socket_id(path).is_none() { return .None }
+    let .Ok(fd) = try std.os.unix_connect_nonblocking(path) else { return .None }
+    if trusted(fd) { return .Some(move fd) }
+    std.os.close_quiet(move fd)
+    .None
+}
+
+pub fn ready(path: str) -> bool needs { std.os.Libc } {
+    let .Some(fd) = connect(path) else { return false }
+    std.os.close_quiet(move fd)
+    true
+}
+
+// Never interpret backlog pressure or an inaccessible listener as a stale file.
+priv fn refused(path: str) -> bool needs { std.os.Libc } {
+    let fd = std.os.unix_connect_nonblocking(path) catch {
+        std.os.Errno { code } => return code == std.os.ECONNREFUSED
+    }
+    std.os.close_quiet(move fd)
+    false
+}
+
+priv fn remove_socket(path: str, id: std.sys.FileId) needs { std.os.Libc, std.sys.Fs } {
+    if socket_id(path) != .Some(id) { return }
+    // A failed unlink is safe. The next listen still uses exclusive publication.
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return }
+}
+
+pub fn listen(path: str) -> Option<Server> needs { std.os.Libc, std.sys.Fs } {
+    // Serialize stale-socket cleanup separately from the CLI startup lock.
+    let .Ok(lock) = try std.sys.Fs.open("${path}.host.lock", .ReadWriteCreateNoFollow) else { return .None }
+    defer std.sys.Fs.close_quiet(move lock)
+    let .Ok(meta) = try std.sys.Fs.stat_fd(lock) else { return .None }
+    if !(meta.kind is .File) { return .None }
+    let .Ok(_) = try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) else { return .None }
+    if socket_id(path) is .Some(id) {
+        if !refused(path) { return .None }
+        remove_socket(path, id)
+    }
+    let .Ok(listener) = try std.os.unix_listen_with_mode(path, 32, 0o600) else { return .None }
+    let .Some(id) = socket_id(path) else {
+        std.os.close_quiet(move listener)
+        return .None
+    }
+    let .Ok(_) = try std.os.set_nonblocking(listener) else {
+        std.os.close_quiet(move listener)
+        remove_socket(path, id)
+        return .None
+    }
+    .Some(Server { listener: move listener, path: path.clone(), id, peers: Vec.new_linear<Peer>() })
+}
+
+priv fn framed(line: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(line)
+    if !line.ends_with("\n") { bytes.push_byte(10) }
+    bytes
+}
+
+// Keep the offset across short writes. A closed peer is terminal.
+priv fn flush(mut p: Peer) -> bool needs { std.os.Libc } {
+    let n = std.os.send(p.fd, p.data.view_range(p.sent, p.data.len())) catch {
+        std.os.Errno { code } => return code != std.os.EAGAIN
+    }
+    p.sent += n
+    n == 0 || p.sent == p.data.len()
+}
+
+priv enum Read { Pending, End, Line(str) }
+
+priv fn read_line(mut p: Peer) -> Read needs { std.os.Libc } {
+    let start = p.data.len()
+    let n = p.data.read_from_fd_upto(p.fd, 65_536) catch {
+        std.os.Errno { code } => return if code == std.os.EAGAIN { .Pending } else { .End }
+    }
+    if n == 0 || p.data.len() > MAX_REQUEST { return .End }
+    let .Some(at) = std.bytes.find_byte_opt(p.data.view_range(start, start + n), 10) else { return .Pending }
+    let .Ok(line) = try p.data.to_str_range(0, start + at) else { return .End }
+    .Line(line.trim())
+}
+
+priv fn discard(move peer: Peer) needs { std.os.Libc } {
+    let Peer { fd, .. } = move peer
+    std.os.close_quiet(move fd)
+}
+
+pub fn poll(mut server: Server) -> Option<str> needs { std.os.Libc, std.sys.Clock } {
+    if server.current.is_some() { return .None }
+    let now = std.sys.Clock.now()
+    while server.peers.len() < MAX_CLIENTS {
+        let .Ok(fd) = try std.os.accept_nonblocking(server.listener) else { break }
+        if !trusted(fd) {
+            std.os.close_quiet(move fd)
+            break
+        }
+        server.peers.push_linear(Peer { fd: move fd, data: std.bytes.Bytes.new(), deadline: now + TIMEOUT })
+    }
+    let i = 0u64
+    while i < server.peers.len() {
+        if server.peers[i].deadline > now {
+            if server.peers[i].writing {
+                if !flush(mut server.peers[i]) {
+                    i += 1
+                    continue
+                }
+            } else {
+                match read_line(mut server.peers[i]) {
+                    .Pending => {
+                        i += 1
+                        continue
+                    }
+                    .Line(text) => {
+                        server.current = .Some(i)
+                        return .Some(move text)
+                    }
+                    .End => {}
+                }
+            }
+        }
+        let .Some(peer) = server.peers.try_remove(i) else { break }
+        discard(move peer)
+    }
+    .None
+}
+
+pub fn reply(mut server: Server, text: str) needs { std.os.Libc } {
+    let .Some(i) = server.current.take() else { return }
+    if text.len() <= MAX_REPLY {
+        server.peers[i].data = framed(text)
+        server.peers[i].writing = true
+        if !flush(mut server.peers[i]) { return }
+    }
+    let .Some(peer) = server.peers.try_remove(i) else { return }
+    discard(move peer)
+}
+
+pub fn close(move server: Server) needs { std.os.Libc, std.sys.Fs } {
+    let Server { listener, peers, path, id, .. } = move server
+    remove_socket(path, id)
+    std.os.close_quiet(move listener)
+    Vec.drain_with(move peers) { move p => discard(move p) }
+}
+
+// A host can return multiline script output. Read to EOF and reject an
+// incomplete response rather than treating a dropped connection as success.
+pub fn send(path: str, line: str) -> Option<str> needs { std.os.Libc, std.sys.Clock } {
+    if line.len() >= MAX_REQUEST || line.contains("\n") || line.contains("\r") { return .None }
+    let .Some(fd) = connect(path) else { return .None }
+    defer std.os.close_quiet(move fd)
+    let deadline = std.sys.Clock.now() + if line == "ping" { 3_000_000_000u64 } else { 30_000_000_000u64 }
+    let data = framed(line)
+    let sent = 0u64
+    while sent < data.len() {
+        if std.sys.Clock.now() >= deadline { return .None }
+        let n = std.os.send(fd, data.view_range(sent, data.len())) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN { return .None }
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+        }
+        if n == 0 { return .None }
+        sent += n
+    }
+    let result = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < deadline {
+        let n = result.read_from_fd_upto(fd, 65_536) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN { return .None }
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+        }
+        if result.len() > MAX_REPLY + 1 { return .None }
+        if n == 0 {
+            let .Ok(text) = try std.bytes.Bytes.into_str(move result) else { return .None }
+            if !text.ends_with("\n") { return .None }
+            return .Some(move text)
+        }
+    }
+    .None
+}
