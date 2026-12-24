@@ -126,12 +126,12 @@ priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Desktop, u
     app.window.hide()
 }
 
-priv fn settings_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+priv fn settings_panel(mut app: Launcher) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     app.window.show(text(app.state.general, "windowPresentationMode"))
     panel(mut app, "settings", "", "Settings · Select a preference to change it")
 }
 
-priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     let prompt = field(result, "prompt")
     if !prompt.is_null() {
         app.target = app.pending.clone()

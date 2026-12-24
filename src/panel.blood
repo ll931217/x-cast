@@ -39,6 +39,16 @@ priv fn control(mut v: ui.View<Message>, p: Palette, key: str, label: str, code:
     v.button_styled(key, label, v.style(style), .Press { key: code })
 }
 
+// Blood's Linux host has a single fallback face. Use a CJK face explicitly
+// when an input or result needs coverage beyond the bundled Latin fonts.
+priv fn body_face(text: str) -> u8 {
+    for ch in text.chars() {
+        if (ch >= 0x2e80 && ch <= 0x9fff) || (ch >= 0xac00 && ch <= 0xd7af) ||
+            (ch >= 0xf900 && ch <= 0xfaff) || (ch >= 0x20000 && ch <= 0x323af) { return 19 }
+    }
+    16
+}
+
 priv fn header(s: Panel, mut v: ui.View<Message>) {
     let p = s.colors
     let padding = ui.Insets { left: 20.0, right: 20.0 }
@@ -48,7 +58,7 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
             v.text("word", "X-CAST", v.style(typeface(p.fg, 24.0, 18)))
             v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 26.0 }, style: v.style(fill(p.edge)) })
         }
-        let field = ui.Style { font: ui.Font.sized(p.body * 1.15, 16), color: .Some(p.fg), ..fill(p.bg) }
+        let field = ui.Style { font: ui.Font.sized(p.body * 1.15, body_face(s.editor.value)), color: .Some(p.fg), ..fill(p.bg) }
         if s.secret || !s.status.confirmation.is_empty() {
             let masked = ""
             if s.secret { for _ in s.editor.value.chars() { masked.push("•") } }
@@ -67,7 +77,6 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
     let p = s.colors
     let normal = v.style(ui.Style { hover_bg: .Some(p.fg.with_alpha(0.07)), ..fill(p.bg) })
     let selected = v.style(fill(p.selected))
-    let title = v.style(typeface(p.fg, p.body, 16))
     let detail = v.style(ui.Style { font: ui.Font.aligned(p.small, 16, .Right), color: .Some(p.fg.with_alpha(0.68)) })
     for i in 0..s.lines.len() {
         let line = s.lines[i]
@@ -83,7 +92,7 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
                 v.text_box("n", "0${s.slot_offset + i + 1}", .Fill, .Hug, v.style(number))
             }
             if s.status.root { v.image("icon", ui.Size { w: 24.0, h: 24.0 }, line.icon) }
-            v.text_box("name", line.title, .Fill, .Hug, title)
+            v.text_box("name", line.title, .Fill, .Hug, v.style(typeface(p.fg, p.body, body_face(line.title))))
             if !line.detail.is_empty() {
                 let width = std.num.min(202.0, s.width / 3.0)
                 v.text_box("detail", line.detail, .Fixed { pt: width }, .Hug, detail)
@@ -134,7 +143,7 @@ impl ui.App<Message> for Panel {
                 if !s.prompt.is_empty() {
                     for i in s.offset..std.num.min(s.prompt.len(), s.offset + s.visible_lines) {
                         v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, pad: ui.Insets { left: 20.0, right: 20.0 }, align: .Center }) { mut v =>
-                            v.text("line", s.prompt[i], v.style(typeface(p.fg, p.body, 16)))
+                            v.text("line", s.prompt[i], v.style(typeface(p.fg, p.body, body_face(s.prompt[i]))))
                         }
                     }
                 } else if !s.lines.is_empty() { results(s, mut v) }

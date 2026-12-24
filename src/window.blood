@@ -35,6 +35,7 @@ pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.s
     if sh.panel_origin().is_some() { identify() }
     let _ = sh.font(17, "$assets/fonts/openmono-brand-700.ttf", 1)
     let _ = sh.font(18, "$assets/fonts/anton.ttf", 0)
+    let _ = sh.font(19, "Noto Sans CJK TC", 0)
     let icons = Icons.open(24)
     let logo = icons.logo(mut sh, assets, 24)
     let status = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false }
@@ -43,11 +44,9 @@ pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.s
     .Some(Window { sh, panel, icons, assets: assets.clone(), scene: ui.Scene.open<Message>(512, 768.0, 540.0), animate })
 }
 
-pub fn Window.show(mut w: Window, mode: str) needs { ui.WindowHost } {
+pub fn Window.show(mut w: Window, mode: str) needs { ui.WindowHost, std.sys.Process } {
     if !w.mapped {
-        let display = if mode == "active-screen" { w.sh.window_display() } else { w.sh.display_at_pointer() }
-        if display is .Some(d) {
-            let area = d.visible_rect()
+        if desktop_area(w.sh, mode) is .Some(area) {
             w.panel.width = std.num.clamp(area.w - 32.0, 320.0, 768.0)
             let offset = std.num.max(0.0, (area.h - 540.0) / 3.0)
             w.limit = std.num.max(200.0, area.h - offset - 16.0)
@@ -59,6 +58,8 @@ pub fn Window.show(mut w: Window, mode: str) needs { ui.WindowHost } {
     w.refocus = true
     w.scene.invalidate()
 }
+
+pub fn Window.close(mut w: Window) needs { ui.WindowHost } { w.sh.close() }
 
 pub fn Window.hide(mut w: Window) needs { ui.WindowHost } {
     if w.mapped { w.sh.set_visible(false) }

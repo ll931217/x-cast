@@ -151,6 +151,7 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
     let state = xcast.store.load()
     let clips = xcast.clips.load(state.config)
     let app = Launcher { window, clips, started: std.sys.Clock.now(), dir: "${p.config}/native", state, items: [] }
+    defer app.window.close()
     refresh(mut app)
     loop {
         if xcast.clips.poll(mut app.clips) {

@@ -1,0 +1,40 @@
+namespace xcast.ui
+
+// A hidden panel's last display need not be the user's current workspace.
+// Ask i3 before mapping, while the previous app still has focus.
+priv fn placement(outputs: std.json.Value, primary: bool) -> Option<ui.Rect> {
+    let property = if primary { "primary" } else { "focused" }
+    for i in 0..outputs.len() {
+        let entry = outputs.at(i) ?? continue
+        if (entry.get(property) ?? std.json.Value.Null).as_bool() != .Some(true) { continue }
+        let rect = entry.get("rect") ?? continue
+        let width = (rect.get("width") ?? continue).as_f64() ?? continue
+        let height = (rect.get("height") ?? continue).as_f64() ?? continue
+        if width < 1.0 || height < 1.0 { continue }
+        let x = (rect.get("x") ?? continue).as_f64() ?? continue
+        let y = (rect.get("y") ?? continue).as_f64() ?? continue
+        return .Some(ui.Rect { x: x.to_f32(), y: y.to_f32(), w: width.to_f32(), h: height.to_f32() })
+    }
+    .None
+}
+
+priv fn desktop_area(sh: ui.Window, mode: str) -> Option<ui.Rect> needs { std.sys.Process, ui.WindowHost } {
+    if mode != "mouse-screen" && sh.panel_origin().is_some() {
+        let primary = mode == "primary-screen"
+        let cmd = std.sys.command("i3-msg")
+        cmd.args = ["-t", if primary { "get_outputs" } else { "get_workspaces" }]
+        cmd.timeout_ns = 250_000_000
+        if (try std.sys.Process.run_status(cmd)) is .Ok(out) && out.status == .Code(0) {
+            let response = std.json.Value.parse(out.stdout) ?? std.json.Value.Null
+            if placement(response, primary) is .Some(area) { return .Some(area) }
+        }
+    }
+    let d = sh.display_at_pointer() ?? sh.window_display() ?? return .None
+    .Some(d.visible_rect())
+}
+
+test "the focused i3 workspace and primary output can be on different monitors" {
+    let entries = std.json.Value.parse(r#"[{"primary":true,"rect":{"x":1080,"y":0,"width":2560,"height":1440}},{"focused":true,"rect":{"x":0,"y":0,"width":1080,"height":1920}}]"#)?
+    assert (placement(entries, true) ?? ui.Rect.default()).x == 1080.0
+    assert (placement(entries, false) ?? ui.Rect.default()).h == 1920.0
+}
