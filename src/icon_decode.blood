@@ -43,7 +43,7 @@ priv fn vector_icon(bytes: [u8], size: u64, font: Vec<u8> = []) -> Vec<u8> {
     let doc = std.text.from_utf8_slice(bytes) ?? return []
     if !doc.contains("<svg") { return [] }
     for unsupported in ["<image", "<marker", "<foreignObject", "<animate",
-        "hsl(", "hsla(", "<!ENTITY", "<?xml-stylesheet"] {
+        "<!ENTITY", "<?xml-stylesheet"] {
         if doc.contains(unsupported) { return [] }
     }
     if doc.contains("<style") { doc = inline_styles(doc) }

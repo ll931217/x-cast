@@ -1,0 +1,10 @@
+--- a/pkg/svg/color.blood
++++ b/pkg/svg/color.blood
+@@ -115,4 +115,7 @@
+         return if color.parse_rgb(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+     }
++    if span_starts_with_lower(data, s, "hsl(") || span_starts_with_lower(data, s, "hsla(") {
++        return parse_hsl(slice)
++    }
+     if span_eq_ascii_lower(data, s, "transparent") {
+         return .Some(rgba_transparent())

@@ -1,0 +1,60 @@
+namespace svg
+
+priv fn hsl_number(raw: str) -> Option<f64> {
+    let value = std.num.parse_f64(raw) ?? return .None
+    if value.is_finite() { .Some(value) } else { .None }
+}
+
+priv fn hsl_angle(raw: str) -> Option<f64> {
+    let units: Vec<(str, f64)> = [("turn", 360.0), ("grad", 0.9), ("deg", 1.0), ("rad", 57.29577951308232)]
+    for (suffix, scale) in units {
+        if raw.ends_with(suffix) {
+            let value = std.text.strip_suffix(raw, suffix) ?? return .None
+            return .Some((hsl_number(value) ?? return .None) * scale)
+        }
+    }
+    hsl_number(raw)
+}
+
+priv fn hsl_unit(raw: str) -> Option<f64> {
+    if raw.ends_with("%") {
+        let percent = std.text.strip_suffix(raw, "%") ?? return .None
+        return .Some(clamp_f64(hsl_number(percent) ?? return .None, 0.0, 100.0) / 100.0)
+    }
+    .Some(clamp_f64(hsl_number(raw) ?? return .None, 0.0, 1.0))
+}
+
+// CSS HSL uses a triangular wave offset by a third of a turn per channel.
+priv fn hsl_channel(hue: f64, amplitude: f64, light: f64) -> u8 {
+    let k = hue - 12.0 * std.f64.floor(hue / 12.0)
+    let wave = clamp_f64(std.f64.min(k - 3.0, 9.0 - k), -1.0, 1.0)
+    ((light - amplitude * wave) * 255.0 + 0.5).to_u8()
+}
+
+priv fn parse_hsl(bytes: [u8]) -> Option<Rgba8> {
+    if bytes.len() > 128 { return .None }
+    let raw = (std.text.from_utf8_slice(bytes) ?? return .None).lower()
+    let start = if raw.starts_with("hsla(") { 5u64 } else { 4u64 }
+    if raw.len() <= start || !raw.ends_with(")") { return .None }
+    let body = raw[start..raw.len()-1].clone()
+    let parts = if body.contains(",") { body.split(",") } else { std.text.split_whitespace(body.replace("/", " / ")) }
+    let alpha = 1.0
+    if parts.len() == 4 && body.contains(",") {
+        alpha = hsl_unit(parts[3].trim()) ?? return .None
+    } else if parts.len() == 5 && parts[3] == "/" && !body.contains(",") {
+        alpha = hsl_unit(parts[4]) ?? return .None
+    } else if parts.len() != 3 { return .None }
+    let hue = (hsl_angle(parts[0].trim()) ?? return .None) / 30.0
+    if !hue.is_finite() || !parts[1].trim().ends_with("%") || !parts[2].trim().ends_with("%") { return .None }
+    let sat = hsl_unit(parts[1].trim()) ?? return .None
+    let light = hsl_unit(parts[2].trim()) ?? return .None
+    let amp = sat * std.f64.min(light, 1.0 - light)
+    .Some(rgba(hsl_channel(hue, amp, light), hsl_channel(hue + 8.0, amp, light),
+        hsl_channel(hue + 4.0, amp, light), (alpha * 255.0 + 0.5).to_u8()))
+}
+
+test "HSL paints accept negative degrees, turns and percentage alpha" {
+    let surface = render(b"<svg width='2' height='1'><rect width='1' height='1' fill='hsla(-120deg,100%,50%,0.5)'/><rect x='1' width='1' height='1' fill='hsl(0.5turn 100% 50% / 25%)'/></svg>", 2, 1)?
+    assert surface.pixels == [0, 0, 255, 128, 0, 255, 255, 64]
+    assert parse_hsl("hsl(0, 40%)").is_none()
+}
