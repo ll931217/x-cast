@@ -1,4 +1,5 @@
 .blood/
+/pkg/
 /sdk/greeting
 /sdk/example/greeting
 /integration/launcher_checks
