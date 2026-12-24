@@ -1,0 +1,1 @@
+Package { name: "xcast_sdk", src: "src", version: "1.0.0" }

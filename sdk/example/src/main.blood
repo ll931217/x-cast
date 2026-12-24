@@ -1,0 +1,16 @@
+namespace greeting
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(req) = xcast_sdk.receive() else { return 2 }
+        if req.op == "commands" {
+            return xcast_sdk.commands([xcast_sdk.Command {
+                id: "hello", title: "Copy Greeting", subtitle: "Greeting"
+                arguments: [xcast_sdk.Argument { name: "name", placeholder: "Your name" }]
+                actions: [xcast_sdk.Action { id: "copy", title: "Copy to Clipboard" }]
+            }])
+        }
+        if req.id != "hello" || req.action != "copy" || req.args.len() != 1 { return 2 }
+        xcast_sdk.finish(xcast_sdk.Outcome { copy: "Hello, ${req.args[0]}!", hud: "Greeting copied" })
+    }
+}

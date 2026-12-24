@@ -1,0 +1,6 @@
+Package {
+    name: "greeting"
+    src: "src"
+    entry: "greeting.main"
+    deps: [Dep { name: "xcast_sdk" }]
+}

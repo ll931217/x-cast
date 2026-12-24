@@ -1,0 +1,65 @@
+namespace xcast_sdk
+
+@derive(std.Json)
+pub struct Argument {
+    name: str
+    placeholder: str = ""
+    r#type: str = "text"
+    optional: bool = false
+    data: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Action { id: str, title: str, shortcut: str = "" }
+
+@derive(std.Json)
+pub struct Command {
+    id: str
+    title: str
+    subtitle: str = ""
+    icon: str = "system-run-symbolic"
+    keywords: Vec<str> = []
+    arguments: Vec<Argument> = []
+    actions: Vec<Action> = [Action { id: "run", title: "Run" }]
+}
+
+@derive(std.Json)
+pub struct Request {
+    protocol: u64
+    op: str
+    id: str = ""
+    action: str = ""
+    args: Vec<str> = []
+    query: str = ""
+    confirmed: bool = false
+}
+
+@derive(std.Json)
+pub struct Outcome {
+    close: bool = true
+    visit: bool = true
+    copy: str = ""
+    url: str = ""
+    hud: str = ""
+    error: str = ""
+    confirm: str = ""
+}
+
+/// One invocation per request. Never write diagnostics to stdout.
+pub fn receive() -> Option<Request> needs { std.sys.Stdio } {
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576 })
+    let .Some(line) = reader.next_line() ?? .None else { return .None }
+    let req = std.json.decode<Request>(line) ?? return .None
+    if req.protocol != 1 || (req.op != "commands" && req.op != "perform") { return .None }
+    .Some(req)
+}
+
+pub fn commands(items: Vec<Command>) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("{\"protocol\":1,\"commands\":${std.json.encode(items)}}\n") ?? return 1
+    0
+}
+
+pub fn finish(result: Outcome) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("{\"protocol\":1,\"result\":${std.json.encode(result)}}\n") ?? return 1
+    0
+}
