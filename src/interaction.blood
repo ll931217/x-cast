@@ -1,41 +1,21 @@
 namespace xcast
 
-priv fn primary(app: Launcher) -> str {
-    if app.mode == "alias" { return "Save" }
-    if app.mode == "arguments" {
-        if flag(argument(app), "optional") && app.input.is_empty() && app.results.is_empty() { return "Skip" }
-        return "Next"
-    }
-    let item = app.results.get_cloned(app.selected) ?? return ""
-    match app.mode {
-        "confirmation" => "Confirm"
-        "commands" => if text(item, "subtitle") == "Enabled" { "Disable" } else { "Enable" }
-        "settings" => if text(item, "id") == "commands" { "Open" } else { "Change" }
-        "filters" => "Apply"
-        "actions" => "Select"
-        _ => match text(item, "provider") {
-            "calculator" | "snippets" | "emoji-picker" => "Copy"
-            "clipboard-history" => if text(item, "id") == "clipboard-history:clear" { "Clear" } else { "Copy" }
-            "i3-windows" => "Focus"
-            "web-search" => "Search"
-            "apps" | "file-search" | "quicklinks" | "x-cast" => "Open"
-            _ => "Run"
-        }
-    }
-}
-
 priv fn paint(app: Launcher) needs { xcast.ui.Gtk } {
     let n = app.results.len()
     let count = if n == 0 { "" } else { "${app.selected + 1} / $n" }
     let root = app.mode == "root"
-    let message = if app.mode == "confirmation" { app.prompt_title.clone() }
-        else if app.mode == "arguments" || app.mode == "actions" { text(app.target.item, "title") }
+    let message = if app.mode == "arguments" {
+            let spec = argument(app)
+            let required = if flag(spec, "optional") { "Optional" } else { "Required" }
+            "${argument_label(spec)}  ·  $required  ·  ${text(app.target.item, "title")}"
+        } else if app.mode == "confirmation" || app.mode == "actions" { text(app.target.item, "title") }
         else if app.mode == "alias" { "Edit alias" }
         else if root && !app.filter.is_empty() { "$count  ${app.filter}" }
         else { count }
     let free_text = app.mode == "alias" || (app.mode == "arguments" && text(argument(app), "type") != "dropdown")
     let status = xcast.ui.Status {
         message, action: primary(app), root, show_empty: !free_text && !app.input.is_empty()
+        confirmation: if app.mode == "confirmation" { app.prompt_title.clone() } else { "" }
         notice: app.notice.clone(), vim: text(app.state.general, "navigationBindings") == "vim-motions"
     }
     app.window.render(app.results, app.selected, status)
@@ -99,7 +79,6 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
                 for value in rows(field(argument(app), "data")) { choices.push(put(.Null, "title", value)) }
                 choices
             }
-            "confirmation" => [put(.Null, "title", .Str("Confirm"))]
             _ => []
         }
         let needle = app.input.lower()
@@ -160,7 +139,7 @@ priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, s
         app.window.show(text(app.state.general, "windowPresentationMode"))
         app.prompt_title = text(prompt, "title")
         let kind = text(prompt, "kind")
-        let hint = if kind == "arguments" { text(argument(app), "placeholder") } else { text(prompt, "title") }
+        let hint = if kind == "arguments" { argument_label(argument(app)) } else { "Confirm action" }
         panel(mut app, kind, "", hint)
         return
     }
@@ -202,7 +181,7 @@ priv fn save_preference(mut app: Launcher, row: std.json.Value) needs { std.sys.
 
 priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
     let row = app.results.get_cloned(app.selected) ?? std.json.Value.Null
-    if row.is_null() && app.mode != "arguments" && app.mode != "alias" { return }
+    if row.is_null() && app.mode != "arguments" && app.mode != "alias" && app.mode != "confirmation" { return }
     match app.mode {
         "settings" | "commands" => { save_preference(mut app, row)?; return }
         "filters" => { app.filter = text(row, "id"); root_panel(mut app); return }
@@ -216,8 +195,7 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
         "actions" => { app.target.action = text(row, "id") }
         "arguments" => {
             let spec = argument(app)
-            let value = if flag(row, "skip") { "" } else if text(spec, "type") == "dropdown" { text(row, "title") } else { app.input.clone() }
-            if value.is_empty() && !flag(spec, "optional") { return }
+            let value = submission(spec, row, app.input) ?? return
             let i = xcast.arguments.next_field(app.target.args, field(app.target.item, "arguments"))
             if i < 0 { return }
             while app.target.args.len() <= i.to_u64() { app.target.args.push("") }
@@ -227,7 +205,7 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
         _ => return
     }
     if app.mode != "confirmation" && !generic(app.target.action) && !argument(app).is_null() {
-        let hint = text(argument(app), "placeholder")
+        let hint = argument_label(argument(app))
         panel(mut app, "arguments", "", hint)
         return
     }
@@ -240,6 +218,7 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
 priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
     if event == 1000000 { dismiss(mut app); return }
     if event >= 1000100 {
+        if app.mode == "confirmation" { return }
         app.selected = app.selected / xcast.ui.PAGE * xcast.ui.PAGE + event - 1000100
         activate(mut app, "")?
         return
@@ -265,6 +244,7 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
         return
     }
     if key == 65293 || key == 65421 { activate(mut app, "")?; return }
+    if app.mode == "confirmation" { app.window.scroll_prompt(key); return }
     if n == 0 { return }
     if key >= 49 && key <= 57 {
         let position = app.selected / xcast.ui.PAGE * xcast.ui.PAGE + key - 49

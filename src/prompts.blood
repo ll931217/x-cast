@@ -1,0 +1,50 @@
+namespace xcast
+
+priv fn argument_label(spec: std.json.Value) -> str {
+    let hint = text(spec, "placeholder")
+    if hint.trim().is_empty() { text(spec, "name") } else { hint }
+}
+
+// Use the same decision for the visible action and Enter. Only the explicit
+// skip row can submit an empty dropdown, even when a filter hides every row.
+priv fn submission(spec: std.json.Value, row: std.json.Value, input: str) -> Option<str> {
+    let value = if text(spec, "type") == "dropdown" {
+        if row.is_null() { return .None }
+        if flag(row, "skip") { "" } else { text(row, "title") }
+    } else { input.clone() }
+    if value.is_empty() && !flag(spec, "optional") { return .None }
+    .Some(value)
+}
+
+priv fn primary(app: Launcher) -> str {
+    if app.mode == "alias" { return "Save" }
+    if app.mode == "confirmation" { return "Confirm" }
+    if app.mode == "arguments" {
+        let row = app.results.get_cloned(app.selected) ?? std.json.Value.Null
+        let answer = submission(argument(app), row, app.input) ?? return ""
+        return if answer.is_empty() { "Skip" } else { "Next" }
+    }
+    let item = app.results.get_cloned(app.selected) ?? return ""
+    match app.mode {
+        "commands" => if text(item, "subtitle") == "Enabled" { "Disable" } else { "Enable" }
+        "settings" => if text(item, "id") == "commands" { "Open" } else { "Change" }
+        "filters" => "Apply"
+        "actions" => "Select"
+        _ => match text(item, "provider") {
+            "calculator" | "snippets" | "emoji-picker" => "Copy"
+            "clipboard-history" => if text(item, "id") == "clipboard-history:clear" { "Clear" } else { "Copy" }
+            "i3-windows" => "Focus"
+            "web-search" => "Search"
+            "apps" | "file-search" | "quicklinks" | "x-cast" => "Open"
+            _ => "Run"
+        }
+    }
+}
+
+test "an unmatched optional dropdown cannot silently skip an argument" {
+    let choice = json(r#"{"type":"dropdown","optional":true}"#)
+    assert submission(choice, .Null, "elsewhere").is_none()
+    assert submission(choice, json(r#"{"skip":true}"#), "") == .Some("")
+    assert submission(choice, json(r#"{"title":"Taipei"}"#), "tai") == .Some("Taipei")
+    assert submission(json(r#"{"type":"password"}"#), .Null, "").is_none()
+}

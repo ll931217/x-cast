@@ -10,6 +10,7 @@ pub struct Window {
     priv entry: u64
     priv list: u64
     priv scroll: u64
+    priv prompt: u64
     priv rows: Vec<Row>
     priv hint: u64
     priv track: u64
@@ -112,7 +113,13 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     let scroll = Gtk.scroll(0, 0)
     Gtk.policy(scroll, 2, 1)
     Gtk.natural(scroll, 1)
-    Gtk.add(scroll, list)
+    let content = Gtk.container(1, 0)
+    Gtk.add(scroll, content)
+    let prompt = label(content, c"prompt", 0)
+    Gtk.ellipsis(prompt, 0)
+    Gtk.wrap(prompt, 1)
+    Gtk.wrap_mode(prompt, 2)
+    Gtk.pack(content, list, 1, 1, 0)
     Gtk.pack(layout, scroll, 1, 1, 0)
     let rows: Vec<Row> = []
     for i in 0..PAGE { rows.push(row(list, i + 1)) }
@@ -125,7 +132,7 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     let _ = Gtk.connect(list, c"row-activated", Gtk.click_cb().raw(), queue, 0, 0)
     let css = Gtk.css()
     Gtk.style(Gtk.screen(), css, 600)
-    .Some(Window { frame, entry, list, scroll, rows, hint, track, bar, empty, queue, css })
+    .Some(Window { frame, entry, list, scroll, prompt, rows, hint, track, bar, empty, queue, css })
 }
 
 priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {
@@ -152,9 +159,10 @@ pub fn Window.show(w: Window, mode: str) needs { Gtk } {
         Gtk.workarea(screen, if x11 { monitor(mode, screen) } else { 0 }, mut rect)
         let width = std.num.clamp(rect.width - 32, 320, 768)
         Gtk.size(w.frame, width, -1)
-        Gtk.limit(w.scroll, std.num.max(80, rect.height - 216))
+        let offset = std.num.max(0, (rect.height - 540) / 3)
+        Gtk.limit(w.scroll, std.num.clamp(rect.height - offset - 192, 80, 480))
         if x11 {
-            Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - width) / 2), rect.y + std.num.max(0, (rect.height - 540) / 3))
+            Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - width) / 2), rect.y + offset)
         }
     }
     Gtk.show(w.frame)
@@ -249,8 +257,27 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: 
             }
         }
         Gtk.reveal(w.hint, if w.query().is_empty() { 1 } else { 0 })
-        Gtk.reveal(w.scroll, if items.is_empty() { 0 } else { 1 })
+        let confirming = !status.confirmation.is_empty()
+        Gtk.id(w.entry, if confirming { c"readonly" } else { c"search" })
+        Gtk.editable(w.entry, if confirming { 0 } else { 1 })
+        Gtk.text(w.prompt, std.ffi.CStr.from_str(status.confirmation) ?? c"")
+        Gtk.reveal(w.prompt, if confirming { 1 } else { 0 })
+        Gtk.reveal(w.list, if items.is_empty() { 0 } else { 1 })
+        Gtk.reveal(w.scroll, if confirming || !items.is_empty() { 1 } else { 0 })
+        if confirming { Gtk.seek(Gtk.adjustment(w.scroll), 0.0) }
         Gtk.reveal(w.empty, if items.is_empty() && status.show_empty { 1 } else { 0 })
         update_bar(w.bar, status, !items.is_empty(), width.value)
     }
+}
+
+pub fn Window.scroll_prompt(w: Window, key: u64) needs { Gtk } {
+    let adj = Gtk.adjustment(w.scroll)
+    let step = match key {
+        65362 => -32.0
+        65364 => 32.0
+        65365 => -(Gtk.page_size(adj) * 0.9)
+        65366 => Gtk.page_size(adj) * 0.9
+        _ => return
+    }
+    Gtk.seek(adj, Gtk.offset(adj) + step)
 }

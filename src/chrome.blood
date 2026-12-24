@@ -2,6 +2,7 @@ namespace xcast.ui
 
 pub struct Status {
     message: str
+    confirmation: str
     action: str
     root: bool
     show_empty: bool
