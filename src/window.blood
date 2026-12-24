@@ -8,6 +8,7 @@ pub struct Window {
     priv panel: Panel
     priv icons: Icons
     priv assets: str
+    priv icon_size: u64
     priv face: str = ""
     priv position: Position = Position {}
     priv animate: bool
@@ -36,12 +37,14 @@ pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.s
     let _ = sh.font(17, "$assets/fonts/openmono-brand-700.ttf", 1)
     let _ = sh.font(18, "$assets/fonts/anton.ttf", 0)
     let _ = sh.font(19, "Noto Sans CJK TC", 0)
-    let icons = Icons.open(24)
-    let logo = icons.logo(mut sh, assets, 24)
+    let scale = if sh.display_at_pointer() is .Some(monitor) { std.num.clamp(monitor.scale, 1.0, 4.0) } else { 1.0 }
+    let icon_size = (24.0 * scale).to_u64()
+    let icons = Icons.open(icon_size)
+    let logo = icons.logo(mut sh, assets, icon_size)
     let status = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false }
     let panel = Panel { colors: palette(.Null, 1.0), logo, status }
     let animate = (std.sys.Env.var("X_CAST_REDUCED_MOTION") ?? "") != "1"
-    .Some(Window { sh, panel, icons, assets: assets.clone(), scene: ui.Scene.open<Message>(512, 768.0, 540.0), animate })
+    .Some(Window { sh, panel, icons, icon_size, assets: assets.clone(), scene: ui.Scene.open<Message>(512, 768.0, 540.0), animate })
 }
 
 pub fn Window.show(mut w: Window, mode: str) needs { ui.WindowHost, std.sys.Process } {
@@ -165,12 +168,12 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         let detail = if !hotkey.is_empty() { hotkey }
             else if status.root && width < 560.0 { "" }
             else if subtitle.is_empty() { field(item, "typeLabel") } else { subtitle.replace("\n", " ") }
-        let icon = if status.root { w.icons.result(mut w.sh, item, 24) } else { ui.ImageId.none() }
+        let icon = if status.root { w.icons.result(mut w.sh, item, w.icon_size) } else { ui.ImageId.none() }
         let extra = if detail.is_empty() { 0.0 } else { std.num.min(202.0, width / 3.0) + 12.0 }
         let available = width - extra - (if status.root { 114.0 } else { 78.0 })
         w.panel.lines.push(ResultLine {
-            title: ui.tokens.fit(title, (available / (p.body * 0.61)).to_u64(), .Right)
-            detail: ui.tokens.fit(detail, (std.num.min(202.0, width / 3.0) / (p.small * 0.61)).to_u64(), .Right)
+            title: ui.tokens.fit(title, (available / (p.body * 0.66)).to_u64(), .Right)
+            detail: ui.tokens.fit(detail, (std.num.min(202.0, width / 3.0) / (p.small * 0.66)).to_u64(), .Right)
             icon, selected: pos == index
         })
     }

@@ -77,7 +77,6 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
     let p = s.colors
     let normal = v.style(ui.Style { hover_bg: .Some(p.fg.with_alpha(0.07)), ..fill(p.bg) })
     let selected = v.style(fill(p.selected))
-    let detail = v.style(ui.Style { font: ui.Font.aligned(p.small, 16, .Right), color: .Some(p.fg.with_alpha(0.68)) })
     for i in 0..s.lines.len() {
         let line = s.lines[i]
         let chosen = line.selected
@@ -92,10 +91,11 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
                 v.text_box("n", "0${s.slot_offset + i + 1}", .Fill, .Hug, v.style(number))
             }
             if s.status.root { v.image("icon", ui.Size { w: 24.0, h: 24.0 }, line.icon) }
-            v.text_box("name", line.title, .Fill, .Hug, v.style(typeface(p.fg, p.body, body_face(line.title))))
+            v.text_box("name", line.title, .Fill, .Fixed { pt: p.body + 5.0 }, v.style(typeface(p.fg, p.body, body_face(line.title))))
             if !line.detail.is_empty() {
                 let width = std.num.min(202.0, s.width / 3.0)
-                v.text_box("detail", line.detail, .Fixed { pt: width }, .Hug, detail)
+                v.text_box("detail", line.detail, .Fixed { pt: width }, .Fixed { pt: p.small + 5.0 },
+                    v.style(ui.Style { font: ui.Font.aligned(p.small, body_face(line.detail), .Right), color: .Some(p.fg.with_alpha(0.68)) }))
             }
         }
         v.on_click(.Press { key: 1000100 + s.slot_offset + i })
@@ -110,7 +110,7 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
         let ink = if info.notice.success { p.fg } else { p.error }
         let label = if info.notice.success { "Done" } else { "Error" }
         v.row("notice", ui.Box { h: .Fixed { pt: 34.0 }, pad, align: .Center }) { mut v =>
-            v.text_box("label", "$label  ${info.notice.title}", .Fill, .Hug, v.style(typeface(ink, p.small, 17)))
+            v.text_box("label", "$label  ${info.notice.title}", .Fill, .Fixed { pt: p.small + 5.0 }, v.style(typeface(ink, p.small, 17)))
         }
     }
     v.row("track", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(fill(p.edge)) }) { mut v =>
@@ -119,7 +119,7 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
         }
     }
     v.row("bar", ui.Box { h: .Fixed { pt: 56.0 }, pad, gap: 8.0, align: .Center }) { mut v =>
-        v.text_box("info", info.message, .Fill, .Hug, v.style(typeface(p.fg.with_alpha(0.78), p.small, 17)))
+        v.text_box("info", info.message, .Fill, .Fixed { pt: p.small + 5.0 }, v.style(typeface(p.fg.with_alpha(0.78), p.small, 17)))
         if info.root {
             let full = s.width > 710.0 && p.small <= 14.0
             if s.width >= 520.0 { control(mut v, p, "settings", if full { "Settings  Ctrl+," } else { "Settings" }, 44, false) }
