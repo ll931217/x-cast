@@ -1,0 +1,261 @@
+namespace xcast.themes
+
+// Only these fields cross the YAML boundary. Extension mappings stay in the host.
+priv const COLORS: str = "background text selectedText selectedBackground border error"
+priv const FONT: str = "family iconFamily caption bodySmall body title heading"
+priv const THEME: str = "colors font cornerRadius gap fromAlacritty"
+
+priv fn names(fields: str) -> Map<str, str> {
+    let keys: Map<str, str> = Map.new()
+    for key in fields.split(" ") {
+        let disk = ""
+        for i in 0..key.len() {
+            let b = key.byte(i)
+            if std.text.is_ascii_upper(b) { disk.push("_") }
+            if b <= 127 { std.text.push_ascii(mut disk, b) }
+        }
+        keys.insert(key.clone(), std.text.lower(disk))
+    }
+    keys
+}
+
+@derive(std.Json)
+priv struct Preset { id: str, title: str, colors: Map<str, str> }
+
+priv fn palette(id: str, title: str, hex: str) -> Preset {
+    let values = hex.split(" ")
+    let colors: Map<str, str> = Map.new()
+    let fields = COLORS.split(" ")
+    for i in 0..fields.len() { colors.insert(fields[i].clone(), values[i].clone()) }
+    Preset { id: id.clone(), title: title.clone(), colors }
+}
+
+priv fn presets() -> Vec<Preset> {
+    [
+        palette("tokyo-night", "Tokyo Night", "#1a1b26 #c0caf5 #7aa2f7 #2a2e45 #3b4261 #e06c75"),
+        palette("gruvbox", "Gruvbox", "#282828 #ebdbb2 #fabd2f #3c3836 #504945 #fb4934"),
+        palette("rose-pine", "Rosé Pine", "#191724 #e0def4 #c4a7e7 #26233a #403d52 #eb6f92"),
+        palette("flexoki-light", "Flexoki Light", "#fffcf0 #100f0f #205ea6 #e6e4d9 #cecdc3 #af3029"),
+        palette("everforest", "Everforest", "#2d353b #d3c6aa #a7c080 #3d484d #475258 #e67e80"),
+        palette("github-dark", "GitHub Dark", "#0d1117 #e6edf3 #58a6ff #1f2937 #30363d #f85149")
+    ]
+}
+
+priv fn hex(text: str) -> bool {
+    if !text.starts_with("#") || (text.len() != 4 && text.len() != 7 && text.len() != 9) { return false }
+    for i in 1..text.len() {
+        if !std.text.is_ascii_hexdigit(text.byte(i)) { return false }
+    }
+    true
+}
+
+// Existing settings can exceed editor limits and may use fractional font sizes.
+priv fn valid(key: str, value: std.json.Value, editing: bool) -> bool {
+    let text = value.as_str_view() ?? ""
+    if key == "family" || key == "iconFamily" {
+        return if editing { !text.trim().is_empty() } else { !text.is_empty() }
+    }
+    if key == "fromAlacritty" { return value.is_str() && !text.contains("\0") && !text.contains("://") }
+    if COLORS.split(" ").contains(key) { return hex(text) }
+    let layout = key == "cornerRadius" || key == "gap"
+    if !editing {
+        let n = value.as_f64() ?? return false
+        return n.is_finite() && (if layout { n >= 0.0 } else { n > 0.0 })
+    }
+    let n = value.as_i64() ?? return false
+    if layout { n >= 0 && n <= (if key == "gap" { 64 } else { 32 }) } else { n >= 8 && n <= 48 }
+}
+
+@derive(std.Json)
+priv struct Invalid { r#type: str = "ValueError", error: str }
+
+priv fn check_keys(data: std.json.Value, allowed: str, label: str) fails { Invalid } {
+    let .Object { keys, .. } = data else { fail Invalid { r#type: "TypeError", error: "$label must be an object" } }
+    let known = allowed.split(" ")
+    let seen: Set<str> = Set.new()
+    let unknown: Vec<str> = []
+    for i in 0..data.len() {
+        let key = keys.get(i)
+        if !seen.insert(key.clone()) { fail Invalid { error: "Duplicate request key: $key" } }
+        if !known.contains(key) { unknown.push(key.clone()) }
+    }
+    if !unknown.is_empty() {
+        unknown.sort()
+        let key = unknown[0]
+        fail Invalid { error: "Unknown $label key: $key" }
+    }
+}
+
+priv fn token(revision: str) -> bool {
+    if revision.len() != 64 { return false }
+    for i in 0..revision.len() {
+        let b = revision.byte(i)
+        if !std.text.is_ascii_hexdigit(b) || std.text.is_ascii_upper(b) { return false }
+    }
+    true
+}
+
+priv fn validate(raw: str) -> std.json.Value fails { Invalid } {
+    let doc = std.json.Value.parse(raw) ?? fail Invalid { error: "Invalid theme request JSON" }
+    check_keys(doc, "revision preset patch", "request")?
+    let revision = doc.get("revision") ?? .Null
+    if !token(revision.as_str_view() ?? "") {
+        fail Invalid { error: "revision must be the token returned by getThemeSettings; refresh settings" }
+    }
+    if doc.get_view("preset") is .Some(id) {
+        let found = false
+        for p in presets() {
+            if id.as_str_view() == .Some(p.id) { found = true }
+        }
+        if !found { fail Invalid { error: "Unknown theme preset" } }
+    }
+    let patch = doc.get("patch") ?? return doc
+    check_keys(patch, THEME, "patch")?
+    if patch is .Object { keys, values } {
+        for i in 0..patch.len() {
+            let key = keys.get(i)
+            let value = values.get(i)
+            if key == "colors" || key == "font" {
+                check_keys(value, if key == "colors" { COLORS } else { FONT }, key)?
+                if value is .Object { keys: fields, values: items } {
+                    for j in 0..value.len() {
+                        let field = fields.get(j)
+                        if !valid(field, items.get(j), true) { fail Invalid { error: "Invalid $key.$field value" } }
+                    }
+                }
+            } else if !valid(key, value, true) { fail Invalid { error: "Invalid $key value" } }
+        }
+    }
+    doc
+}
+
+priv fn pick(data: std.json.Value, section: str, field: str) -> Option<str> {
+    let group = data.get_view(section) ?? return .None
+    let value = group.get_view(field) ?? return .None
+    let color = value.as_str_view() ?? return .None
+    if hex(color) { .Some(color.to_owned()) } else { .None }
+}
+
+priv fn imported(data: std.json.Value) -> Map<str, str> {
+    let colors: Map<str, str> = Map.new()
+    if pick(data, "primary", "background") is .Some(c) { colors.insert("background", c) }
+    if pick(data, "primary", "foreground") is .Some(c) { colors.insert("text", c) }
+    if pick(data, "cursor", "cursor") is .Some(c) {
+        colors.insert("selectedText", c.clone())
+        colors.insert("border", c)
+    } else {
+        if pick(data, "normal", "blue") is .Some(c) { colors.insert("selectedText", c) }
+        if pick(data, "normal", "black") is .Some(c) { colors.insert("border", c) }
+    }
+    if pick(data, "selection", "background") is .Some(c) { colors.insert("selectedBackground", c) }
+    if pick(data, "normal", "red") is .Some(c) { colors.insert("error", c) }
+    colors
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    values: std.json.Value
+    presets: Vec<Preset>
+    preset: str
+    revision: str
+}
+
+priv fn setting(doc: std.json.Value, key: str, move fallback: std.json.Value) -> std.json.Value {
+    let value = doc.get_view(key) ?? return fallback
+    if valid(key, value, false) { value.to_owned() } else { fallback }
+}
+
+priv fn match_palette(colors: Map<str, str>, choices: Vec<Preset>) -> str {
+    for p in choices {
+        let matches = for key in colors.keys_view() {
+            let selected = colors.get_view(key) ?? continue
+            if p.colors.get_view(key) != .Some(std.text.lower(selected)) { break false }
+        } else { true }
+        if matches { return p.id.clone() }
+    }
+    "custom"
+}
+
+priv fn settings(doc: std.json.Value, revision: str) -> Snapshot {
+    let choices = presets()
+    let colors = choices[0].colors.clone()
+    let raw = doc.get("colors") ?? .Null
+    for key in COLORS.split(" ") {
+        let value = raw.get_view(key) ?? continue
+        if valid(key, value, false) { colors.insert(key.clone(), value.as_str() ?? "") }
+    }
+    let font = doc.get("font") ?? .Null
+    let family = std.json.object()
+    family.push("family", setting(font, "family", .Str("Sans")))
+    family.push("iconFamily", setting(font, "iconFamily", .Str("JetBrainsMono Nerd Font")))
+    family.push("caption", setting(font, "caption", .from_u64(12)))
+    family.push("bodySmall", setting(font, "bodySmall", .from_u64(13)))
+    family.push("body", setting(font, "body", .from_u64(14)))
+    family.push("title", setting(font, "title", .from_u64(16)))
+    family.push("heading", setting(font, "heading", .from_u64(20)))
+    let source = setting(doc, "fromAlacritty", .Str(""))
+    let preset = if source.as_str_view() != .Some("") { "alacritty" } else { match_palette(colors, choices) }
+    let palette = std.json.object()
+    for key in colors.keys_view() { palette.push(key, .Str(colors.get(key) ?? "")) }
+    let result = std.json.object()
+    result.push("colors", palette.finish())
+    result.push("font", family.finish())
+    result.push("cornerRadius", setting(doc, "cornerRadius", .from_u64(8)))
+    result.push("gap", setting(doc, "gap", .from_u64(10)))
+    result.push("fromAlacritty", source)
+    Snapshot { values: result.finish(), presets: choices, preset, revision: revision.clone() }
+}
+
+@derive(std.Json)
+priv struct Edit {
+    action: str = ""
+    palette: Map<str, str> = Map.new()
+    clearSource: bool = false
+}
+
+// A selected preset replaces any previous import. A new import discards the
+// selected palette. Explicit patch fields always win over either choice.
+priv fn plan(doc: std.json.Value, previous: str) -> Edit {
+    let preset = doc.get("preset") ?? .Null
+    let patch = doc.get("patch") ?? .Null
+    let source = patch.get("fromAlacritty") ?? .Null
+    let next = source.as_str_view() ?? ""
+    if !next.is_empty() && (!preset.is_null() || next != previous) { return Edit { action: "import" } }
+    for p in presets() {
+        if preset.as_str_view() == .Some(p.id) { return Edit { palette: p.colors.clone(), clearSource: true } }
+    }
+    if source.as_str_view() == .Some("") {
+        return Edit { action: if previous.is_empty() { "" } else { "freeze" }, clearSource: true }
+    }
+    Edit {}
+}
+
+pub fn request(json: str) -> str fails { std.json.Bad } {
+    let input = std.json.Cursor.new(json)
+    match input.field("op")?.as_str()? {
+        "schema" => {
+            let schema: Map<str, Map<str, str>> = Map.new()
+            schema.insert("theme", names(THEME))
+            schema.insert("font", names(FONT))
+            schema.insert("colors", names(COLORS))
+            std.json.encode(schema)
+        }
+        "validate" => {
+            let text = input.field("raw")?.as_str()?
+            match try validate(text) {
+                .Ok(doc) => doc.encode()
+                .Err(error) => std.json.encode(error)
+            }
+        }
+        "settings" => std.json.encode(settings(input.field("values")?.decode()?, input.field("revision")?.as_str()?))
+        "plan" => std.json.encode(plan(input.field("request")?.decode()?, input.field("previous")?.as_str()?))
+        "import" => {
+            let colors = imported(input.field("colors")?.decode()?)
+            if colors.len() == 0 && input.bool_or("strict", false)? {
+                return std.json.encode(Invalid { error: "Alacritty TOML must contain usable colors (for example colors.primary.background)" })
+            }
+            std.json.encode(colors)
+        }
+        _ => "null"
+    }
+}

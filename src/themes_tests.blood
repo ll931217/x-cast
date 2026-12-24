@@ -1,0 +1,53 @@
+namespace xcast.themes
+
+priv fn patch_json(patch: str) -> str {
+    let revision = std.text.repeat("a", 64)
+    "{\"revision\":\"$revision\",\"patch\":$patch}"
+}
+
+test "theme editor checks duplicate fields, local imports and integer bounds" {
+    assert (try validate(patch_json(r##"{"gap":0,"cornerRadius":32,"font":{"heading":48},"colors":{"text":"#aBc"}}"##))).is_ok()
+    let bad = [
+        r##"{"gap":1,"gap":2}"##, r##"{"gap":65}"##, r##"{"gap":true}"##, r##"{"cornerRadius":-1}"##,
+        r##"{"font":{"family":"  "}}"##, r##"{"font":{"heading":16.0}}"##, r##"{"font":{"body_small":9}}"##,
+        r##"{"colors":{"text":"#123\n"}}"##, r##"{"fromAlacritty":"https://example.com"}"##,
+        r##"{"fromAlacritty":"\u0000"}"##
+    ]
+    for patch in bad { assert (try validate(patch_json(patch))).is_err() }
+    assert (try validate(r##"{"revision":"missing"}"##)).is_err()
+}
+
+test "theme snapshots distinguish editor bounds from existing settings" {
+    let data = std.json.Value.parse(r##"{"font":{"family":" ","body":64,"caption":2.5},"gap":128,"cornerRadius":0}"##)?
+    let snapshot = settings(data, "abc")
+    let values = snapshot.values
+    assert snapshot.preset == "tokyo-night"
+    assert snapshot.presets.len() == 6
+    assert values.get("gap")?.as_i64() == .Some(128)
+    assert values.get("cornerRadius")?.as_i64() == .Some(0)
+    assert values.get("font")?.get("body")?.as_i64() == .Some(64)
+    assert values.get("font")?.get("caption")?.as_f64() == .Some(2.5)
+    assert values.get("font")?.get("family")?.as_str() == .Some(" ")
+}
+
+test "theme import prefers cursor and falls back to normal colors" {
+    let doc = std.json.Value.parse(r##"{"normal":{"blue":"#aaa","black":"#444","red":"red"}}"##)?
+    let colors = imported(doc)
+    assert colors.get("selectedText")? == "#aaa"
+    assert colors.get("border")? == "#444"
+    assert !colors.contains("error")
+    let via_pipe = request(r##"{"op":"import","colors":{"cursor":{"cursor":"#123"},"normal":{"blue":"#456"}}}"##)?
+    assert via_pipe == r##"{"selectedText":"#123","border":"#123"}"##
+}
+
+test "theme edits freeze cleared imports and discard overrides on source change" {
+    let source = std.json.Value.parse(r##"{"patch":{"fromAlacritty":"a.toml"}}"##)?
+    assert plan(source, "b.toml").action == "import"
+    assert plan(source, "a.toml").action == ""
+    let cleared = std.json.Value.parse(r##"{"patch":{"fromAlacritty":""}}"##)?
+    assert plan(cleared, "a.toml").action == "freeze"
+    let preset = std.json.Value.parse(r##"{"preset":"gruvbox"}"##)?
+    let edit = plan(preset, "a.toml")
+    assert edit.clearSource
+    assert edit.palette.get("background")? == "#282828"
+}
