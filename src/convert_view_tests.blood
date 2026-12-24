@@ -1,0 +1,44 @@
+namespace xcast.convert
+
+priv fn list_source(api: str, content: str) -> str {
+    "import { List, ActionPanel, Action, Icon } from '$api';\nexport default function Command() { return (<List>$content</List>); }"
+}
+
+test "static JSX lists preserve sections, titles, keywords, Unicode and ordered actions" {
+    let body = r##"<List.Section title="Tools">
+      <List.Item title="A &amp; B" subtitle={'Docs'} icon={Icon.Globe} keywords={["one",'two',]} actions={
+        <ActionPanel>{/* ordered actions */}<ActionPanel.Section title='Common'>
+          <Action.OpenInBrowser url="https://example.org/?a=1&amp;b=2"/>
+          <Action.CopyToClipboard title="Copy sample" content={'🧪\n&lt;'} />
+        </ActionPanel.Section></ActionPanel>
+      }/>
+      <List.Item title='Second' actions={<ActionPanel><Action.CopyToClipboard content="ok"/></ActionPanel>}/>
+    </List.Section>"##
+    for api in ["@raycast/api", "@vicinae/api"] {
+        let port = view(list_source(api, body), api, [])
+        assert port.reason == ""
+        assert port.items.len() == 2
+        let item = port.items[0]
+        assert item.title == "A & B" && item.subtitle == "Docs"
+        assert item.keywords.contains("Tools") && item.keywords.contains("two")
+        assert item.actions.len() == 2
+        assert item.actions[0].url[0].text == "https://example.org/?a=1&b=2"
+        assert item.actions[1].title == "Copy sample"
+        assert item.actions[1].copy[0].text == "🧪\n&lt;"
+        assert port.items[1].actions[0].copy[0].text == "ok"
+    }
+}
+
+test "list conversion rejects dynamic or unrecognized behavior with no partial commands" {
+    let api = "@raycast/api"
+    let item = r##"<List.Item title="First" actions={<ActionPanel><Action.CopyToClipboard content="ok"/></ActionPanel>}/>"##
+    let good = list_source(api, item)
+    for bad in [good.replace("return", "run(); return"), "$good\nrun()", list_source(api, "$item{data.map(render)}"),
+        good.replace("content=\"ok\"", "content={secret}"), good.replace("content=", "onCopy={run} content="),
+        good.replace("CopyToClipboard", "Paste"), good.replace(api, "./shim"), good.replace("title=", "title='x' title="),
+        good.replace("List.Item", "List.EmptyView"), good.replace("export", "/* export"),
+        good.replace("return ", "return\n"), good.replace("<List>", "<List></List.Section>")] {
+        let port = view(bad, api, [])
+        assert !port.reason.is_empty() && port.items.is_empty()
+    }
+}

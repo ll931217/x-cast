@@ -13,6 +13,7 @@ pub struct Effect {
     copy: Vec<Part> = []
     url: Vec<Part> = []
     hud: Vec<Part> = []
+    panel: str = ""
 }
 
 pub struct Item {
