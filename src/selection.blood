@@ -18,23 +18,44 @@ pub fn Window.copy_text(w: Window, text: str) -> bool needs { ui.WindowHost, std
     (std.sys.IoChild.wait(move child) ?? return false) == .Code(0)
 }
 
-// Only explicit snippet expansion reads the clipboard outside history.
-pub fn Window.clipboard_text(w: Window) -> Option<str> needs { ui.WindowHost, std.sys.Process } {
+// Only validated snippets that request the clipboard reach this path.
+pub fn Window.clipboard_text(w: Window) -> Option<str> needs { ui.WindowHost, std.sys.Process, std.sys.Clock } {
+    if !w.focused && w.sh.panel_origin().is_none() { return background_paste(w) }
     // Read the full Linux clipboard limit, independent of text-field undo limits.
     let host = w.sh.host_handle()
     let empty = Vec.zeroed_u8(0)
     let n = ui.WindowHost.clipboard_read(host, mut empty.items.slice_mut(0, 0))
-    if n > 0 {
-        if n > 4 * 1024 * 1024 { return .None }
-        let bytes = Vec.zeroed_u8(n)
-        if ui.WindowHost.clipboard_read(host, mut bytes.items.slice_mut(0, n)) != n { return .None }
-        return .Some(std.text.from_utf8(bytes) ?? return .None)
-    }
-    if w.focused || w.sh.panel_origin().is_some() { return .None }
+    if n == 0 || n > 4 * 1024 * 1024 { return .None }
+    let bytes = Vec.zeroed_u8(n)
+    if ui.WindowHost.clipboard_read(host, mut bytes.items.slice_mut(0, n)) != n { return .None }
+    .Some(std.text.from_utf8(bytes) ?? return .None)
+}
+
+// An unfocused Wayland window can retain an obsolete offer. Ask for a
+// fresh one and keep serving requests if the hidden panel itself owns it.
+priv fn background_paste(w: Window) -> Option<str> needs { ui.WindowHost, std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command("wl-paste")
     cmd.args = ["--no-newline", "--type", "text"]
     cmd.timeout_ns = 2_000_000_000
-    let result = std.sys.run_bytes(cmd, 8_388_608) ?? return .None
-    if result.status != .Code(0) || result.truncated || result.timed_out { return .None }
-    .Some(std.text.from_utf8(result.stdout) ?? return .None)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    }) ?? return .None
+    defer std.sys.IoChild.abort(move child)
+    let output = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 2_000_000_000
+    let events: [ui.engine.HostEvent; 1] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }]
+    while std.sys.Clock.now() < deadline && output.len() <= 4 * 1024 * 1024 {
+        let n = child.read_stdout_within(mut output, 8_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                if !w.mapped { let _ = w.sh.poll(0, mut events) }
+                continue
+            }
+            std.sys.IoError { .. } => return .None
+        }
+        if n == 0 {
+            if (child.wait_within(500_000_000) ?? return .None) != .Some(.Code(0)) { return .None }
+            return .Some(std.bytes.Bytes.into_str(move output) ?? return .None)
+        }
+    }
+    .None
 }

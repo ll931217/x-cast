@@ -9,9 +9,9 @@ Quitting the host can discard that text unless a clipboard manager saves it.
 Blood UI supports up to 4 MiB of UTF-8 text per native transfer. The history
 limits below apply separately.
 
-On Wayland, Blood UI handles focused copies and reads available clipboard
+On Wayland, Blood UI handles focused copies and reads current clipboard
 offers. A background action may lack an input event or access to the offer.
-Install `wl-clipboard` for background copies and as a fallback for unfocused
+Install `wl-clipboard` for background copies and unfocused
 snippet reads. The actual window backend determines which path runs, including
 when [Wayland falls back to X11](wayland.md).
 
