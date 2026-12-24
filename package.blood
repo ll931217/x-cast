@@ -8,6 +8,8 @@ Package {
         linux: Link { libs: ["pango-1.0", "pangocairo-1.0", "cairo", "glib-2.0", "gobject-2.0", "gdk_pixbuf-2.0", "xcb", "xcb-xfixes"] }
     }
     deps: [
+        Dep { name: "image" },
+        Dep { name: "svg" },
         Dep { name: "yaml" },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.tokens" },

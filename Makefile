@@ -6,7 +6,8 @@ WGPU := v29.0.1.1
 WGPU_SHA := 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 NATIVE := .blood/native
 CC_WRAPPER := $(NATIVE)/wgpu-$(WGPU)/clang
-PACKAGES := pkg/.xcast-$(BLOOD_REV)
+BASE := pkg/.xcast-$(BLOOD_REV)
+PACKAGES := $(BASE)-images
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
@@ -29,20 +30,28 @@ test: deps
 integration: build $(ICD)
 	cd integration && VK_DRIVER_FILES="$(abspath $(ICD))" blood run
 
-$(PACKAGES):
-	@test ! -e pkg || { echo "Move the existing pkg directory aside before fetching Blood $(BLOOD_REV)." >&2; exit 1; }
+$(NATIVE)/blood.tar.gz:
 	mkdir -p $(NATIVE)
-	curl -fsSL --retry 3 https://codeload.github.com/anomalyco/blood/tar.gz/$(BLOOD_REV) -o $(NATIVE)/blood.tar.gz
+	curl -fsSL --retry 3 https://codeload.github.com/anomalyco/blood/tar.gz/$(BLOOD_REV) -o $@
+
+$(BASE): | $(NATIVE)/blood.tar.gz
+	@test ! -e pkg || { echo "Move the existing pkg directory aside before fetching Blood $(BLOOD_REV)." >&2; exit 1; }
 	echo "$(BLOOD_SHA)  $(NATIVE)/blood.tar.gz" | sha256sum -c -
 	bsdtar -xzf $(NATIVE)/blood.tar.gz -C $(NATIVE) --strip-components 1 $(addprefix blood-$(BLOOD_REV)/pkg/,abi ui verify yaml)
 	mv $(NATIVE)/pkg pkg
+	touch $@
+
+# Upgrade existing UI workspaces without replacing their package tree.
+$(PACKAGES): $(BASE) | $(NATIVE)/blood.tar.gz
+	echo "$(BLOOD_SHA)  $(NATIVE)/blood.tar.gz" | sha256sum -c -
+	bsdtar -xzf $(NATIVE)/blood.tar.gz --strip-components 1 $(addprefix blood-$(BLOOD_REV)/pkg/,image svg color xml)
 	touch $@
 
 # Keep the headers and shared library local to this checkout.
 $(CC_WRAPPER): Makefile
 	@test "$$(uname -sm)" = "Linux x86_64" || { echo "The bundled wgpu-native build requires Linux x86_64." >&2; exit 1; }
 	mkdir -p $(@D)
-	curl -fsSL --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/$(WGPU)/wgpu-linux-x86_64-release.zip -o $(@D)/wgpu.zip
+	test -f $(@D)/wgpu.zip || curl -fsSL --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/$(WGPU)/wgpu-linux-x86_64-release.zip -o $(@D)/wgpu.zip
 	echo "$(WGPU_SHA)  $(@D)/wgpu.zip" | sha256sum -c -
 	bsdtar -xf $(@D)/wgpu.zip -C $(@D) include lib/libwgpu_native.so
 	printf '%s\n' '#!/bin/sh' 'prefix="$$(dirname "$$0")"' \

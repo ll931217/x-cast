@@ -3,6 +3,7 @@ Workspace {
     members: [
         ".",
         "pkg/abi", "pkg/verify", "pkg/yaml",
+        "pkg/image", "pkg/svg", "pkg/color", "pkg/xml",
         "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff",
         "pkg/ui/render_plan", "pkg/ui/tokens",
     ]
