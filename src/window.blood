@@ -194,14 +194,6 @@ pub fn Window.input(w: Window, query: str, hint: str, secret: bool) needs { Gtk 
     }
 }
 
-pub fn copy(text: str) -> bool needs { Gtk } {
-    provide { std.mem.Arena } {
-        let value = std.ffi.CStr.from_str(text) ?? return false
-        Gtk.copy(Gtk.clipboard(Gtk.atom(c"CLIPBOARD")), value, -1)
-        true
-    }
-}
-
 priv fn field(item: std.json.Value, key: str) -> str {
     (item.get(key) ?? std.json.Value.Null).as_str() ?? ""
 }

@@ -169,10 +169,3 @@ pub fn child_exited(_pid: u32, _status: i32, _data: u64) {}
 pub fn watch(pid: u32) needs { Gtk } {
     if pid != 0 { let _ = Gtk.watch(pid, Gtk.child_cb().raw(), 0) }
 }
-
-pub fn clipboard_text() -> Option<str> needs { Gtk } {
-    let clipboard = Gtk.clipboard(Gtk.atom(c"CLIPBOARD"))
-    let value = Gtk.clipboard_text(clipboard)?
-    defer Gtk.free_text(value)
-    .Some(value.to_str() ?? return .None)
-}
