@@ -18,6 +18,10 @@ priv fn centered(move pixels: Vec<u8>, w: u64, h: u64, size: u64) -> Vec<u8> {
 
 priv fn raster_icon(bytes: [u8], size: u64) -> Vec<u8> {
     let source = image.decode(bytes, image.Caps { max_pixels: 4096 * 4096 }) ?? return []
+    fit_raster(move source, size)
+}
+
+priv fn fit_raster(move source: image.Image, size: u64) -> Vec<u8> {
     let (w, h) = fitted(source.w.to_u64(), source.h.to_u64(), size)
     if source.w.to_u64() == w && source.h.to_u64() == h {
         return centered(move source.pixels, w, h, size)
@@ -35,16 +39,22 @@ test "PNG icons retain color and straight alpha with transparent letterboxing" {
     assert raster_icon(bytes.view_of()[0..12], 4).is_empty()
 }
 
-// Blood 0.0.22 can silently paint a partial document for unsupported SVG
-// features. Route those files to the compatibility loader before rendering.
 priv fn vector_icon(bytes: [u8], size: u64) -> Vec<u8> {
     let doc = std.text.from_utf8_slice(bytes) ?? return []
     if !doc.contains("<svg") { return [] }
-    for unsupported in ["<style", "<clipPath", "<mask", "<filter", "<radialGradient",
+    for unsupported in ["<clipPath", "<mask", "<filter", "<radialGradient",
         "<pattern", "<text", "<tspan", "<image", "<marker", "<foreignObject", "<animate",
         "stroke-dash", "mix-blend-mode", "hsl(", "hsla(", "<!ENTITY", "<?xml-stylesheet"] {
         if doc.contains(unsupported) { return [] }
     }
+    if doc.contains("<style") {
+        let styled = inline_styles(doc)
+        return rendered_icon(styled, size)
+    }
+    rendered_icon(bytes, size)
+}
+
+priv fn rendered_icon(bytes: [u8], size: u64) -> Vec<u8> {
     let viewbox = svg.probe_svg_viewport(bytes, 0, 0) ?? return []
     if viewbox.width == 0 || viewbox.height == 0 { return [] }
     let (w, h) = fitted(viewbox.width, viewbox.height, size)

@@ -1,0 +1,120 @@
+namespace xcast.ui
+
+priv fn svg_tokens(data: [u8]) -> Vec<xml.Token> {
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let tokens: Vec<xml.Token> = []
+    let stack: Vec<xml.Token> = []
+    loop {
+        let step = scanner.next() ?? return []
+        match step {
+            .Token { token } => {
+                if tokens.len() >= 65536 || stack.len() > 128 { return [] }
+                if token.kind == .StartTag { stack.push(token) }
+                if token.kind == .EndTag {
+                    let start = stack.pop() ?? return []
+                    if !std.bytes.eq(start.qualified(data), token.qualified(data)) { return [] }
+                }
+                tokens.push(token)
+            }
+            .Eof => break
+            .NeedMore => return []
+        }
+    }
+    if stack.is_empty() { tokens } else { [] }
+}
+
+priv fn svg_attr(data: [u8], tag: xml.Token, key: str) -> str {
+    let attr = tag.attr_qualified(data, key) ?? return ""
+    attr.value(data)
+}
+
+// Match the simple selectors used by desktop themes. Source order breaks
+// ties. Presentation attributes come first and inline styles always come last.
+priv struct IconRule { tag: str, id: str, class_name: str, priority: u64, declarations: str }
+
+priv fn icon_rules(stylesheet: str) -> Vec<IconRule> {
+    let rules: Vec<IconRule> = []
+    if stylesheet.len() > 65536 { return [] }
+    let css = ""
+    for part in stylesheet.split("/*") {
+        let tail = std.text.split_once(part, "*/") ?? { css.push(part); continue }
+        css.push(tail.after)
+    }
+    for block in css.split("}") {
+        let pair = std.text.split_once(block, "{") ?? continue
+        let decl = pair.after.trim()
+        for selector in pair.before.split(",") {
+            let key = selector.trim()
+            if key.is_empty() || key.len() > 128 || key.contains(" ") { continue }
+            if rules.len() >= 256 || decl.len() > 4096 { return [] }
+            let parts = key.split("#")
+            let id = parts.get_cloned(1) ?? ""
+            let names = parts[0].split(".")
+            let class_name = names.get_cloned(1) ?? ""
+            if parts.len() > 2 || names.len() > 2 || (id.is_empty() && parts.len() > 1) { continue }
+            let tag = if names[0] == "*" { "" } else { names[0].clone() }
+            let priority = (if id.is_empty() { 0u64 } else { 100u64 }) +
+                (if class_name.is_empty() { 0u64 } else { 10u64 }) + (if tag.is_empty() { 0u64 } else { 1u64 })
+            rules.push(IconRule { tag, id, class_name, priority, declarations: decl.clone() })
+        }
+    }
+    rules.sort_by { a, b => std.Ord.cmp(a.priority, b.priority) }
+    rules
+}
+
+priv fn inline_styles(doc: str) -> str {
+    let bytes = std.bytes.of_str(doc)
+    let data = bytes.view_of()
+    let tokens = svg_tokens(data)
+    let css = ""
+    let inside = false
+    for t in tokens {
+        if t.named(data, "style") { inside = t.kind == .StartTag }
+        if inside && (t.kind == .Text || t.kind == .Cdata) {
+            css.push(std.text.from_utf8_slice(t.content(data)) ?? return "")
+        }
+    }
+    let rules = icon_rules(css)
+    if rules.is_empty() { return "" }
+    let out = std.bytes.Bytes.new()
+    let pos = 0u64
+    let work = 0u64
+    for t in tokens {
+        if !(t.kind == .StartTag || t.kind == .EmptyTag) { continue }
+        let id = svg_attr(data, t, "id")
+        let classes = svg_attr(data, t, "class").replace("\t", " ").replace("\n", " ").split(" ")
+        let style = ""
+        for rule in rules {
+            work += classes.len() + 1
+            if work > 2_000_000 { return "" }
+            if !rule.tag.is_empty() && !t.named(data, rule.tag) { continue }
+            if !rule.id.is_empty() && rule.id != id { continue }
+            if !rule.class_name.is_empty() && !classes.contains(rule.class_name) { continue }
+            style.push(rule.declarations)
+            style.push(";")
+        }
+        if style.is_empty() { continue }
+        if t.attr_qualified(data, "style") is .Some(attr) {
+            out.push_bytes(data[pos..attr.name_start])
+            style.push(attr.value(data))
+            pos = attr.value_end + 1
+        } else {
+            out.push_bytes(data[pos..t.name_end])
+            pos = t.name_end
+        }
+        out.push_str(" style=\"")
+        xml.escape_attr(mut out, style)
+        out.push_str("\"")
+        if out.len() > 8 * 1024 * 1024 { return "" }
+    }
+    out.push_bytes(data[pos..data.len()])
+    out.to_str() ?? ""
+}
+
+test "icon CSS resolves theme classes, ID specificity and inline overrides" {
+    let art = r##"<svg width="2" height="2"><style>#left{color:#ff0000} .theme{color:#00ff00}</style><g fill="currentColor"><rect class="theme" id="left" width="1" height="2"/><rect class="theme" style="color:#0000ff" x="1" width="1" height="2"/></g></svg>"##
+    let pixels = vector_icon(art, 2)
+    assert pixels.len() == 16 && pixels[0] == 255 && pixels[6] == 255
+}

@@ -10,6 +10,7 @@ Package {
     deps: [
         Dep { name: "image" },
         Dep { name: "svg" },
+        Dep { name: "xml" },
         Dep { name: "yaml" },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.tokens" },
