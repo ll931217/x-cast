@@ -1,0 +1,185 @@
+namespace svg
+
+// SVG uses weighted central differences inside the surface and one-sided
+// differences at edges. Normalize by the weight of the available rows.
+priv fn bump_slope(alpha: [u8], p: u64, x: u64, y: u64, w: u64, h: u64, dx: u64, dy: u64) -> f64 {
+    let left = if x == 0 { p } else { p - dx }
+    let right = if x + 1 == w { p } else { p + dx }
+    let slope = 2.0 * (alpha[right].to_f64() - alpha[left].to_f64())
+    let weight: f64 = 2.0
+    if y != 0 {
+        slope += alpha[right - dy].to_f64() - alpha[left - dy].to_f64()
+        weight += 1.0
+    }
+    if y + 1 < h {
+        slope += alpha[right + dy].to_f64() - alpha[left + dy].to_f64()
+        weight += 1.0
+    }
+    if x == 0 || x + 1 == w { slope *= 2.0 }
+    slope / (255.0 * weight)
+}
+
+priv fn filter_lighting(data: [u8], attrs: [XmlAttr], light: [XmlAttr], scale: f64, mut canvas: Canvas) {
+    let az = attr_len(data, light, "azimuth", 1.0, 0.0) * (std.f64.PI / 180.0)
+    let el = attr_len(data, light, "elevation", 1.0, 0.0) * (std.f64.PI / 180.0)
+    let lx = std.f64.cos(az) * std.f64.cos(el)
+    let ly = std.f64.sin(az) * std.f64.cos(el)
+    let lz = std.f64.sin(el)
+    let height = attr_len(data, attrs, "surfaceScale", 1.0, 1.0) * scale
+    let kd = attr_len(data, attrs, "diffuseConstant", 1.0, 1.0)
+    let color = parse_color(data, find_attr(data, attrs, "lighting-color") ?? span_empty()) ?? rgba(255, 255, 255, 255)
+    let w = canvas.width
+    let h = canvas.height
+    let alpha = Vec.zeroed_u8(w * h)
+    for i in 0..w * h { alpha[i] = canvas.pixels[4*i+3] }
+    for y in 0..h {
+        for x in 0..w {
+            let p = y * w + x
+            let nx = -height * bump_slope(alpha.view_of(), p, x, y, w, h, 1, w)
+            let ny = -height * bump_slope(alpha.view_of(), p, y, x, h, w, w, 1)
+            let intensity = kd * (nx * lx + ny * ly + lz) / std.f64.sqrt(nx * nx + ny * ny + 1.0)
+            canvas.pixels[4*p] = (clamp_f64(intensity * color.r.to_f64(), 0.0, 255.0) + 0.5).to_u8()
+            canvas.pixels[4*p+1] = (clamp_f64(intensity * color.g.to_f64(), 0.0, 255.0) + 0.5).to_u8()
+            canvas.pixels[4*p+2] = (clamp_f64(intensity * color.b.to_f64(), 0.0, 255.0) + 0.5).to_u8()
+            canvas.pixels[4*p+3] = 255
+        }
+    }
+}
+
+priv fn filter_matrix(data: [u8], attrs: [XmlAttr], mut canvas: Canvas) {
+    let kind = trim_span(data, find_attr(data, attrs, "type") ?? span_empty())
+    let values = trim_span(data, find_attr(data, attrs, "values") ?? span_empty())
+    let m = [0.0f64; 20]
+    if kind.is_empty() || span_eq(data, kind, "matrix") {
+        let pos = values.start
+        for i in 0..20 {
+            let pair = parse_f64_at(data, pos, values.end) ?? return
+            m[i] = pair.0
+            pos = skip_ws_comma(data, pair.1, values.end)
+        }
+        if pos != values.end { return }
+    } else if span_eq(data, kind, "luminanceToAlpha") {
+        m[15] = 0.2126; m[16] = 0.7152; m[17] = 0.0722
+    } else if span_eq(data, kind, "saturate") || span_eq(data, kind, "hueRotate") {
+        let rotate = span_eq(data, kind, "hueRotate")
+        let value = parse_f64_span(data, values, if rotate { 0.0 } else { 1.0 })
+        let angle = value * (std.f64.PI / 180.0)
+        let c = if rotate { std.f64.cos(angle) } else { value }
+        let s = if rotate { std.f64.sin(angle) } else { 0.0 }
+        let luma = [0.213f64, 0.715, 0.072]
+        let hue = [-0.213f64, -0.715, 0.928, 0.143, 0.140, -0.283, -0.787, 0.715, 0.072]
+        for row in 0..3 {
+            for col in 0..3 {
+                m[row*5+col] = (1.0 - c) * luma[col] + (if row == col { c } else { 0.0 }) + s * hue[row*3+col]
+            }
+        }
+        m[18] = 1.0
+    } else { return }
+
+    // Color matrices operate on straight channels. Premultiply the output
+    // by its new alpha before passing it to the next primitive.
+    for p in 0..canvas.width * canvas.height {
+        let i = p * 4
+        let a = canvas.pixels[i+3].to_f64()
+        let inv = if a == 0.0 { 0.0 } else { 1.0 / a }
+        let r = canvas.pixels[i].to_f64() * inv
+        let g = canvas.pixels[i+1].to_f64() * inv
+        let b = canvas.pixels[i+2].to_f64() * inv
+        let out = [0.0f64; 4]
+        for row in 0..4 {
+            let j = 5 * row
+            out[row] = clamp_f64(m[j]*r + m[j+1]*g + m[j+2]*b + m[j+3]*(a/255.0) + m[j+4], 0.0, 1.0)
+        }
+        for k in 0..3 { canvas.pixels[i+k] = (out[k] * out[3] * 255.0 + 0.5).to_u8() }
+        canvas.pixels[i+3] = (out[3] * 255.0 + 0.5).to_u8()
+    }
+}
+
+// A monotone queue keeps erosion and dilation linear even for large radii.
+// Copy one channel of one scan line so updates never feed back into the window.
+priv fn morph_axis(mut canvas: Canvas, horizontal: bool, radius: u64, dilate: bool) {
+    if radius == 0 { return }
+    let n = if horizontal { canvas.width } else { canvas.height }
+    let lines = if horizontal { canvas.height } else { canvas.width }
+    let stride = if horizontal { 4u64 } else { canvas.width * 4 }
+    let queue = Vec.filled<u64>(n, 0)
+    let values = Vec.zeroed_u8(n)
+    for line in 0..lines {
+        for c in 0..4 {
+            let base = (if horizontal { line * canvas.width } else { line }) * 4 + c
+            for i in 0..n { values[i] = canvas.pixels[base + stride*i] }
+            let first = 0u64
+            let end = 0u64
+            let next = 0u64
+            for i in 0..n {
+                while first < end && queue[first] + radius < i { first += 1 }
+                while next < n && next <= i + radius {
+                    while first < end {
+                        let back = values[queue[end - 1]]
+                        if (dilate && back > values[next]) || (!dilate && back < values[next]) { break }
+                        end -= 1
+                    }
+                    queue[end] = next
+                    next += 1
+                    end += 1
+                }
+                canvas.pixels[base + stride*i] = values[queue[first]]
+            }
+        }
+    }
+}
+
+priv fn filter_morphology(data: [u8], attrs: [XmlAttr], scale: f64, mut canvas: Canvas) {
+    let radius = trim_span(data, find_attr(data, attrs, "radius") ?? return)
+    let first = parse_f64_at(data, radius.start, radius.end) ?? return
+    let next = skip_ws_comma(data, first.1, radius.end)
+    let ry = if next == radius.end { first.0 } else {
+        parse_f64_span(data, Span { start: next, end: radius.end }, -1.0)
+    }
+    if first.0 < 0.0 || ry < 0.0 { return }
+    let dilate = named_unit(data, attrs, "operator", "dilate")
+    let rx_px = clamp_f64(first.0 * scale + 0.5, 0.0, canvas.width.to_f64()).to_u64()
+    let ry_px = clamp_f64(ry * scale + 0.5, 0.0, canvas.height.to_f64()).to_u64()
+    morph_axis(mut canvas, true, rx_px, dilate)
+    morph_axis(mut canvas, false, ry_px, dilate)
+}
+
+test "color matrix applies new alpha after unpremultiplying colors" {
+    let doc = r#"<feColorMatrix values="0 0 0 0 0, 1 0 0 0 0, 0 0 0 0 0, 0 0 0 0 .75"/>"#
+    let ctx = svg_context_new()
+    tokenize_xml(doc, mut ctx.events, mut ctx.event_attrs)?
+    let canvas = canvas_try_new(1, 1)?
+    canvas_clear(mut canvas, pack_premul_rgba(rgba(255, 0, 0, 128)))
+    filter_matrix(doc, ctx.event_attrs.view_of(), mut canvas)
+    assert canvas.pixels == [0, 191, 0, 191]
+}
+
+test "morphology scales two radii and operates on premultiplied channels independently" {
+    let doc = r#"<feMorphology operator="dilate" radius="2 4"/>"#
+    let ctx = svg_context_new()
+    tokenize_xml(doc, mut ctx.events, mut ctx.event_attrs)?
+    let canvas = canvas_try_new(5, 7)?
+    canvas.pixels[4*17+3] = 128
+    canvas.pixels[4*17+1] = 64
+    filter_morphology(doc, ctx.event_attrs.view_of(), 0.5, mut canvas)
+    for i in 0..35 {
+        let inside = i % 5 >= 1 && i % 5 <= 3 && i / 5 >= 1 && i / 5 <= 5
+        assert canvas.pixels[4*i+3] == (if inside { 128 } else { 0 })
+        assert canvas.pixels[4*i+1] == (if inside { 64 } else { 0 })
+    }
+    morph_axis(mut canvas, true, 1, false)
+    morph_axis(mut canvas, false, 2, false)
+    for i in 0..35 { assert canvas.pixels[4*i+3] == (if i == 17 { 128 } else { 0 }) }
+}
+
+test "distant lighting uses the alpha slope and produces an opaque result" {
+    let doc = r##"<feDiffuseLighting lighting-color="#ff0000"><feDistantLight azimuth="180" elevation="0"/></feDiffuseLighting>"##
+    let ctx = svg_context_new()
+    tokenize_xml(doc, mut ctx.events, mut ctx.event_attrs)?
+    let canvas = canvas_try_new(3, 1)?
+    canvas.pixels[11] = 255
+    filter_lighting(doc, ctx.event_attrs[0..1], ctx.event_attrs[1..3], 1.0, mut canvas)
+    assert canvas.pixels[0] == 0 && canvas.pixels[3] == 255
+    assert canvas.pixels[4] == 180 && canvas.pixels[5] == 0 && canvas.pixels[7] == 255
+    assert canvas.pixels[8] == 228 && canvas.pixels[11] == 255
+}

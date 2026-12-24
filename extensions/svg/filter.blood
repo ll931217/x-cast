@@ -126,6 +126,16 @@ priv fn apply_filter(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], sta
             let sy = std.num.parse_f64(values.get_cloned(1) ?? "") ?? sx
             blur_axis(mut canvas, sx * scale, false)
             blur_axis(mut canvas, sy * scale, true)
+        } else if span_eq(data, tag, "feMorphology") {
+            filter_morphology(data, attrs, scale, mut canvas)
+        } else if span_eq(data, tag, "feColorMatrix") {
+            filter_matrix(data, attrs, mut canvas)
+        } else if span_eq(data, tag, "feDiffuseLighting") && !self_close && i+1 < events.len() {
+            if events[i+1] is .Open { name: light, attr_start: at, attr_len: len, .. } {
+                if span_eq(data, local_name(data, light), "feDistantLight") {
+                    filter_lighting(data, attrs, event_attrs[at..at+len], scale, mut canvas)
+                }
+            }
         } else if span_eq(data, tag, "feOffset") {
             let dx = attr_len(data, attrs, "dx", 1.0, 0.0)
             let dy = attr_len(data, attrs, "dy", 1.0, 0.0)

@@ -1,0 +1,204 @@
+namespace xcast.ui
+
+// Lower user-space patterns into ordinary SVG groups. Each tile's artwork
+// occurs once in <defs>, regardless of how many copies cross the viewport.
+priv struct PatternTile {
+    id: u64
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+    transform: svg.Transform
+}
+
+priv fn tile_length(value: str, reference: f64) -> f64 {
+    let raw = value.trim()
+    if raw.is_empty() { return 0.0 }
+    if raw.ends_with("%") {
+        return (std.num.parse_f64(raw[0..raw.len() - 1]) ?? std.f64.NAN) * reference / 100.0
+    }
+    std.num.parse_f64(std.text.strip_suffix(raw, "px") ?? raw) ?? std.f64.NAN
+}
+
+priv fn tile_transform(value: str) -> svg.Transform {
+    svg.parse_transform(value, svg.Span { start: 0, end: value.len() })
+}
+
+priv fn pattern_tile(data: [u8], t: xml.Token, vp: svg.Viewport) -> Option<PatternTile> {
+    if svg_attr(data, t, "patternUnits") != "userSpaceOnUse" ||
+        svg_attr(data, t, "patternContentUnits") == "objectBoundingBox" ||
+        !svg_attr(data, t, "viewBox").is_empty() { return .None }
+    let x = tile_length(svg_attr(data, t, "x"), vp.ref_w)
+    let y = tile_length(svg_attr(data, t, "y"), vp.ref_h)
+    let width = tile_length(svg_attr(data, t, "width"), vp.ref_w)
+    let height = tile_length(svg_attr(data, t, "height"), vp.ref_h)
+    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() ||
+        width <= 0.0 || height <= 0.0 { return .None }
+    .Some(PatternTile { id: t.start, x, y, width, height,
+        transform: tile_transform(svg_attr(data, t, "patternTransform")) })
+}
+
+priv fn pattern_property(data: [u8], t: xml.Token, key: str) -> str {
+    let value = svg_attr(data, t, key)
+    for rule in svg_attr(data, t, "style").split(";") {
+        let part = std.text.split_once(rule, ":") ?? continue
+        if part.before.trim() == key { value = part.after.trim() }
+    }
+    value
+}
+
+priv fn pattern_attr(mut out: std.bytes.Bytes, key: str, value: str) {
+    if value.is_empty() { return }
+    out.push_str(" $key=\"")
+    xml.escape_attr(mut out, value)
+    out.push_str("\"")
+}
+
+// Invert the accumulated transform to cover the visible tile range even
+// when the viewBox is offset or the target is rotated or translated.
+priv fn tile_grid(mut out: std.bytes.Bytes, vp: svg.Viewport, tf: svg.Transform,
+    tile: PatternTile, mut remaining: u64) -> bool {
+    let m = tile.transform
+    let inv = svg.tf_mul(tf, m).invert() ?? return false
+    let left = std.f64.MAX
+    let top = std.f64.MAX
+    let right = -std.f64.MAX
+    let bottom = -std.f64.MAX
+    for x in [0.0f64, vp.width.to_f64()] {
+        for y in [0.0f64, vp.height.to_f64()] {
+            let p = inv.apply(x, y)
+            let col = (p.x - tile.x) / tile.width
+            let row = (p.y - tile.y) / tile.height
+            if !col.is_finite() || !row.is_finite() || std.f64.abs(col) > 1e9 || std.f64.abs(row) > 1e9 { return false }
+            left = std.f64.min(left, std.f64.floor(col))
+            top = std.f64.min(top, std.f64.floor(row))
+            right = std.f64.max(right, std.f64.ceil(col))
+            bottom = std.f64.max(bottom, std.f64.ceil(row))
+        }
+    }
+    let cols = (right - left).to_u64()
+    let rows = (bottom - top).to_u64()
+    if cols == 0 || rows == 0 || cols * rows > remaining { return false }
+    remaining -= cols * rows
+    out.push_str("<g transform=\"matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})\">")
+    for j in 0..rows {
+        let y = tile.y + (top + j.to_f64()) * tile.height
+        for i in 0..cols {
+            let x = tile.x + (left + i.to_f64()) * tile.width
+            out.push_str("<use href=\"#xcast-tile-${tile.id}\" x=\"$x\" y=\"$y\"/>")
+        }
+    }
+    out.push_str("</g>")
+    true
+}
+
+priv fn pattern_shape(mut out: std.bytes.Bytes, data: [u8], t: xml.Token, vp: svg.Viewport,
+    tf: svg.Transform, tile: PatternTile, mut remaining: u64) -> bool {
+    let name = std.text.from_utf8_slice(t.local(data)) ?? return false
+    if name != "path" && name != "rect" && name != "ellipse" && name != "circle" && name != "polygon" && name != "polyline" { return false }
+    let id = "xcast-tile-shape-${t.start}"
+    out.push_str("<defs><$name id=\"$id\"")
+    for key in ["d", "points", "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry"] {
+        pattern_attr(mut out, key, svg_attr(data, t, key))
+    }
+    out.push_str("/><clipPath id=\"$id-clip\"><use href=\"#$id\"")
+    pattern_attr(mut out, "clip-rule", pattern_property(data, t, "fill-rule"))
+    out.push_str("/></clipPath></defs><g")
+    pattern_attr(mut out, "id", svg_attr(data, t, "id"))
+    for key in ["transform", "opacity", "clip-path", "mask", "filter", "display", "visibility"] {
+        pattern_attr(mut out, key, pattern_property(data, t, key))
+    }
+    out.push_str("><g clip-path=\"url(#$id-clip)\"")
+    pattern_attr(mut out, "opacity", pattern_property(data, t, "fill-opacity"))
+    out.push_str(">")
+    if !tile_grid(mut out, vp, tf, tile, mut remaining) { return false }
+    out.push_str("</g><use href=\"#$id\" fill=\"none\"")
+    for key in ["stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin"] {
+        pattern_attr(mut out, key, pattern_property(data, t, key))
+    }
+    out.push_str("/></g>")
+    true
+}
+
+priv fn expand_patterns(doc: str) -> str {
+    if doc.contains("xcast-tile-") { return "" }
+    let bytes = std.bytes.of_str(doc)
+    let data = bytes.view_of()
+    let vp = svg.probe_svg_viewport(data, 0, 0) ?? return ""
+    let tokens = svg_tokens(data)
+    let tiles = Map.new<str, PatternTile>()
+    for t in tokens {
+        if t.kind != .StartTag || !t.named(data, "pattern") { continue }
+        let id = svg_attr(data, t, "id")
+        if id.is_empty() || tiles.contains(id) || tiles.len() >= 64 { return "" }
+        tiles.insert(id, pattern_tile(data, t, vp) ?? return "")
+    }
+    if tiles.is_empty() { return "" }
+    let out = std.bytes.Bytes.new()
+    let pos = 0u64
+    let remaining = 1024u64
+    let stack: Vec<svg.Transform> = [vp.root_tf]
+    let inside = false
+    let skip = 0u64
+    for i in 0..tokens.len() {
+        if i < skip { continue }
+        let t = tokens[i]
+        if out.len() > 8 * 1024 * 1024 { return "" }
+        if t.named(data, "pattern") {
+            out.push_bytes(data[pos..t.start])
+            if t.kind == .StartTag && !inside {
+                let tile = tiles.get_view(svg_attr(data, t, "id")) ?? return ""
+                let id = "xcast-tile-${tile.id}"
+                out.push_str("<defs><clipPath id=\"$id-cell\"><rect width=\"${tile.width}\" height=\"${tile.height}\"/></clipPath>")
+                out.push_str("<g id=\"$id\" clip-path=\"url(#$id-cell)\">")
+                inside = true
+            } else if t.kind == .EndTag && inside {
+                out.push_str("</g></defs>")
+                inside = false
+            } else { return "" }
+            pos = t.end
+            continue
+        }
+        if inside { continue }
+        if t.kind == .EndTag { let _ = stack.pop() ?? return ""; continue }
+        if t.kind != .StartTag && t.kind != .EmptyTag { continue }
+        let tf = svg.tf_mul(stack[stack.len() - 1], tile_transform(svg_attr(data, t, "transform")))
+        if t.kind == .StartTag { stack.push(tf) }
+        let fill = pattern_property(data, t, "fill")
+        let .Some(.Url(ref)) = svg.parse_paint(fill, svg.Span { start: 0, end: fill.len() }) else { continue }
+        let tile = tiles.get_view(fill[ref.start..ref.end]) ?? continue
+        let end = t.end
+        if t.kind == .StartTag {
+            // A shape can use an explicit closing tag and contain title or desc.
+            let depth = 1u64
+            skip = i + 1
+            while skip < tokens.len() && depth > 0 {
+                let next = tokens[skip]
+                if next.kind == .StartTag { depth += 1 }
+                if next.kind == .EndTag { depth -= 1 }
+                end = next.end
+                skip += 1
+            }
+            let _ = stack.pop() ?? return ""
+        }
+        out.push_bytes(data[pos..t.start])
+        if !pattern_shape(mut out, data, t, vp, tf, tile, mut remaining) { return "" }
+        pos = end
+    }
+    out.push_bytes(data[pos..data.len()])
+    if out.len() > 8 * 1024 * 1024 { return "" }
+    out.to_str() ?? ""
+}
+
+test "pattern tiles repeat inside a translated silhouette and respect cell bounds" {
+    let art = r##"<svg width="8" height="2"><defs>
+        <pattern id="stripes" width="2" height="2" patternUnits="userSpaceOnUse">
+        <rect width="1" height="2" fill="red"/><rect x="2" width="1" height="2" fill="blue"/></pattern></defs>
+        <g transform="translate(1)"><path style="fill:url(#stripes)" d="M0 0H5V2H0Z"/></g></svg>"##
+    let pixels = svg.render(expand_patterns(art), 8, 2)?.pixels
+    for x in 0..8 {
+        if x == 1 || x == 3 || x == 5 { assert pixels[4*x] == 255 && pixels[4*x+3] == 255 }
+        else { assert pixels[4*x+3] == 0 }
+    }
+    assert expand_patterns(art.replace("width=\"2\"", "width=\"0.00001\"")).is_empty()
+}
