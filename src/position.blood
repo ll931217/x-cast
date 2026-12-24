@@ -23,13 +23,12 @@ priv fn advance(mut p: Position, target: f64, now: u64, animate: bool) {
     p.current = target + (p.start - target) * remaining * remaining * remaining
 }
 
-pub fn Window.indicate(mut w: Window, index: u64, total: u64) needs { Gtk, std.sys.Clock } {
+pub fn Window.indicate(mut w: Window, index: u64, total: u64) needs { std.sys.Clock } {
     let target = if total <= 1 { 0.0 } else { (index + 1).to_f64() / total.to_f64() }
     if w.position.target == target && w.position.current == target { return }
-    let enabled = Word {}
-    Gtk.boolean(Gtk.settings(), c"gtk-enable-animations", mut enabled, 0)
-    advance(mut w.position, target, std.sys.Clock.now(), enabled.value != 0 && total > 1)
-    Gtk.fraction(w.track, w.position.current)
+    advance(mut w.position, target, std.sys.Clock.now(), w.animate && total > 1)
+    w.panel.progress = w.position.current.to_f32()
+    w.scene.invalidate()
 }
 
 test "reversing a result jump starts at the visible position and reduced motion settles immediately" {

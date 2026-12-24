@@ -2,255 +2,205 @@ namespace xcast.ui
 
 pub const PAGE: u64 = 9
 
-@derive(Copy)
-priv struct Row { box: u64, title: u64, detail: u64, icon: u64 }
-
 pub struct Window {
-    priv frame: u64
-    priv entry: u64
-    priv list: u64
-    priv scroll: u64
-    priv prompt: u64
-    priv rows: Vec<Row>
-    priv hint: u64
-    priv track: u64
+    priv sh: ui.Window
+    priv scene: ui.Scene<Message>
+    priv panel: Panel
+    priv icons: Icons
+    priv assets: str
+    priv face: str = ""
     priv position: Position = Position {}
-    priv bar: Bar
-    priv empty: u64
-    priv queue: u64
-    priv css: u64
+    priv animate: bool
+    priv mapped: bool = false
+    priv focused: bool = false
+    priv refocus: bool = false
+    priv height: u32 = 540
+    priv limit: f32 = 600.0
 }
 
-priv fn label(parent: u64, name: std.ffi.CStr, expand: i32) -> u64 needs { Gtk } {
-    let w = Gtk.label(c"")
-    Gtk.align(w, 0.0)
-    Gtk.ellipsis(w, 3)
-    Gtk.id(w, name)
-    Gtk.pack(parent, w, expand, 1, 0)
-    w
+// Blood derives WM_CLASS from the executable. Set the established i3 class
+// on this process's hidden window before its first map.
+priv fn identify() needs { std.sys.Process, std.sys.Fs } {
+    let (pid, _) = std.sys.Fs.temp_seed("x-cast")
+    let cmd = std.sys.command("xdotool")
+    cmd.args = ["search", "--all", "--pid", "$pid", "--name", "^x-cast$",
+        "set_window", "--class", "x-cast", "--classname", "x-cast"]
+    cmd.timeout_ns = 1_000_000_000
+    let _ = std.sys.Process.run_status(cmd) ?? return
 }
 
-priv fn row(list: u64, slot: u64) -> Row needs { Gtk } {
-    let box = Gtk.row()
-    Gtk.add(list, box)
-    let line = Gtk.container(0, 12)
-    Gtk.add(box, line)
-    let number = label(line, c"slot", 0)
-    Gtk.valign(number, 3)
-    Gtk.align(number, 0.5)
-    Gtk.ellipsis(number, 0)
-    provide { std.mem.Arena } { Gtk.text(number, std.ffi.CStr.from_str("0$slot") ?? c"") }
-    let icon = Gtk.image()
-    Gtk.size(icon, 28, 28)
-    Gtk.pack(line, icon, 0, 0, 0)
-    let title = label(line, c"command", 1)
-    let detail = label(line, c"detail", 0)
-    Gtk.align(detail, 1.0)
-    Row { box, title, detail, icon }
+pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let sh = ui.Window.open(768.0, 540.0, "x-cast", .Dark, .FloatingPanel { start_hidden: true, focus: .Activating })
+    if !sh.is_open() { return .None }
+    if sh.panel_origin().is_some() { identify() }
+    let _ = sh.font(17, "$assets/fonts/openmono-brand-700.ttf", 1)
+    let _ = sh.font(18, "$assets/fonts/anton.ttf", 0)
+    let icons = Icons.open(24)
+    let logo = icons.logo(mut sh, assets, 24)
+    let status = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false }
+    let panel = Panel { colors: palette(.Null, 1.0), logo, status }
+    let animate = (std.sys.Env.var("X_CAST_REDUCED_MOTION") ?? "") != "1"
+    .Some(Window { sh, panel, icons, assets: assets.clone(), scene: ui.Scene.open<Message>(512, 768.0, 540.0), animate })
 }
 
-// Register on this process's Fontconfig configuration before GTK starts Pango.
-priv fn fonts(assets: str) needs { Gtk } {
-    let config = Gtk.font_config()
-    if config == 0 { return }
-    provide { std.mem.Arena } {
-        for file in ["anton.ttf", "openmono-kinky-400.ttf", "openmono-brand-700.ttf"] {
-            let path = std.ffi.CStr.from_str("$assets/fonts/$file") ?? continue
-            let _ = Gtk.add_font(config, path)
+pub fn Window.show(mut w: Window, mode: str) needs { ui.WindowHost } {
+    if !w.mapped {
+        let display = if mode == "active-screen" { w.sh.window_display() } else { w.sh.display_at_pointer() }
+        if display is .Some(d) {
+            let area = d.visible_rect()
+            w.panel.width = std.num.clamp(area.w - 32.0, 320.0, 768.0)
+            let offset = std.num.max(0.0, (area.h - 540.0) / 3.0)
+            w.limit = std.num.max(200.0, area.h - offset - 16.0)
+            let _ = w.sh.set_panel_origin(area.x + (area.w - w.panel.width) * 0.5, area.y + offset)
+        }
+        w.sh.set_visible(true)
+        w.mapped = true
+    }
+    w.refocus = true
+    w.scene.invalidate()
+}
+
+pub fn Window.hide(mut w: Window) needs { ui.WindowHost } {
+    if w.mapped { w.sh.set_visible(false) }
+    w.mapped = false
+    w.focused = false
+    w.panel.event = 0
+}
+
+pub fn Window.shown(w: Window) -> bool { w.mapped }
+pub fn Window.active(w: Window) -> bool { w.focused }
+pub fn Window.query(w: Window) -> str { w.panel.editor.value.clone() }
+
+pub fn Window.input(mut w: Window, query: str, hint: str, secret: bool) {
+    w.panel.editor.set(query)
+    w.panel.hint = hint.clone()
+    w.panel.secret = secret
+    w.refocus = true
+    w.scene.invalidate()
+}
+
+priv fn draw_frame(mut w: Window) needs { ui.WindowHost } {
+    let kind = w.scene.step_host(w.panel, mut w.sh)
+    if !(kind is .Idle) || w.sh.has_pending_submit() {
+        let active = w.scene.wants_frame()
+        let _ = w.sh.present(mut w.scene, kind, active)
+    }
+}
+
+priv fn route(mut w: Window, event: ui.engine.HostEvent) -> u64 needs { ui.WindowHost } {
+    if event.kind == ui.engine.EV_QUIT { return 1000000 }
+    if event.kind == ui.engine.EV_FOCUS { w.focused = true; w.refocus = true }
+    if event.kind == ui.engine.EV_BLUR { w.focused = false }
+    if event.kind == ui.engine.EV_SCROLL {
+        if event.b != 0 { return if event.b > 0 { 65362 } else { 65364 } }
+    }
+    if event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT {
+        if event.input(0.0, 0.0) is .Some(.Key { key, mods }) {
+            let code = shortcut(key, mods)
+            if code != 0 { return code }
         }
     }
-}
-
-priv fn mark(assets: str, size: i32) -> u64 needs { Gtk } {
-    provide { std.mem.Arena } {
-        let path = std.ffi.CStr.from_str("$assets/x-cast.svg") ?? return 0
-        Gtk.load_mark(path, size, size, 1, 0)
+    if w.panel.secret && (event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT || event.kind == ui.engine.EV_COMMIT) {
+        if event.kind == ui.engine.EV_COMMIT {
+            if w.sh.event_input(event, 0.0, 0.0) is .Some(.Commit { text, .. }) {
+                let _ = w.panel.editor.commit_ime(text, event.t_ns)
+            }
+        } else if w.panel.editor.key(event) == .Paste {
+            if w.sh.clipboard_read() is .Some(value) { let _ = w.panel.editor.paste(value) }
+        }
+        w.scene.invalidate()
+        return 0
     }
+    let _ = w.sh.route_event(event, mut w.scene, mut w.panel)
+    let result = w.panel.event
+    w.panel.event = 0
+    result
 }
 
-pub fn open(assets: str) -> Option<Window> needs { Gtk } {
-    fonts(assets)
-    Gtk.name(c"x-cast")
-    if Gtk.init(0, 0) == 0 { return .None }
-    let frame = Gtk.window(0)
-    let icon = mark(assets, 48)
-    if icon != 0 { Gtk.window_icon(frame, icon); Gtk.unref(icon) }
-    Gtk.title(frame, c"x-cast")
-    Gtk.wm(frame, c"x-cast", c"x-cast")
-    Gtk.decorated(frame, 0)
-    Gtk.above(frame, 1)
-    Gtk.taskbar(frame, 1)
-    Gtk.resizable(frame, 0)
-    Gtk.size(frame, 768, -1)
-    let layout = Gtk.container(1, 0)
-    Gtk.add(frame, layout)
-    let queue = Gtk.queue()
-    let header = Gtk.container(0, 16)
-    Gtk.id(header, c"header")
-    Gtk.pack(layout, header, 0, 0, 0)
-    let logo = Gtk.container(0, 6)
-    Gtk.pack(header, logo, 0, 0, 0)
-    emblem(logo, assets, 22)
-    let brand = label(logo, c"brand", 0)
-    Gtk.ellipsis(brand, 0)
-    Gtk.text(brand, c"X-CAST")
-    let search = Gtk.overlay()
-    Gtk.pack(header, search, 1, 1, 0)
-    let entry = Gtk.entry()
-    Gtk.columns(entry, 5)
-    Gtk.add(search, entry)
-    // GTK's built-in placeholder disappears as soon as the launcher gets focus.
-    let hint = Gtk.label(c"")
-    Gtk.id(hint, c"hint")
-    Gtk.align(hint, 0.0)
-    Gtk.ellipsis(hint, 3)
-    Gtk.over(search, hint)
-    Gtk.pass(search, hint, 1)
-    let escape = button(header, queue, c"escape", c"Esc", 65307)
-    Gtk.valign(escape, 3)
-    let list = Gtk.list()
-    let scroll = Gtk.scroll(0, 0)
-    Gtk.policy(scroll, 2, 1)
-    Gtk.natural(scroll, 1)
-    let content = Gtk.container(1, 0)
-    Gtk.add(scroll, content)
-    let prompt = label(content, c"prompt", 0)
-    Gtk.ellipsis(prompt, 0)
-    Gtk.wrap(prompt, 1)
-    Gtk.wrap_mode(prompt, 2)
-    Gtk.pack(content, list, 1, 1, 0)
-    Gtk.pack(layout, scroll, 1, 1, 0)
-    let rows: Vec<Row> = []
-    for i in 0..PAGE { rows.push(row(list, i + 1)) }
-    let empty = empty_state(layout, assets)
-    let track = Gtk.progress()
-    Gtk.pack(layout, track, 0, 0, 0)
-    let bar = controls(layout, queue)
-    let _ = Gtk.connect(frame, c"key-press-event", Gtk.key_cb().raw(), queue, 0, 0)
-    let _ = Gtk.connect(frame, c"delete-event", Gtk.hide_cb().raw(), queue, 0, 0)
-    let _ = Gtk.connect(list, c"row-activated", Gtk.click_cb().raw(), queue, 0, 0)
-    let css = Gtk.css()
-    Gtk.style(Gtk.screen(), css, 600)
-    .Some(Window { frame, entry, list, scroll, prompt, rows, hint, track, bar, empty, queue, css })
-}
-
-priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {
-    if mode == "primary-screen" { return Gtk.primary(screen) }
-    if mode == "active-screen" {
-        let active = Gtk.foreground(screen)
-        if active != 0 {
-            defer Gtk.unref(active)
-            return Gtk.monitor(screen, active)
+pub fn Window.next(mut w: Window) -> u64 needs { ui.WindowHost, Desktop } {
+    // Detached launcher children use GLib child watches, independently of rendering.
+    let _ = Desktop.dispatch(0, 0)
+    if w.mapped {
+        draw_frame(mut w)
+        if w.refocus && !w.panel.secret && w.panel.status.confirmation.is_empty() {
+            w.scene.input(mut w.panel, .Focus { id: ui.key("panel").child("head").child("query").child("input") })
+            w.refocus = false
         }
     }
-    let x = Word {}
-    let y = Word {}
-    Gtk.pointer(Gtk.display(), 0, mut x, mut y, 0)
-    Gtk.at(screen, x.value.to_i32(), y.value.to_i32())
-}
-
-pub fn Window.show(w: Window, mode: str) needs { Gtk } {
-    // Wayland compositors place top-levels. On X11 use logical workarea pixels.
-    if !w.shown() {
-        let screen = Gtk.screen()
-        let rect = Area {}
-        let x11 = Gtk.instance(Gtk.display(), Gtk.x11()) != 0
-        Gtk.workarea(screen, if x11 { monitor(mode, screen) } else { 0 }, mut rect)
-        let width = std.num.clamp(rect.width - 32, 320, 768)
-        Gtk.size(w.frame, width, -1)
-        let offset = std.num.max(0, (rect.height - 540) / 3)
-        Gtk.limit(w.scroll, std.num.clamp(rect.height - offset - 192, 80, 480))
-        if x11 {
-            Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - width) / 2), rect.y + offset)
-        }
+    // Consume a single event at a time so a command always sees the query
+    // that preceded it, including during keyboard auto-repeat.
+    let events: [ui.engine.HostEvent; 1] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }]
+    for _ in 0..48 {
+        if w.sh.poll_window(0, mut events, mut w.scene, ui.OutlineText {}) == 0 { break }
+        if !w.mapped { continue }
+        let key = route(mut w, events[0])
+        if key != 0 { return key }
     }
-    Gtk.show(w.frame)
-    Gtk.present(w.frame)
-    Gtk.focus(w.entry)
-}
-
-pub fn Window.hide(w: Window) needs { Gtk } { Gtk.hide(w.frame) }
-pub fn Window.shown(w: Window) -> bool needs { Gtk } { Gtk.visible(w.frame) != 0 }
-pub fn Window.active(w: Window) -> bool needs { Gtk } { Gtk.active(w.frame) != 0 }
-
-pub fn Window.next(w: Window) -> u64 needs { Gtk } {
-    for _ in 0..64 {
-        let item = Gtk.pop(w.queue)
-        if item != 0 || Gtk.pending() == 0 { return item }
-        let _ = Gtk.iterate(0)
-    }
-    Gtk.pop(w.queue)
-}
-
-pub fn Window.query(w: Window) -> str needs { Gtk } { Gtk.get(w.entry).to_str() ?? "" }
-
-pub fn Window.input(w: Window, query: str, hint: str, secret: bool) needs { Gtk } {
-    provide { std.mem.Arena } {
-        Gtk.mask(w.entry, if secret { 0 } else { 1 })
-        Gtk.text(w.hint, std.ffi.CStr.from_str(hint) ?? c"")
-        Gtk.set(w.entry, std.ffi.CStr.from_str(query) ?? c"")
-        Gtk.end(w.entry, -1)
-        Gtk.focus(w.entry)
-    }
+    0
 }
 
 priv fn field(item: std.json.Value, key: str) -> str {
     (item.get(key) ?? std.json.Value.Null).as_str() ?? ""
 }
 
-pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { Gtk } {
-    let start = (index / PAGE) * PAGE
-    let width = Word {}
-    Gtk.request(w.frame, mut width, 0)
-    provide { std.mem.Arena } {
-        for i in 0..PAGE {
-            let line = w.rows[i]
-            if start + i >= items.len() { Gtk.hide(line.box); continue }
-            let item = items[start + i]
-            let title = field(item, "title").replace("\n", " ")
-            let shortcut = field(item, "shortcut")
-            let detail = field(item, "subtitle")
-            let tag = if !shortcut.is_empty() { shortcut }
-                else if detail.is_empty() { field(item, "typeLabel") } else { detail.replace("\n", " ") }
-            let buffer = if status.root { result_icon(line.icon, item) } else { 0u64 }
-            Gtk.pixbuf(line.icon, buffer)
-            if buffer != 0 { Gtk.unref(buffer) }
-            Gtk.text(line.title, std.ffi.CStr.from_str(title) ?? c"")
-            Gtk.text(line.detail, std.ffi.CStr.from_str(tag) ?? c"")
-            Gtk.show(line.box)
-            if !status.root { Gtk.hide(line.icon) }
-            // A preference's value is essential even when result metadata is hidden.
-            Gtk.size(line.detail, std.num.min(186, width.value.to_i32() / 3), -1)
-            if status.root && width.value < 560 && shortcut.is_empty() { Gtk.hide(line.detail) }
-            if start + i == index {
-                Gtk.select(w.list, line.box)
-                let rect = Area {}
-                Gtk.allocation(line.box, mut rect)
-                Gtk.scroll_to(Gtk.adjustment(w.scroll), rect.y.to_f64(), (rect.y + rect.height).to_f64())
-            }
-        }
-        Gtk.reveal(w.hint, if w.query().is_empty() { 1 } else { 0 })
-        let confirming = !status.confirmation.is_empty()
-        Gtk.id(w.entry, if confirming { c"readonly" } else { c"search" })
-        Gtk.editable(w.entry, if confirming { 0 } else { 1 })
-        Gtk.text(w.prompt, std.ffi.CStr.from_str(status.confirmation) ?? c"")
-        Gtk.reveal(w.prompt, if confirming { 1 } else { 0 })
-        Gtk.reveal(w.list, if items.is_empty() { 0 } else { 1 })
-        Gtk.reveal(w.scroll, if confirming || !items.is_empty() { 1 } else { 0 })
-        if confirming { Gtk.seek(Gtk.adjustment(w.scroll), 0.0) }
-        Gtk.reveal(w.empty, if items.is_empty() && status.show_empty { 1 } else { 0 })
-        update_bar(w.bar, status, !items.is_empty(), width.value)
+pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { ui.WindowHost, Desktop } {
+    let p = w.panel.colors
+    let width = w.panel.width
+    let fixed = if status.notice.title.is_empty() { 127.0 } else { 161.0 }
+    let row = std.num.max(44.0, p.body + 14.0)
+    let slots = std.num.clamp(((w.limit - fixed - 12.0) / row).to_u64(), 1, PAGE)
+    let page = (index / PAGE) * PAGE
+    let first = page + (index - page) / slots * slots
+    w.panel.slot_offset = first - page
+    w.panel.lines.clear()
+    for pos in first..std.num.min(items.len(), std.num.min(page + PAGE, first + slots)) {
+        let item = items[pos]
+        let title = field(item, "title").replace("\n", " ")
+        let hotkey = field(item, "shortcut")
+        let subtitle = field(item, "subtitle")
+        let detail = if !hotkey.is_empty() { hotkey }
+            else if status.root && width < 560.0 { "" }
+            else if subtitle.is_empty() { field(item, "typeLabel") } else { subtitle.replace("\n", " ") }
+        let icon = if status.root { w.icons.result(mut w.sh, item, 24) } else { ui.ImageId.none() }
+        let extra = if detail.is_empty() { 0.0 } else { std.num.min(202.0, width / 3.0) + 12.0 }
+        let available = width - extra - (if status.root { 114.0 } else { 78.0 })
+        w.panel.lines.push(ResultLine {
+            title: ui.tokens.fit(title, (available / (p.body * 0.61)).to_u64(), .Right)
+            detail: ui.tokens.fit(detail, (std.num.min(202.0, width / 3.0) / (p.small * 0.61)).to_u64(), .Right)
+            icon, selected: pos == index
+        })
     }
+    w.panel.row_height = row
+    w.panel.prompt.clear()
+    w.panel.offset = 0
+    let content = 0.0
+    if !status.confirmation.is_empty() {
+        let at: u64 = 0
+        let columns = ((width - 48.0) / (p.body * 0.68)).to_u64()
+        while at <= status.confirmation.len() {
+            let part = ui.tokens.next_wrapped_line(status.confirmation, columns, mut at)
+            w.panel.prompt.push(status.confirmation[part.start..part.end].clone())
+        }
+        w.panel.row_height = p.body + 10.0
+        w.panel.visible_lines = std.num.clamp(((w.limit - fixed - 24.0) / w.panel.row_height).to_u64(), 1, 15)
+        content = std.num.min(w.panel.prompt.len(), w.panel.visible_lines).to_f32() * w.panel.row_height + 24.0
+    } else if !w.panel.lines.is_empty() { content = w.panel.lines.len().to_f32() * row + 12.0 }
+    else if status.show_empty { content = 138.0 }
+    let height = (fixed + content).to_u32()
+    if height != w.height || w.refocus {
+        w.height = height
+        w.sh.set_logical_size(width.to_u32(), height)
+        w.scene.input(mut w.panel, .Resize { width, height: height.to_f32() })
+    }
+    w.panel.status = status.clone()
+    w.scene.invalidate()
 }
 
-pub fn Window.scroll_prompt(w: Window, key: u64) needs { Gtk } {
-    let adj = Gtk.adjustment(w.scroll)
-    let step = match key {
-        65362 => -32.0
-        65364 => 32.0
-        65365 => -(Gtk.page_size(adj) * 0.9)
-        65366 => Gtk.page_size(adj) * 0.9
-        _ => return
-    }
-    Gtk.seek(adj, Gtk.offset(adj) + step)
+pub fn Window.scroll_prompt(mut w: Window, key: u64) {
+    let page = w.panel.visible_lines
+    let step = if key == 65365 || key == 65366 { page } else { 1u64 }
+    let last = std.num.max(page, w.panel.prompt.len()) - page
+    if key == 65362 || key == 65365 { w.panel.offset -= std.num.min(w.panel.offset, step) }
+    if key == 65364 || key == 65366 { w.panel.offset = std.num.min(last, w.panel.offset + step) }
+    w.scene.invalidate()
 }

@@ -1,7 +1,36 @@
 namespace xcast.ui
 
-// Only desktop entries and windows matched to those entries supply file
-// icons. Plugin icon names are always interpreted in the current GTK theme.
+// Keep image handles local to their window. Each entry is touched on use so
+// evicting the oldest cannot invalidate another row from the current page.
+pub struct Icons {
+    priv paths: Map<str, str>
+    priv images: Map<str, ui.ImageId> = Map.new()
+}
+
+pub fn Icons.open(size: u64) -> Icons needs { std.sys.Fs, std.sys.Env } {
+    // Index in theme and pixel-size order once. A missing result should
+    // never issue thousands of file probes on the input event loop.
+    let paths = Map.new<str, str>()
+    for dir in icon_paths(size) {
+        let entries = std.sys.Fs.list(dir) ?? continue
+        for entry in entries {
+            if entry.kind == .Dir { continue }
+            let stem = icon_stem(entry.name)
+            if stem != entry.name && !paths.contains(stem) {
+                paths.insert(stem, "$dir/${entry.name}")
+            }
+        }
+    }
+    Icons { paths }
+}
+
+priv fn icon_stem(name: str) -> str {
+    for suffix in [".png", ".svg", ".xpm", ".svgz"] {
+        if name.ends_with(suffix) { return name[0..name.len() - suffix.len()].clone() }
+    }
+    name.clone()
+}
+
 priv fn file_icon(provider: str, name: str) -> bool {
     if (provider != "apps" && provider != "i3-windows") || !name.starts_with("/") { return false }
     let path = name.lower()
@@ -10,36 +39,92 @@ priv fn file_icon(provider: str, name: str) -> bool {
         path.ends_with(".jpg") || path.ends_with(".jpeg")
 }
 
-priv fn themed_icon(widget: u64, name: str) -> u64 needs { Gtk, std.mem.Arena } {
-    if name.is_empty() || name.contains("/") { return 0 }
-    let info = Gtk.lookup_icon(Gtk.icon_theme(), std.ffi.CStr.from_str(name) ?? return 0, 24, 16)
-    if info == 0 { return 0 }
-    defer Gtk.unref(info)
-    if name.ends_with("-symbolic") { Gtk.symbolic(info, Gtk.context(widget), 0, 0) }
-    else { Gtk.load_icon(info, 0) }
+priv fn icon_pixels(path: str, size: u64, symbolic: bool) -> Vec<u8> needs { Desktop, std.mem.Arena } {
+    let file = std.ffi.CStr.from_str(path) ?? return []
+    if Desktop.icon_regular(file, 1) == 0 { return [] }
+    let image = Desktop.icon_load(file, size.to_i32(), size.to_i32(), 1, 0)
+    if image == 0 { return [] }
+    defer Desktop.icon_unref(image)
+    let rgba = Desktop.icon_alpha(image, 0, 0, 0, 0)
+    if rgba == 0 { return [] }
+    defer Desktop.icon_unref(rgba)
+    let w = Desktop.icon_width(rgba).to_u64()
+    let h = Desktop.icon_height(rgba).to_u64()
+    let stride = Desktop.icon_stride(rgba).to_u64()
+    let data = Desktop.icon_pixels(rgba)
+    if data == 0 || w > size || h > size || stride < w * 4 { return [] }
+    // The last row may omit stride padding. Center non-square art in a
+    // transparent square, retaining straight alpha for Window.upload_image.
+    let pixels = Vec.zeroed_u8(size * size * 4)
+    for y in 0..h {
+        let start = (((size - h) / 2 + y) * size + (size - w) / 2) * 4
+        let _ = Desktop.icon_copy(mut pixels.items.slice_mut(start, start + w * 4), data + y * stride, w * 4)
+    }
+    if symbolic {
+        for i in 0..size * size {
+            pixels[i * 4] = 224
+            pixels[i * 4 + 1] = 224
+            pixels[i * 4 + 2] = 224
+        }
+    }
+    pixels
 }
 
-priv fn result_icon(widget: u64, item: std.json.Value) -> u64 needs { Gtk, std.mem.Arena } {
-    let provider = field(item, "provider")
-    let name = field(item, "iconName")
-    let buffer = if file_icon(provider, name) {
-        Gtk.load_mark(std.ffi.CStr.from_str(name) ?? c"", 24, 24, 1, 0)
-    } else { themed_icon(widget, name) }
-    if buffer != 0 { return buffer }
+priv fn resolve_icon(paths: Map<str, str>, name: str, size: u64) -> Vec<u8> needs { Desktop, std.mem.Arena } {
+    if name.starts_with("/") { return icon_pixels(name, size, false) }
+    let stem = icon_stem(name)
+    if paths.get_view(stem) is .Some(path) {
+        return icon_pixels(path, size, stem.ends_with("-symbolic"))
+    }
+    let plain = std.text.strip_suffix(stem, "-symbolic") ?? return []
+    icon_pixels(paths.get_view(plain) ?? return [], size, false)
+}
+
+priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64) -> ui.ImageId needs { ui.WindowHost, Desktop } {
+    if name.is_empty() || name.len() > 4096 || size == 0 || size > 256 { return ui.ImageId.none() }
+    let key = "$size:$name"
+    if icons.images.shift_remove(key) is .Some(existing) {
+        icons.images.insert(key, existing)
+        return existing
+    }
+    let pixels = provide { std.mem.Arena } { resolve_icon(icons.paths, name, size) }
+    if icons.images.len() >= 128 {
+        let first = icons.images.keys_view()[0].clone()
+        if icons.images.shift_remove(first) is .Some(old) { sh.release_image(old) }
+    }
+    let id = if pixels.is_empty() { ui.ImageId.none() } else { sh.upload_image(pixels.view_of(), size, size) }
+    icons.images.insert(key, id)
+    id
+}
+
+pub fn Icons.logo(mut icons: Icons, mut sh: ui.Window, assets: str, size: u64) -> ui.ImageId needs { ui.WindowHost, Desktop } {
+    icons.get(mut sh, "$assets/x-cast.svg", size)
+}
+
+priv fn icon_field(item: std.json.Value, key: str) -> str {
+    (item.get(key) ?? std.json.Value.Null).as_str() ?? ""
+}
+
+pub fn Icons.result(mut icons: Icons, mut sh: ui.Window, item: std.json.Value, size: u64) -> ui.ImageId needs { ui.WindowHost, Desktop } {
+    let provider = icon_field(item, "provider")
+    let name = icon_field(item, "iconName")
+    if file_icon(provider, name) || !name.contains("/") {
+        let id = icons.get(mut sh, name, size)
+        if !id.is_none() { return id }
+    }
     let fallback = match provider {
         "apps" => "application-x-executable"
         "calculator" => "accessories-calculator"
         "file-search" => "text-x-generic"
-        "web-search" | "quicklinks" => "web-browser"
+        "web-search" | "quicklinks" => "applications-internet-symbolic"
         "snippets" | "clipboard-history" => "edit-paste-symbolic"
         "emoji-picker" => "face-smile-symbolic"
-        "i3-windows" => if field(item, "category") == "i3-workspaces" {
+        "i3-windows" => if icon_field(item, "category") == "i3-workspaces" {
             "preferences-desktop-display"
-        } else { "focus-windows-symbolic" }
+        } else { "window-new-symbolic" }
         _ => "system-run-symbolic"
     }
-    // A failed fallback clears the old pixbuf, even with no icon loaders.
-    if name == fallback { 0 } else { themed_icon(widget, fallback) }
+    icons.get(mut sh, fallback, size)
 }
 
 test "only desktop app and matched i3 icons accept absolute image paths" {
@@ -48,4 +133,24 @@ test "only desktop app and matched i3 icons accept absolute image paths" {
     assert !file_icon("apps", "../app.svg")
     assert !file_icon("native-example", "/tmp/plugin.png")
     assert !file_icon("i3-windows", "/dev/null")
+}
+
+test "the selected theme honors local overrides and inherits missing app icons" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        std.sys.Env.Test.set("XDG_DATA_DIRS", "/system")
+        std.sys.Fs.make_dir_all("/home/.config/gtk-3.0")?
+        std.sys.write_text("/home/.config/gtk-3.0/settings.ini", "[Settings]\ngtk-icon-theme-name=Custom\n")?
+        for name in ["Custom", "hicolor"] {
+            std.sys.Fs.make_dir_all("/system/icons/$name/apps")?
+            std.sys.write_text("/system/icons/$name/index.theme", "[Icon Theme]\nDirectories=apps\n[apps]\nSize=24\n")?
+        }
+        std.sys.Fs.make_dir_all("/home/.icons/Custom/apps")?
+        std.sys.write_text("/home/.icons/Custom/apps/editor.svg", "")?
+        std.sys.write_text("/system/icons/Custom/apps/editor.png", "")?
+        std.sys.write_text("/system/icons/hicolor/apps/browser.svg", "")?
+        let icons = Icons.open(24)
+        assert icons.paths.lookup("editor") == .Some("/home/.icons/Custom/apps/editor.svg")
+        assert icons.paths.lookup("browser") == .Some("/system/icons/hicolor/apps/browser.svg")
+    }
 }
