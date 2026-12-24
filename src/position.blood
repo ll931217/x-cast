@@ -1,0 +1,47 @@
+namespace xcast.ui
+
+@derive(Copy)
+priv struct Position {
+    start: f64 = 0.0
+    target: f64 = 0.0
+    current: f64 = 0.0
+    since: u64 = 0
+}
+
+priv fn advance(mut p: Position, target: f64, now: u64, animate: bool) {
+    if p.target != target {
+        p.start = p.current
+        p.target = target
+        p.since = now
+    }
+    let elapsed = now - p.since
+    if !animate || elapsed >= 160_000_000 {
+        p.current = target
+        return
+    }
+    let remaining = 1.0 - elapsed.to_f64() / 160_000_000.0
+    p.current = target + (p.start - target) * remaining * remaining * remaining
+}
+
+pub fn Window.indicate(mut w: Window, index: u64, total: u64) needs { Gtk, std.sys.Clock } {
+    let target = if total <= 1 { 0.0 } else { (index + 1).to_f64() / total.to_f64() }
+    if w.position.target == target && w.position.current == target { return }
+    let enabled = Word {}
+    Gtk.boolean(Gtk.settings(), c"gtk-enable-animations", mut enabled, 0)
+    advance(mut w.position, target, std.sys.Clock.now(), enabled.value != 0 && total > 1)
+    Gtk.fraction(w.track, w.position.current)
+}
+
+test "reversing a result jump starts at the visible position and reduced motion settles immediately" {
+    let p = Position {}
+    advance(mut p, 1.0, 0, true)
+    advance(mut p, 1.0, 80000000, true)
+    let initial = p.current
+    assert initial > 0.0 && initial < 1.0
+    advance(mut p, 0.25, 80000000, true)
+    assert p.current == initial
+    advance(mut p, 0.25, 240000000, true)
+    assert p.current == 0.25
+    advance(mut p, 0.75, 240000001, false)
+    assert p.current == 0.75
+}

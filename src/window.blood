@@ -11,6 +11,8 @@ pub struct Window {
     priv list: u64
     priv rows: Vec<Row>
     priv hint: u64
+    priv track: u64
+    priv position: Position = Position {}
     priv bar: Bar
     priv empty: u64
     priv queue: u64
@@ -109,13 +111,15 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     let rows: Vec<Row> = []
     for i in 0..PAGE { rows.push(row(list, i + 1)) }
     let empty = empty_state(layout, assets)
+    let track = Gtk.progress()
+    Gtk.pack(layout, track, 0, 0, 0)
     let bar = controls(layout, queue)
     let _ = Gtk.connect(frame, c"key-press-event", Gtk.key_cb().raw(), queue, 0, 0)
     let _ = Gtk.connect(frame, c"delete-event", Gtk.hide_cb().raw(), queue, 0, 0)
     let _ = Gtk.connect(list, c"row-activated", Gtk.click_cb().raw(), queue, 0, 0)
     let css = Gtk.css()
     Gtk.style(Gtk.screen(), css, 600)
-    .Some(Window { frame, entry, list, rows, hint, bar, empty, queue, css })
+    .Some(Window { frame, entry, list, rows, hint, track, bar, empty, queue, css })
 }
 
 priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {

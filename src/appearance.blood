@@ -49,9 +49,13 @@ pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
             font-size: ${small}px; font-weight: bold; }
         #slot { color: alpha($fg, 0.52); min-width: 26px; padding: 2px 0; border-radius: 2px; }
         row:selected #slot { color: $bg; background: $accent; }
-        #bar { border-top: 1px solid $edge; padding: 12px 24px; }
+        progressbar, progressbar trough, progressbar progress {
+            min-height: 2px; min-width: 0; padding: 0; margin: 0;
+            background: $edge; border: none; border-radius: 0; box-shadow: none; }
+        progressbar progress { background: $ink; }
+        #bar { padding: 12px 24px; }
         #status { color: alpha($fg, 0.78); }
-        #notice { color: $error; border-top: 1px solid $edge; padding: 10px 24px; }
+        #notice { color: $error; background: alpha($error, 0.06); padding: 10px 24px; }
         #empty { padding: 40px 24px; }
         #empty-title { font-size: 18px; }
         button { background: transparent; color: alpha($fg, 0.92); border: 1px solid $edge;
