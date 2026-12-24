@@ -157,6 +157,9 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
     for pos in first..std.num.min(items.len(), std.num.min(page + PAGE, first + slots)) {
         let item = items[pos]
         let title = field(item, "title").replace("\n", " ")
+        if field(item, "provider") == "emoji-picker" {
+            title = std.text.strip_prefix(title, "${field(item, "data")}  ") ?? title.clone()
+        }
         let hotkey = field(item, "shortcut")
         let subtitle = field(item, "subtitle")
         let detail = if !hotkey.is_empty() { hotkey }

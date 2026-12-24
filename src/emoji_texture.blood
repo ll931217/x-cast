@@ -1,0 +1,47 @@
+namespace xcast.ui
+
+@derive(Copy)
+@repr(C)
+priv struct InkBounds { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 }
+
+// Blood's Linux text atlas stores coverage only. Shape one complete emoji
+// sequence as a color texture so joined glyphs and skin tones stay together.
+priv fn emoji_pixels(text: str, size: u64) -> Vec<u8> needs { Desktop, std.mem.Arena } {
+    let value = std.ffi.CStr.from_str(text) ?? return []
+    let surface = Desktop.surface(0, size.to_i32(), size.to_i32())
+    if surface == 0 { return [] }
+    defer Desktop.finish(surface)
+    let ctx = Desktop.context(surface)
+    if ctx == 0 { return [] }
+    defer Desktop.release(ctx)
+    let line = Desktop.layout(ctx)
+    if line == 0 { return [] }
+    defer Desktop.icon_unref(line)
+    let spec = std.ffi.CStr.from_str("Noto Color Emoji ${size * 4 / 5}px") ?? return []
+    let face = Desktop.font(spec)
+    if face == 0 { return [] }
+    defer Desktop.free_font(face)
+    Desktop.set_font(line, face)
+    Desktop.set_text(line, value, -1)
+    let bounds = InkBounds {}
+    Desktop.measure(line, mut bounds, 0)
+    Desktop.move_to(ctx, (size.to_f64() - bounds.width.to_f64()) * 0.5 - bounds.x.to_f64(),
+        (size.to_f64() - bounds.height.to_f64()) * 0.5 - bounds.y.to_f64())
+    Desktop.paint(ctx, line)
+    Desktop.flush(surface)
+    let ptr = Desktop.data(surface)
+    if ptr == 0 { return [] }
+    let pixels = Vec.zeroed_u8(size * size * 4)
+    let _ = Desktop.icon_copy(mut pixels.items.slice_mut(0, size * size * 4), ptr, size * size * 4)
+    // Cairo ARGB32 is premultiplied BGRA on little-endian Linux.
+    for i in 0..size * size {
+        let j = i * 4
+        let alpha = pixels[j + 3].to_u32()
+        if alpha == 0 { continue }
+        let blue = pixels[j]
+        pixels[j] = (pixels[j + 2].to_u32() * 255 / alpha).to_u8()
+        pixels[j + 1] = (pixels[j + 1].to_u32() * 255 / alpha).to_u8()
+        pixels[j + 2] = (blue.to_u32() * 255 / alpha).to_u8()
+    }
+    pixels
+}

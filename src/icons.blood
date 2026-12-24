@@ -80,14 +80,16 @@ priv fn resolve_icon(paths: Map<str, str>, name: str, size: u64) -> Vec<u8> need
     icon_pixels(paths.get_view(plain) ?? return [], size, false)
 }
 
-priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64) -> ui.ImageId needs { ui.WindowHost, Desktop } {
+priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64, emoji: bool = false) -> ui.ImageId needs { ui.WindowHost, Desktop } {
     if name.is_empty() || name.len() > 4096 || size == 0 || size > 256 { return ui.ImageId.none() }
-    let key = "$size:$name"
+    let key = "$emoji:$size:$name"
     if icons.images.shift_remove(key) is .Some(existing) {
         icons.images.insert(key, existing)
         return existing
     }
-    let pixels = provide { std.mem.Arena } { resolve_icon(icons.paths, name, size) }
+    let pixels = provide { std.mem.Arena } {
+        if emoji { emoji_pixels(name, size) } else { resolve_icon(icons.paths, name, size) }
+    }
     if icons.images.len() >= 128 {
         let first = icons.images.keys_view()[0].clone()
         if icons.images.shift_remove(first) is .Some(old) { sh.release_image(old) }
@@ -110,6 +112,7 @@ priv fn icon_field(item: std.json.Value, key: str) -> str {
 
 pub fn Icons.result(mut icons: Icons, mut sh: ui.Window, item: std.json.Value, size: u64) -> ui.ImageId needs { ui.WindowHost, Desktop } {
     let provider = icon_field(item, "provider")
+    if provider == "emoji-picker" { return icons.get(mut sh, icon_field(item, "data"), size, true) }
     let name = icon_field(item, "iconName")
     if file_icon(provider, name) || !name.contains("/") {
         let id = icons.get(mut sh, name, size)
