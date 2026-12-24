@@ -9,6 +9,7 @@ pub struct Window {
     priv frame: u64
     priv entry: u64
     priv list: u64
+    priv scroll: u64
     priv rows: Vec<Row>
     priv hint: u64
     priv track: u64
@@ -96,6 +97,7 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     let search = Gtk.overlay()
     Gtk.pack(header, search, 1, 1, 0)
     let entry = Gtk.entry()
+    Gtk.columns(entry, 5)
     Gtk.add(search, entry)
     // GTK's built-in placeholder disappears as soon as the launcher gets focus.
     let hint = Gtk.label(c"")
@@ -107,7 +109,11 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     let escape = button(header, queue, c"escape", c"Esc", 65307)
     Gtk.valign(escape, 3)
     let list = Gtk.list()
-    Gtk.pack(layout, list, 1, 1, 0)
+    let scroll = Gtk.scroll(0, 0)
+    Gtk.policy(scroll, 2, 1)
+    Gtk.natural(scroll, 1)
+    Gtk.add(scroll, list)
+    Gtk.pack(layout, scroll, 1, 1, 0)
     let rows: Vec<Row> = []
     for i in 0..PAGE { rows.push(row(list, i + 1)) }
     let empty = empty_state(layout, assets)
@@ -119,7 +125,7 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     let _ = Gtk.connect(list, c"row-activated", Gtk.click_cb().raw(), queue, 0, 0)
     let css = Gtk.css()
     Gtk.style(Gtk.screen(), css, 600)
-    .Some(Window { frame, entry, list, rows, hint, track, bar, empty, queue, css })
+    .Some(Window { frame, entry, list, scroll, rows, hint, track, bar, empty, queue, css })
 }
 
 priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {
@@ -139,11 +145,17 @@ priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {
 
 pub fn Window.show(w: Window, mode: str) needs { Gtk } {
     // Wayland compositors place top-levels. On X11 use logical workarea pixels.
-    if !w.shown() && Gtk.instance(Gtk.display(), Gtk.x11()) != 0 {
+    if !w.shown() {
         let screen = Gtk.screen()
         let rect = Area {}
-        Gtk.workarea(screen, monitor(mode, screen), mut rect)
-        Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - 768) / 2), rect.y + std.num.max(0, (rect.height - 540) / 3))
+        let x11 = Gtk.instance(Gtk.display(), Gtk.x11()) != 0
+        Gtk.workarea(screen, if x11 { monitor(mode, screen) } else { 0 }, mut rect)
+        let width = std.num.clamp(rect.width - 32, 320, 768)
+        Gtk.size(w.frame, width, -1)
+        Gtk.limit(w.scroll, std.num.max(80, rect.height - 216))
+        if x11 {
+            Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - width) / 2), rect.y + std.num.max(0, (rect.height - 540) / 3))
+        }
     }
     Gtk.show(w.frame)
     Gtk.present(w.frame)
@@ -189,6 +201,8 @@ priv fn field(item: std.json.Value, key: str) -> str {
 
 pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { Gtk } {
     let start = (index / PAGE) * PAGE
+    let width = Word {}
+    Gtk.request(w.frame, mut width, 0)
     provide { std.mem.Arena } {
         for i in 0..PAGE {
             let line = w.rows[i]
@@ -200,7 +214,15 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: 
             let tag = if !shortcut.is_empty() { shortcut }
                 else if detail.is_empty() { field(item, "typeLabel") } else { detail.replace("\n", " ") }
             let name = field(item, "iconName")
-            let icon = if !name.is_empty() && !name.contains("/") { name } else { "system-run-symbolic" }
+            let icon = if !name.is_empty() && !name.contains("/") { name } else { match field(item, "provider") {
+                "calculator" => "accessories-calculator"
+                "file-search" => "text-x-generic"
+                "web-search" | "quicklinks" => "web-browser"
+                "snippets" | "clipboard-history" => "edit-paste-symbolic"
+                "emoji-picker" => "face-smile-symbolic"
+                "i3-windows" => "focus-windows-symbolic"
+                _ => "system-run-symbolic"
+            } }
             // A theme can be installed without working SVG or PNG loaders.
             // Supplying a null pixbuf clears the row without GTK trying to
             // render another, potentially equally unavailable, fallback icon.
@@ -218,11 +240,17 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: 
             Gtk.text(line.detail, std.ffi.CStr.from_str(tag) ?? c"")
             Gtk.show(line.box)
             if !status.root { Gtk.hide(line.icon) }
-            if start + i == index { Gtk.select(w.list, line.box) }
+            if width.value < 560 && shortcut.is_empty() { Gtk.hide(line.detail) }
+            if start + i == index {
+                Gtk.select(w.list, line.box)
+                let rect = Area {}
+                Gtk.allocation(line.box, mut rect)
+                Gtk.scroll_to(Gtk.adjustment(w.scroll), rect.y.to_f64(), (rect.y + rect.height).to_f64())
+            }
         }
         Gtk.reveal(w.hint, if w.query().is_empty() { 1 } else { 0 })
-        Gtk.reveal(w.list, if items.is_empty() { 0 } else { 1 })
+        Gtk.reveal(w.scroll, if items.is_empty() { 0 } else { 1 })
         Gtk.reveal(w.empty, if items.is_empty() && status.show_empty { 1 } else { 0 })
-        update_bar(w.bar, status, !items.is_empty())
+        update_bar(w.bar, status, !items.is_empty(), width.value)
     }
 }

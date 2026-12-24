@@ -62,18 +62,24 @@ priv fn controls(parent: u64, queue: u64) -> Bar needs { Gtk } {
     let filters = button(bar, queue, c"filters", c"Filter  Ctrl P", 112)
     let actions = button(bar, queue, c"actions", c"Actions  Ctrl K", 75)
     let primary = button(bar, queue, c"primary", c"Open", 65293)
-    Gtk.markup(Gtk.child(settings), c"Settings  <span alpha='72%'>Ctrl+,</span>")
-    Gtk.markup(Gtk.child(filters), c"Filter  <span alpha='72%'>Ctrl+P</span>")
     Bar { notice, status, settings, filters, actions, primary }
 }
 
-priv fn update_bar(bar: Bar, status: Status, has_rows: bool) needs { Gtk } {
+priv fn update_bar(bar: Bar, status: Status, has_rows: bool, width: u32) needs { Gtk } {
     Gtk.reveal(bar.notice, if !status.notice.is_empty() { 1 } else { 0 })
-    Gtk.reveal(bar.settings, if status.root { 1 } else { 0 })
-    Gtk.reveal(bar.filters, if status.root { 1 } else { 0 })
+    Gtk.reveal(bar.settings, if status.root && width >= 480 { 1 } else { 0 })
+    Gtk.reveal(bar.filters, if status.root && width >= 400 { 1 } else { 0 })
     Gtk.reveal(bar.actions, if status.root && has_rows { 1 } else { 0 })
-    Gtk.markup(Gtk.child(bar.actions), if status.vim { c"Actions  <span alpha='72%'>Ctrl+⇧+K</span>" }
-        else { c"Actions  <span alpha='72%'>Ctrl+K</span>" })
+    if width < 720 {
+        Gtk.markup(Gtk.child(bar.settings), c"Settings")
+        Gtk.markup(Gtk.child(bar.filters), c"Filter")
+        Gtk.markup(Gtk.child(bar.actions), c"Actions")
+    } else {
+        Gtk.markup(Gtk.child(bar.settings), c"Settings  <span alpha='72%'>Ctrl+,</span>")
+        Gtk.markup(Gtk.child(bar.filters), c"Filter  <span alpha='72%'>Ctrl+P</span>")
+        Gtk.markup(Gtk.child(bar.actions), if status.vim { c"Actions  <span alpha='72%'>Ctrl+⇧+K</span>" }
+            else { c"Actions  <span alpha='72%'>Ctrl+K</span>" })
+    }
     Gtk.reveal(bar.primary, if status.action.is_empty() { 0 } else { 1 })
     provide { std.mem.Arena } {
         Gtk.text(bar.notice, std.ffi.CStr.from_str(status.notice) ?? c"")
