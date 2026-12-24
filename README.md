@@ -11,13 +11,11 @@ launches and the queries that led to them.
 ## Build and run
 
 The build targets x86-64 Linux. Use Blood 0.0.22, GNU Make, Clang 19 or
-newer, `curl`, `sha256sum`, `bsdtar` and a working Vulkan driver.
+newer, `curl`, `sha256sum`, `bsdtar`, `patch` and a working Vulkan driver.
 
 - Install development libraries for Wayland, X11, XRandR, XCB (including
   RandR and XFixes), xkbcommon, FreeType, HarfBuzz, Fontconfig, GLib and
-  GObject. Blood decodes raster icons and renders supported SVGs. Install
-  standalone GdkPixbuf with an SVG loader for complex SVGs and legacy formats.
-  Install Pango, Cairo and a color emoji font for emoji textures. Noto Sans
+  GObject. Install Pango, Cairo and a color emoji font for emoji textures. Noto Sans
   CJK TC supplies Chinese, Japanese and Korean text when installed.
 - On X11, `xdotool` sets the window class to `x-cast` when the host starts.
   Blood UI handles text copies and snippet reads. Install `wl-clipboard`
@@ -59,6 +57,12 @@ its own process. The [font files](assets/fonts) come from
 [Blood’s typefaces](https://github.com/anomalyco/blood/tree/625e8c74f8938a2f727e59770f5039bdccac9a8c/site/vendor/landing-base/public/fonts)
 and include both SIL Open Font licenses.
 
+Blood decodes PNG, JPEG, WebP, XPM, ICO, SVG and SVGZ icons in process.
+The [SVG extensions](extensions/svg) handle theme styles, radial gradients,
+clipping, masks, filters and tiled fills. Simple ASCII labels use OpenMono.
+The renderer targets static icons. It skips artwork that requires external
+resources or animation. If an icon fails to load, x-cast uses a category icon.
+
 ## Upgrading from the earlier host
 
 Stop the previous host before starting the new binary. Existing settings and
@@ -79,6 +83,10 @@ Script Commands remain ordinary executables and use their own interpreters.
 | Ctrl+1 through Ctrl+9 | Pick a visible result |
 | Ctrl+, | Open settings, including theme presets and Manage Commands |
 | Esc | Go back or hide the launcher |
+
+Press **Ctrl+K** on an application to set an alias, reorder favorites or copy its desktop ID.
+
+![Firefox actions with keyboard shortcuts for managing favorites](docs/screenshots/actions.png)
 
 ## Configure
 
@@ -117,7 +125,7 @@ fallbacks:
 
 - File search indexes names and paths only in configured roots. Start with
   small local directories. Symlinks are skipped.
-- Type `2+2`, `sqrt(16)*3` or `20% of 50` and press Enter to copy the result.
+- Type `2+2`, `sqrt(16)*3` or `20% of 145` and press Enter to copy the result.
   The calculator saves up to 20 copied calculations in
   `~/.local/share/x-cast/calculator-history.json` by default.
 - Quicklinks accept HTTP(S) templates with up to three arguments. Values are
@@ -133,6 +141,8 @@ fallbacks:
   `script-commands` to disable it. See [Blood plugins and Script Commands](docs/plugins.md)
   to add commands of your own.
 
+![The calculator shows 29 for 20% of 145 and offers to copy the result](docs/screenshots/calculator.png)
+
 ### Appearance
 
 New profiles use the Blood theme. To switch an existing profile, press
@@ -140,6 +150,8 @@ New profiles use the Blood theme. To switch an existing profile, press
 the current palette and clears any Alacritty import. To disable motion in
 the position indicator, set `X_CAST_REDUCED_MOTION=1` in the host environment
 and restart the host.
+
+![Settings with the Blood theme active and controls for navigation, search and zoom](docs/screenshots/settings.png)
 
 Edit `theme.yaml` to override the defaults below. To import a local
 Alacritty palette, set `from_alacritty` to its TOML file. Explicit colors
@@ -181,8 +193,10 @@ make check lint test build
 make integration
 ```
 
-The native test engine supports the desktop and process services used by
-the launcher. The [plugin SDK](sdk/lib/src/sdk.blood) and
+`make test` runs the native launcher and SVG renderer tests. Make applies
+the [patches](patches) and local Blood extensions to a fresh copy of the
+pinned SVG package. Edits under `pkg/svg/` are overwritten on regeneration.
+The [plugin SDK](sdk/lib/src/sdk.blood) and
 [example plugin](sdk/example/src/main.blood) share a separate Blood workspace.
 
 `make integration` exercises the launcher and a compiled plugin on a private
