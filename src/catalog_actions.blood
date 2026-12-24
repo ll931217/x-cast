@@ -120,8 +120,8 @@ priv fn application(candidate: std.json.Value, action: str) -> std.json.Value ne
     for i in 0..entries.len() {
         let .Some(entry) = entries.at_view(i) else { continue }
         if text(entry, "id") != id { continue }
-        let gtk = std.sys.which("gtk-launch", .AllowScripts).is_some()
-        let launch = xcast.apps.request("{\"op\":\"launch\",\"entry\":${entry.encode()},\"gtk\":$gtk}")
+        let gio = std.sys.which("gio", .AllowScripts).is_some()
+        let launch = xcast.apps.request("{\"op\":\"launch\",\"entry\":${entry.encode()},\"gio\":$gio}")
         let argv = std.json.decode<Vec<str>>(launch) ?? break
         if argv.is_empty() { break }
         let cmd = std.sys.command(argv[0])

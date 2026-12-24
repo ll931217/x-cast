@@ -3,6 +3,7 @@ namespace xcast.apps
 @derive(std.Json)
 priv struct Application {
     id: str
+    path: str = ""
     name: str
     genericName: str
     keywords: Vec<str>
@@ -76,7 +77,7 @@ priv fn read_entry(path: str, id: str, desktops: Vec<str>) -> Option<Application
     if !visible(keys, desktops) { return .None }
     let words = keys.lookup("Keywords") ?? ""
     .Some(Application {
-        id: id.clone(), name: keys.lookup("Name") ?? id.clone()
+        id: id.clone(), path: path.clone(), name: keys.lookup("Name") ?? id.clone()
         genericName: keys.lookup("GenericName") ?? ""
         keywords: words.split(";").filter { word => !word.is_empty() }
         startupWMClass: keys.lookup("StartupWMClass") ?? ""
@@ -159,8 +160,8 @@ priv fn arguments(command: str) -> Vec<str> {
     args
 }
 
-priv fn launch(entry: Application, gtk: bool) -> Vec<str> {
-    if !entry.terminal && gtk { return ["gtk-launch", "${entry.id}.desktop"] }
+priv fn launch(entry: Application, gio: bool) -> Vec<str> {
+    if !entry.terminal && gio && entry.path.starts_with("/") { return ["gio", "launch", entry.path.clone()] }
     let args = arguments(entry.exec)
     if args.is_empty() || args[0].is_empty() { return [] }
     if !entry.terminal { return args }
@@ -259,7 +260,7 @@ priv fn handle(json: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
             let name = settings.lookup("gtk-icon-theme-name") ?? ""
             std.json.encode(if name.is_empty() { "Adwaita" } else { name })
         }
-        "launch" => std.json.encode(launch(root.field("entry")?.decode<Application>()?, root.bool_or("gtk", false)?))
+        "launch" => std.json.encode(launch(root.field("entry")?.decode<Application>()?, root.bool_or("gio", false)?))
         _ => r#"{"type":"ValueError","error":"Unknown application operation"}"#
     }
 }

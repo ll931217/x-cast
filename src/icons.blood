@@ -98,7 +98,10 @@ priv fn Icons.get(mut icons: Icons, mut sh: ui.Window, name: str, size: u64) -> 
 }
 
 pub fn Icons.logo(mut icons: Icons, mut sh: ui.Window, assets: str, size: u64) -> ui.ImageId needs { ui.WindowHost, Desktop } {
-    icons.get(mut sh, "$assets/x-cast.svg", size)
+    // The brand persists for the window lifetime, outside the evictable result cache.
+    let pixels = provide { std.mem.Arena } { icon_pixels("$assets/x-cast.svg", size, false) }
+    if pixels.is_empty() { return ui.ImageId.none() }
+    sh.upload_image(pixels.view_of(), size, size)
 }
 
 priv fn icon_field(item: std.json.Value, key: str) -> str {

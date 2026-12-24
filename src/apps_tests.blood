@@ -19,7 +19,7 @@ test "desktop discovery honors XDG order, masking and desktop visibility" {
         assert row.genericName == "Shell" && row.keywords.len() == 2
         let command = launch(row, true)
         assert command.len() == 3 && command[0] == "x-terminal-emulator" && command[2] == "console"
-        assert launch(library.entries[0], true)[1] == "alpha.desktop"
+        assert launch(library.entries[0], true) == ["gio", "launch", "/sys/applications/alpha.desktop"]
     }
 }
 
