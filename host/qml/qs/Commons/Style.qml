@@ -7,11 +7,11 @@ QtObject {
   readonly property var theme: HostConfig.theme
   readonly property var fonts: theme.font || ({})
 
-  function number(v, fallback) { return typeof v === "number" && v > 0 ? v : fallback }
+  function number(v, fallback, allowZero) { return typeof v === "number" && isFinite(v) && (allowZero ? v >= 0 : v > 0) ? v : fallback }
   function text(v, fallback) { return typeof v === "string" && v.length > 0 ? v : fallback }
 
-  readonly property int cornerRadius: number(theme.cornerRadius, 8)
-  readonly property int gapsOut: number(theme.gap, 10)
+  readonly property int cornerRadius: number(theme.cornerRadius, 8, true)
+  readonly property int gapsOut: number(theme.gap, 10, true)
   function space(n) { return n }
   readonly property QtObject spacing: QtObject { readonly property int hairline: 1 }
   readonly property QtObject font: QtObject {

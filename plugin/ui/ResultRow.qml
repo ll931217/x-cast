@@ -53,7 +53,7 @@ Item {
   Rectangle {
     visible: !row.isSection
     anchors.fill: parent
-    radius: Math.max(Style.cornerRadius, row.px(6))
+    radius: row.px(Style.cornerRadius)
     color: row.selected ? row.look.selectedBackground : "transparent"
     opacity: row.disabled ? 0.45 : 1
 

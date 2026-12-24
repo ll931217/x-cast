@@ -283,6 +283,21 @@ Item {
     })
 
     Rpc.register(backend.registry, "settings", {
+      getThemeSettings: function() {
+        var result = JSON.parse(HostConfig.getThemeSettings())
+        if (!result.ok) throw new Error(result.error)
+        return result.data
+      },
+      previewThemeSettings: function(data) {
+        var result = JSON.parse(HostConfig.previewThemeSettings(JSON.stringify(data)))
+        if (!result.ok) throw new Error(result.error)
+        return result.data
+      },
+      updateThemeSettings: function(data) {
+        var result = JSON.parse(HostConfig.updateThemeSettings(JSON.stringify(data)))
+        if (!result.ok) throw new Error(result.error)
+        return result.data
+      },
       getGeneralSettings: function() {
         if (!settingsStore.loaded) throw new Error("settings not loaded")
         return backend.effectiveGeneral()

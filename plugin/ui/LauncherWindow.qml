@@ -600,7 +600,8 @@ OverlayWindow {
     id: card
     width: window.cardWidth
     height: window.compact ? window.headerHeight + card.borderTop + card.borderBottom : window.fullHeight
-    radius: Math.max(Style.cornerRadius, window.px(8))
+    objectName: "launcherCard"
+    radius: window.px(Style.cornerRadius)
     anchors.horizontalCenter: parent.horizontalCenter
     y: Math.max(Style.gapsOut, Math.min(Math.round(window.height / 4), window.height - window.fullHeight - Style.gapsOut))
     color: window.look.background
@@ -795,7 +796,7 @@ OverlayWindow {
         anchors.topMargin: window.px(4)
         anchors.bottomMargin: window.px(4)
         width: Math.round(parent.width * 0.46)
-        radius: Math.max(Style.cornerRadius, window.px(8))
+        radius: window.px(Style.cornerRadius)
         color: Util.alpha(window.look.foreground, 0.05)
 
         Column {

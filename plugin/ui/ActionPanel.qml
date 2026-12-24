@@ -38,7 +38,7 @@ Rectangle {
 
   width: px(340)
   height: Math.min(px(360), list.contentHeight + searchRow.height + px(16))
-  radius: Math.max(Style.cornerRadius, px(8))
+  radius: px(Style.cornerRadius)
   color: look.background
   border.width: 1
   border.color: Util.alpha(look.foreground, 0.15)
@@ -78,7 +78,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: panel.px(34)
-        radius: Math.max(Style.cornerRadius, panel.px(6))
+        radius: panel.px(Style.cornerRadius)
         color: index === panel.selectedIndex ? panel.look.selectedBackground : "transparent"
 
         Text {
