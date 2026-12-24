@@ -20,13 +20,19 @@ import re
 import sys
 import threading
 import traceback
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 PROVIDER_ID = re.compile(r"^[a-z][a-z0-9-]*$")
+PLUGIN_FILE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\.py$")
 MAX_ARGUMENTS = 3
+MAX_PLUGIN_BYTES = 1 << 20
+DOWNLOAD_SECONDS = 15
+STATE_FILE = "plugin-state.json"
 
 
 def normalize_arguments(raw):
@@ -130,22 +136,29 @@ class PluginHost(QObject):
     changed = Signal()
     notice = Signal(str, str)
     outcome = Signal(str)
+    installed = Signal(str)  # JSON {ok, name?, error?} when an install attempt ends
     _finished = Signal(object, object)
 
     def __init__(self, config_dir, settings_source, parent=None):
         super().__init__(parent)
         self.config_dir = Path(config_dir)
+        override = os.environ.get("X_CAST_DATA_DIR")
         base = os.environ.get("XDG_DATA_HOME")
         self.data_dir = (
-            Path(
+            Path(override)
+            if override
+            else Path(
                 base
                 if base and base.startswith("/")
                 else Path.home() / ".local" / "share"
             )
             / "x-cast"
         )
+        self.plugin_dir = self.config_dir / "plugins"
         self._settings_source = settings_source
         self._providers = {}
+        self._plugins = {}  # file stem -> {path, bundled, providers: [id], error}
+        self._disabled = self._read_disabled()
         self._errors = []
         self._watcher = QFileSystemWatcher(self)
         self._debounce = QTimer(self)
@@ -158,16 +171,20 @@ class PluginHost(QObject):
 
     # ------------------------------------------------------------- loading
 
-    def load_all(self, *directories):
+    def load_all(self, *directories, bundled=False):
         for directory in directories:
             directory = Path(directory)
             if not directory.is_dir():
                 continue
             for path in sorted(directory.glob("*.py")):
                 if not path.name.startswith("_"):
-                    self.load(path)
+                    self.load(path, bundled=bundled)
 
-    def load(self, path):
+    def load(self, path, bundled=False):
+        """Load one plugin file. Returns None, or the error text when it failed."""
+        path = Path(path)
+        entry = {"path": path, "bundled": bundled, "providers": [], "error": None}
+        self._plugins[path.stem] = entry
         name = "xcast_plugin_" + path.stem
         try:
             spec = importlib.util.spec_from_file_location(name, path)
@@ -175,8 +192,23 @@ class PluginHost(QObject):
             sys.modules[name] = module
             spec.loader.exec_module(module)
             module.register(Api(self, path.stem))
-        except Exception:  # noqa: BLE001 - isolate arbitrary third-party plugin code
-            self._record(path.stem, "load", traceback.format_exc())
+        except Exception:  # noqa: BLE001 - isolate third-party plugin code
+            text = traceback.format_exc()
+            entry["error"] = text.strip().splitlines()[-1]
+            self._record(path.stem, "load", text)
+            self._unload(path.stem, keep_entry=True)
+            return entry["error"]
+        return None
+
+    def _unload(self, stem, keep_entry=False):
+        entry = self._plugins.get(stem)
+        if entry:
+            for pid in entry["providers"]:
+                self._providers.pop(pid, None)
+            entry["providers"] = []
+            if not keep_entry:
+                del self._plugins[stem]
+        sys.modules.pop("xcast_plugin_" + stem, None)
 
     def add_provider(self, provider, plugin_name):
         pid = str(getattr(provider, "id", ""))
@@ -188,6 +220,10 @@ class PluginHost(QObject):
             if not callable(getattr(provider, method, None)):
                 raise TypeError(f"provider {pid} lacks {method}()")
         self._providers[pid] = provider
+        if (
+            plugin_name in self._plugins
+        ):  # a provider added without a file is not listed
+            self._plugins[plugin_name]["providers"].append(pid)
 
     def settings(self, provider_id):
         plugins = self._settings_source().get("plugins")
@@ -252,6 +288,169 @@ class PluginHost(QObject):
             self._failure(provider_id, during, error)
             return "[]"
 
+    # ------------------------------------------- enabling, adding, removing
+
+    def _state_path(self):
+        return self.data_dir / STATE_FILE
+
+    def _read_disabled(self):
+        try:
+            rows = json.loads(self._state_path().read_text()).get("disabled", [])
+        except (OSError, ValueError, AttributeError):
+            return set()
+        return {r for r in rows if isinstance(r, str)}
+
+    def _write_disabled(self):
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self._state_path().write_text(
+                json.dumps({"disabled": sorted(self._disabled)})
+            )
+        except OSError as e:
+            self._record("host", "state", str(e))
+
+    def locked(self, provider_id):
+        """config.yaml `plugins: {<id>: {enabled: false}}` wins over the settings window."""
+        return self.settings(provider_id).get("enabled") is False
+
+    def enabled(self, provider_id):
+        return not self.locked(provider_id) and provider_id not in self._disabled
+
+    def _install_bytes(self, name, data):
+        """Check and write a plugin file, then load it. Returns the result dict."""
+        if not PLUGIN_FILE.match(name):
+            return {
+                "ok": False,
+                "error": "the file name must be letters, digits and underscores, ending in .py",
+            }
+        stem = name[:-3]
+        target = self.plugin_dir / name
+        if stem in self._plugins or target.exists():
+            return {
+                "ok": False,
+                "error": f"a plugin named {stem} is already installed; remove it first",
+            }
+        try:
+            text = data.decode("utf-8")
+            compile(text, name, "exec")
+        except (UnicodeDecodeError, SyntaxError) as e:
+            return {"ok": False, "error": f"not a valid Python file: {e}"}
+        if not re.search(r"^def register\(", text, re.MULTILINE):
+            return {
+                "ok": False,
+                "error": "no register(api) function; see docs/plugins.md",
+            }
+        self.plugin_dir.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        error = self.load(target)
+        if error:
+            self._unload(stem)
+            target.unlink(missing_ok=True)
+            return {"ok": False, "error": error}
+        self.changed.emit()
+        return {"ok": True, "name": stem}
+
+    @staticmethod
+    def _fetch(source):
+        """(file name, bytes) for a local path or an http(s) URL. Runs on a worker thread."""
+        source = source.strip()
+        if re.match(r"^https?://", source, re.IGNORECASE):
+            name = Path(urllib.parse.urlparse(source).path).name
+            with urllib.request.urlopen(source, timeout=DOWNLOAD_SECONDS) as response:
+                data = response.read(MAX_PLUGIN_BYTES + 1)
+        else:
+            path = Path(source).expanduser()
+            name = path.name
+            with open(path, "rb") as f:
+                data = f.read(MAX_PLUGIN_BYTES + 1)
+        if len(data) > MAX_PLUGIN_BYTES:
+            raise ValueError(f"the file is larger than {MAX_PLUGIN_BYTES // 1024} KiB")
+        return name, data
+
+    def _finish_install(self, result):
+        if isinstance(result, Exception):
+            outcome = {"ok": False, "error": f"could not read it: {result}"}
+        else:
+            outcome = self._install_bytes(*result)
+        self.installed.emit(json.dumps(outcome))
+
+    @Slot(str)
+    def install(self, source):
+        """Add a plugin from a .py path or URL. The outcome arrives on `installed`."""
+        if not source.strip():
+            self.installed.emit(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": "enter a path or an https:// link to a .py file",
+                    }
+                )
+            )
+            return
+        self.run_in_background(lambda: self._fetch(source), self._finish_install)
+
+    @Slot(str, result=str)
+    def remove(self, name):
+        """Delete a plugin you added. Bundled plugins can be turned off but not deleted."""
+        entry = self._plugins.get(name)
+        if entry is None:
+            return json.dumps({"ok": False, "error": f"no plugin named {name}"})
+        if entry["bundled"]:
+            return json.dumps(
+                {"ok": False, "error": f"{name} ships with x-cast; turn it off instead"}
+            )
+        ids = list(entry["providers"])
+        self._unload(name)
+        try:
+            entry["path"].unlink(missing_ok=True)
+        except OSError as e:
+            return json.dumps({"ok": False, "error": str(e)})
+        self._disabled.difference_update(ids)
+        self._write_disabled()
+        self.changed.emit()
+        return json.dumps({"ok": True})
+
+    @Slot(str, bool, result=str)
+    def setEnabled(self, provider_id, enabled):
+        if provider_id not in self._providers:
+            return json.dumps({"ok": False, "error": f"no provider {provider_id}"})
+        if self.locked(provider_id):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": f"config.yaml turns {provider_id} off; edit it there",
+                }
+            )
+        (self._disabled.discard if enabled else self._disabled.add)(provider_id)
+        self._write_disabled()
+        self.changed.emit()
+        return json.dumps({"ok": True})
+
+    @Slot(result=str)
+    def plugins(self):
+        """Every plugin file with its providers, for the settings window."""
+        return json.dumps(
+            [
+                {
+                    "name": stem,
+                    "file": str(e["path"]),
+                    "bundled": e["bundled"],
+                    "error": e["error"],
+                    "providers": [
+                        {
+                            "id": pid,
+                            "enabled": self.enabled(pid),
+                            "locked": self.locked(pid),
+                        }
+                        for pid in e["providers"]
+                    ],
+                }
+                for stem, e in sorted(
+                    self._plugins.items(), key=lambda kv: (not kv[1]["bundled"], kv[0])
+                )
+            ]
+        )
+
     # ------------------------------------------------- the QML-facing surface
 
     @Property("QVariantMap", notify=changed)
@@ -259,7 +458,7 @@ class PluginHost(QObject):
         """Optional native header state; providers own input/render ordering."""
         for pid, provider in self._providers.items():
             hook = getattr(provider, "view_info", None)
-            if not callable(hook) or self.settings(pid).get("enabled", True) is False:
+            if not callable(hook) or not self.enabled(pid):
                 continue
             try:
                 info = hook()
@@ -286,6 +485,8 @@ class PluginHost(QObject):
     def providers(self):
         out = []
         for pid, provider in self._providers.items():
+            if not self.enabled(pid):
+                continue
             try:
                 out.append(
                     json.dumps(

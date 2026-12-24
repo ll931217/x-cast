@@ -1,22 +1,20 @@
-#!/usr/bin/env python3
 """x-cast host for X11 window managers (i3): runs plugin/Launcher.qml under plain Qt."""
-import json
+
 import os
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
+import apps
+import plugins
+import qsshim
+import userconfig
 from PySide6.QtCore import QObject, QTimer, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtQml import QJSValue, qmlRegisterSingletonInstance
 from PySide6.QtQuick import QQuickView
-
-import apps
-import plugins
-import qsshim
-import userconfig
 
 HERE = Path(__file__).resolve().parent
 
@@ -37,7 +35,9 @@ class IpcRegistry(QObject):
         dispatch = self._targets.get(target)
         if dispatch is None:
             return "unknown target " + target
-        result = dispatch.call([self.engine.toScriptValue(fn), self.engine.toScriptValue(args)])
+        result = dispatch.call(
+            [self.engine.toScriptValue(fn), self.engine.toScriptValue(args)]
+        )
         return result.toString()
 
 
@@ -46,7 +46,7 @@ def serve(registry, path):
     QLocalServer.removeServer(path)
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     if not server.listen(path):
-        sys.exit("x-cast: cannot listen on %s: %s" % (path, server.errorString()))
+        sys.exit(f"x-cast: cannot listen on {path}: {server.errorString()}")
 
     def on_connection():
         conn = server.nextPendingConnection()
@@ -57,7 +57,11 @@ def serve(registry, path):
             line = bytes(conn.readLine()).decode("utf-8", "replace").strip()
             fn, _, rest = line.partition(" ")
             # Typed ShellIpc parameters turn a missing argument into the string "undefined", so pad.
-            args = (rest.split(" ", 1) + [""])[:2] if fn == "call" else ([rest] if rest else [])
+            args = (
+                (rest.split(" ", 1) + [""])[:2]
+                if fn == "call"
+                else ([rest] if rest else [])
+            )
             conn.write((registry.call("x-cast", fn, args) + "\n").encode())
             conn.disconnectFromServer()
 
@@ -86,13 +90,28 @@ def main():
     user = userconfig.HostConfig()
     shell = apps.HostShell()
     qmlRegisterSingletonInstance(IpcRegistry, "OmaHost", 1, 0, "IpcRegistry", registry)
-    qmlRegisterSingletonInstance(userconfig.HostConfig, "OmaHost", 1, 0, "HostConfig", user)
+    qmlRegisterSingletonInstance(
+        userconfig.HostConfig, "OmaHost", 1, 0, "HostConfig", user
+    )
     qmlRegisterSingletonInstance(apps.HostShell, "OmaHost", 1, 0, "HostShell", shell)
     extensions = plugins.PluginHost(userconfig.config_dir(), lambda: user.config)
-    extensions.notice.connect(lambda style, text: subprocess.Popen(
-        ["notify-send", "-a", "x-cast", "-u", "critical" if style == "failure" else "normal", text]))
-    extensions.load_all(HERE / "plugins", userconfig.config_dir() / "plugins")
-    qmlRegisterSingletonInstance(plugins.PluginHost, "OmaHost", 1, 0, "PluginHost", extensions)
+    extensions.notice.connect(
+        lambda style, text: subprocess.Popen(
+            [
+                "notify-send",
+                "-a",
+                "x-cast",
+                "-u",
+                "critical" if style == "failure" else "normal",
+                text,
+            ]
+        )
+    )
+    extensions.load_all(HERE / "plugins", bundled=True)
+    extensions.load_all(extensions.plugin_dir)
+    qmlRegisterSingletonInstance(
+        plugins.PluginHost, "OmaHost", 1, 0, "PluginHost", extensions
+    )
     host = apps.Host()
     qmlRegisterSingletonInstance(apps.Host, "OmaHost", 1, 0, "Host", host)
 
@@ -106,7 +125,7 @@ def main():
         sys.exit(1)
 
     runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    server = serve(registry, os.path.join(runtime, "x-cast.sock"))
+    _server = serve(registry, os.path.join(runtime, "x-cast.sock"))
     sys.exit(app.exec())
 
 

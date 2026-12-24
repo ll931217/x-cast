@@ -171,7 +171,9 @@ export default function Command() {
                 break
             harness.QTest.qWait(10)
         self.assertEqual(self.js("window.query"), "")
-        self.js("window.select(0); window.performNth(0)")
+        self.js("window.rebuild(true); window.select(0)")
+        self.assertEqual(self.js("window.actionsForSelected()[0].id"), "exit")
+        self.js("window.performNth(0)")
         self.assertIsNone(provider.active)
 
     @unittest.skipUnless(
