@@ -1,0 +1,51 @@
+namespace xcast.apps
+
+test "desktop discovery honors XDG order, masking and desktop visibility" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/local/applications/folder")?
+        std.sys.Fs.make_dir_all("/sys/applications")?
+        let app = "[Desktop Entry]\nType=Application\nName=Browser\n"
+        std.sys.write_text("/sys/applications/browser.desktop", app)?
+        std.sys.write_text("/local/applications/browser.desktop", "[Desktop Entry]\nHidden=true\n")?
+        std.sys.write_text("/local/applications/folder/term.desktop", "${app}Name=Term\nOnlyShowIn=i3;\nGenericName=Shell\nKeywords=a;b;;\nExec=console %U\nTerminal=true\n[Desktop Action test]\nName=Ignore")?
+        std.sys.write_text("/sys/applications/hidden.desktop", "${app}NotShowIn=i3;")?
+        std.sys.write_text("/sys/applications/ignored.desktop", "${app}NoDisplay=True")?
+        std.sys.write_text("/sys/applications/alpha.desktop", "${app}Name=alpha")?
+        let library = scan(["/local", "/sys"], ["i3", "GNOME"])
+        assert library.entries.len() == 2
+        assert library.entries[0].name == "alpha"
+        let row = library.entries[1]
+        assert row.id == "folder-term" && row.name == "Term" && row.terminal
+        assert row.genericName == "Shell" && row.keywords.len() == 2
+        let command = launch(row, true)
+        assert command.len() == 3 && command[0] == "x-terminal-emulator" && command[2] == "console"
+        assert launch(library.entries[0], true)[1] == "alpha.desktop"
+    }
+}
+
+test "Exec parsing keeps quoted or escaped words and drops field codes without shell expansion" {
+    let argv = arguments(r#"app "two words" '' a\ b %u %F '%i' ';echo $HOME' --file=%f"#)
+    assert argv.len() == 6
+    assert argv[1] == "two words" && argv[2] == "" && argv[3] == "a b"
+    assert argv[4] == ";echo $$HOME" && argv[5] == "--file=%f"
+    assert arguments("cmd 'bad").is_empty()
+}
+
+test "icons prefer theme then size then apps and fall back to pixmaps" {
+    provide { std.sys.MemFs } {
+        for dir in ["custom/16x16/apps", "custom/48x48/apps", "custom/scalable/status", "custom/symbolic", "hicolor/48x48/apps"] {
+            std.sys.Fs.make_dir_all("/sys/icons/$dir")?
+            std.sys.write_text("/sys/icons/$dir/term.png", "")?
+        }
+        std.sys.write_text("/sys/icons/custom/16x16/apps/local.png", "")?
+        std.sys.write_text("/sys/icons/hicolor/48x48/apps/local.png", "")?
+        std.sys.write_text("/sys/icons/custom/symbolic/hidden.svg", "")?
+        std.sys.Fs.make_dir_all("/sys/pixmaps")?
+        std.sys.write_text("/sys/pixmaps/legacy.xpm", "")?
+        let index = icons("/home", ["/sys"], "custom")
+        assert index.lookup("term") == .Some("/sys/icons/custom/48x48/apps/term.png")
+        assert index.lookup("local") == .Some("/sys/icons/custom/16x16/apps/local.png")
+        assert index.lookup("legacy") == .Some("/sys/pixmaps/legacy.xpm")
+        assert !index.contains("hidden")
+    }
+}

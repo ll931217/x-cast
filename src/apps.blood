@@ -1,0 +1,267 @@
+namespace xcast.apps
+
+@derive(std.Json)
+priv struct Application {
+    id: str
+    name: str
+    genericName: str
+    keywords: Vec<str>
+    icon: str
+    exec: str
+    terminal: bool
+    noDisplay: bool = false
+}
+
+@derive(std.Json)
+priv struct Library {
+    directories: Vec<str>
+    entries: Vec<Application>
+}
+
+priv fn data_dirs(root: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let home = root.field("home")?.as_str()?
+    let local = root.str_or("data_home", "")?
+    let system = root.str_or("data_dirs", "")?
+    let dirs: Vec<str> = [if local.is_empty() { "$home/.local/share" } else { local }]
+    let search = if system.is_empty() { "/usr/local/share:/usr/share" } else { system }
+    for dir in search.split(":") {
+        if !dir.is_empty() && !dirs.contains(dir) { dirs.push(dir.clone()) }
+    }
+    dirs
+}
+
+// Read one section, ignoring localized keys and secondary actions. Use last
+// assignment for duplicate keys. Reject non-regular files before reading them.
+priv fn section(path: str, group: str) -> Map<str, str> needs { std.sys.Fs } {
+    let result = Map.new<str, str>()
+    let bytes = std.sys.Fs.read_regular_bounded(path, 4 * 1024 * 1024) ?? return result
+    let text = bytes.to_str() ?? return result
+    if text.contains("\0") { return result }
+    let active = false
+    for line in text.lines() {
+        let value = line.trim()
+        if value.is_empty() || value.starts_with("#") || value.starts_with(";") { continue }
+        if value.starts_with("[") && value.ends_with("]") {
+            active = value == group
+        } else if active {
+            let pair = std.text.split_once(value, "=") ?? return Map.new()
+            if !pair.before.contains("[") { result.insert(pair.before.trim(), pair.after.trim()) }
+        }
+    }
+    result
+}
+
+priv fn visible(keys: Map<str, str>, desktops: Vec<str>) -> bool {
+    if keys.lookup("Type") != .Some("Application") { return false }
+    for key in ["Hidden", "NoDisplay"] {
+        if std.text.lower(keys.lookup(key) ?? "") == "true" { return false }
+    }
+    let restricted = false
+    let allowed = false
+    for name in (keys.lookup("OnlyShowIn") ?? "").split(";") {
+        if name.is_empty() { continue }
+        restricted = true
+        if desktops.contains(name) { allowed = true }
+    }
+    if restricted && !allowed { return false }
+    for name in (keys.lookup("NotShowIn") ?? "").split(";") {
+        if !name.is_empty() && desktops.contains(name) { return false }
+    }
+    true
+}
+
+priv fn read_entry(path: str, id: str, desktops: Vec<str>) -> Option<Application> needs { std.sys.Fs } {
+    let keys = section(path, "[Desktop Entry]")
+    if !visible(keys, desktops) { return .None }
+    let words = keys.lookup("Keywords") ?? ""
+    .Some(Application {
+        id: id.clone(), name: keys.lookup("Name") ?? id.clone()
+        genericName: keys.lookup("GenericName") ?? ""
+        keywords: words.split(";").filter { word => !word.is_empty() }
+        icon: keys.lookup("Icon") ?? "", exec: keys.lookup("Exec") ?? ""
+        terminal: std.text.lower(keys.lookup("Terminal") ?? "") == "true"
+    })
+}
+
+priv fn scan(dirs: Vec<str>, desktops: Vec<str>) -> Library needs { std.sys.Fs } {
+    let seen = Set.new<str>()
+    let entries: Vec<Application> = []
+    let directories: Vec<str> = []
+    for dir in dirs {
+        let base = std.path.join(dir, "applications")
+        let pending: Vec<str> = [base.clone()]
+        let paths: Vec<str> = []
+        while !pending.is_empty() {
+            let folder = pending.pop() ?? break
+            let files = std.sys.Fs.list(folder) ?? continue
+            directories.push(folder.clone())
+            for file in files {
+                if file.kind == .Dir {
+                    pending.push(std.path.join(folder, file.name))
+                } else if file.name.ends_with(".desktop") {
+                    paths.push(std.path.join(folder, file.name))
+                }
+            }
+        }
+        paths.sort()
+        for path in paths {
+            let relative = std.path.relative(base, path)
+            let stem = std.text.strip_suffix(relative, ".desktop") ?? continue
+            let id = stem.replace("/", "-")
+            // A hidden user desktop file masks a lower-priority system entry.
+            if !seen.insert(id.clone()) { continue }
+            if read_entry(path, id, desktops) is .Some(app) { entries.push(move app) }
+        }
+    }
+    entries.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    Library { directories, entries }
+}
+
+// Interpret quoting and escaped spaces only. The launcher always gets argv,
+// never a shell expression. Drop standalone desktop-file field codes.
+priv fn arguments(command: str) -> Vec<str> {
+    let args: Vec<str> = []
+    let i: u64 = 0
+    while i < command.len() {
+        if std.text.is_ascii_space(command.byte(i)) {
+            i += 1
+            continue
+        }
+        let token = std.bytes.Bytes.new()
+        let quote: u8 = 0
+        while i < command.len() {
+            let c = command.byte(i)
+            i += 1
+            if quote == 0 && std.text.is_ascii_space(c) { break }
+            if quote == 0 && (c == 34 || c == 39) {
+                quote = c
+            } else if quote != 0 && c == quote {
+                quote = 0
+            } else if quote != 39 && c == 92 {
+                if i >= command.len() { return [] }
+                let next = command.byte(i)
+                if quote == 34 && next != 92 && next != 34 { token.push_byte(c) }
+                token.push_byte(next)
+                i += 1
+            } else {
+                token.push_byte(c)
+            }
+        }
+        if quote != 0 { return [] }
+        let word = token.to_str() ?? return []
+        if word.len() == 2 && word.starts_with("%") && word.is_char_boundary(1) && "fFuUdDnNickvm".contains(word[1..2]) {
+            continue
+        }
+        args.push(move word)
+    }
+    args
+}
+
+priv fn launch(entry: Application, gtk: bool) -> Vec<str> {
+    if !entry.terminal && gtk { return ["gtk-launch", "${entry.id}.desktop"] }
+    let args = arguments(entry.exec)
+    if args.is_empty() || args[0].is_empty() { return [] }
+    if !entry.terminal { return args }
+    let result: Vec<str> = ["x-terminal-emulator", "-e"]
+    for arg in args { result.push(arg.clone()) }
+    result
+}
+
+@derive(Copy)
+priv struct Score {
+    theme: u64
+    distance: u64
+    apps: bool
+}
+
+priv fn score(folder: str, rank: u64) -> Score {
+    let size: u64 = 0
+    let parts = folder.split("/")
+    for part in parts {
+        let scale = std.text.split_once(part, "x") ?? continue
+        let width = std.num.parse_u64(scale.before) ?? continue
+        let _ = std.num.parse_u64(scale.after) ?? continue
+        size = width
+        break
+    }
+    let distance: u64 = if parts.contains("scalable") { 0 } else if size >= 48 { size - 48 } else { 48 - size }
+    Score { theme: rank, distance, apps: parts.contains("apps") }
+}
+
+priv fn better(current: Score, old: Score) -> bool {
+    if current.theme != old.theme { return current.theme < old.theme }
+    if current.distance != old.distance { return current.distance < old.distance }
+    current.apps && !old.apps
+}
+
+priv fn icons(home: str, dirs: Vec<str>, theme: str) -> Map<str, str> needs { std.sys.Fs } {
+    let roots: Vec<str> = ["$home/.local/share/icons", "$home/.icons"]
+    for dir in dirs {
+        let root = std.path.join(dir, "icons")
+        if !roots.contains(root) { roots.push(move root) }
+    }
+    let themes: Vec<str> = []
+    for name in [theme.clone(), "hicolor", "Adwaita", "Humanity"] {
+        if !name.is_empty() && !themes.contains(name) { themes.push(name.clone()) }
+    }
+    let best = Map.new<str, Score>()
+    let result = Map.new<str, str>()
+    for rank in 0..themes.len() {
+        for root in roots {
+            let base = std.path.join(root, themes[rank])
+            let pending: Vec<str> = [base.clone()]
+            while !pending.is_empty() {
+                let folder = pending.pop() ?? break
+                let files = std.sys.Fs.list(folder) ?? continue
+                let current = score(std.path.relative(base, folder), rank)
+                // Push directory names in reverse so the stack visits equal
+                // score candidates in ascending filesystem order.
+                let children: Vec<str> = []
+                for file in files {
+                    if file.kind == .Dir {
+                        if file.name != "symbolic" && file.name != "cursors" {
+                            children.push(std.path.join(folder, file.name))
+                        }
+                        continue
+                    }
+                    if !file.name.ends_with(".png") && !file.name.ends_with(".svg") { continue }
+                    let key = file.name[0..file.name.len() - 4].clone()
+                    if best.lookup(key) is .Some(old) && !better(current, old) { continue }
+                    best.insert(key.clone(), current)
+                    result.insert(move key, std.path.join(folder, file.name))
+                }
+                while !children.is_empty() { pending.push(children.pop() ?? break) }
+            }
+        }
+    }
+    for dir in dirs {
+        let folder = std.path.join(dir, "pixmaps")
+        let files = std.sys.Fs.list(folder) ?? continue
+        for file in files {
+            if !file.name.ends_with(".png") && !file.name.ends_with(".svg") && !file.name.ends_with(".xpm") { continue }
+            let key = file.name[0..file.name.len() - 4].clone()
+            if !result.contains(key) { result.insert(move key, std.path.join(folder, file.name)) }
+        }
+    }
+    result
+}
+
+priv fn handle(json: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let root = std.json.Cursor.new(json)
+    match root.field("op")?.as_str()? {
+        "scan" => std.json.encode(scan(data_dirs(root)?, root.str_or("desktop", "")?.split(":")))
+        "icons" => std.json.encode(icons(root.field("home")?.as_str()?, data_dirs(root)?, root.field("theme")?.as_str()?))
+        "theme" => {
+            let home = root.field("home")?.as_str()?
+            let settings = section("$home/.config/gtk-3.0/settings.ini", "[Settings]")
+            let name = settings.lookup("gtk-icon-theme-name") ?? ""
+            std.json.encode(if name.is_empty() { "Adwaita" } else { name })
+        }
+        "launch" => std.json.encode(launch(root.field("entry")?.decode<Application>()?, root.bool_or("gtk", false)?))
+        _ => r#"{"type":"ValueError","error":"Unknown application operation"}"#
+    }
+}
+
+pub fn request(json: str) -> str needs { std.sys.Fs } {
+    handle(json) ?? r#"{"type":"ValueError","error":"Invalid application input"}"#
+}

@@ -1,0 +1,153 @@
+namespace xcast.execution
+
+// The host keeps private snapshots and provider references. Decisions use
+// only the fields needed at each boundary, never a provider's opaque data.
+priv struct Invalid { message: str }
+
+priv fn has(value: std.json.Value, key: str) -> bool {
+    value.get_view(key).is_some()
+}
+
+priv fn text(value: std.json.Value, key: str) -> str {
+    let .Some(field) = value.get_view(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn flag(value: std.json.Value, key: str) -> bool {
+    let .Some(field) = value.get_view(key) else { return false }
+    field.as_bool() ?? false
+}
+
+priv fn start(input: std.json.Value) -> str fails { Invalid } {
+    let target = input.get("target") ?? .Null
+    if has(target, "ref") == has(target, "id") { fail Invalid { message: "Expected target ref or id" } }
+    let key = if has(target, "ref") { "ref" } else { "id" }
+    let value = target.get(key) ?? .Null
+    if value.is_null() || value.as_str_view() == .Some("") { fail Invalid { message: "Invalid target" } }
+    if input.get_view("previous") is .Some(previous) {
+        if previous.get_view(key) != .Some(value) { fail Invalid { message: "Continuation target mismatch" } }
+    }
+    if input.get_view("action") is .Some(action) {
+        if !action.is_str() { fail Invalid { message: "Expected action string" } }
+    }
+    let primary = !has(input, "previous") && text(input, "action").is_empty()
+    "{\"primary\":$primary}"
+}
+
+@derive(std.Json)
+priv struct Dispatch {
+    action: str
+    explicit: bool
+    confirmed: bool
+}
+
+priv fn select_action(input: std.json.Value) -> Dispatch fails { Invalid } {
+    let previous = input.get("previous") ?? .Null
+    if !previous.is_null() {
+        let live = input.get("live") ?? .Null
+        if previous.get_view("id") != live.get_view("id") || previous.get_view("provider") != live.get_view("provider") || !flag(live, "sameIdentity") {
+            fail Invalid { message: "Continuation candidate/provider identity changed" }
+        }
+    }
+    let args = input.get("args") ?? .Null
+    let invalid_args = Invalid { message: "Expected argument strings" }
+    if !args.is_array() { fail invalid_args }
+    for i in 0..args.len() {
+        let arg = args.at_view(i) ?? fail invalid_args
+        if !arg.is_str() { fail invalid_args }
+    }
+    let requested = text(input, "action")
+    let action = if !requested.is_empty() { requested.clone() }
+    else if !previous.is_null() { text(previous, "action") }
+    else {
+        let actions = input.get("actions") ?? .Null
+        let first = actions.at_view(0) ?? fail Invalid { message: "No primary action" }
+        text(first, "id")
+    }
+    if action.is_empty() { fail Invalid { message: "Invalid provider action" } }
+    let confirmed = text(previous, "prompt") == "confirmation" && action == text(previous, "action") && previous.get_view("args") == .Some(args)
+    Dispatch { action, explicit: !requested.is_empty() || flag(previous, "explicit"), confirmed }
+}
+
+priv fn arguments(input: std.json.Cursor) -> str fails { std.json.Bad } {
+    if input.bool_or("generic", false)? { return "{}" }
+    let specs = input.field("specs")?.decode<std.json.Value>()?
+    let values = input.field("args")?.decode<Vec<str>>()?
+    if xcast.arguments.missing_required(values, specs) < 0 { return "{}" }
+    let name = input.str_or("title", "")?
+    let title = if name.is_empty() { "Arguments" } else { name.clone() }
+    "{\"prompt\":{\"kind\":\"arguments\",\"title\":${std.json.encode(title)}}}"
+}
+
+priv fn optional_text(value: std.json.Value, key: str) -> bool {
+    let .Some(field) = value.get_view(key) else { return true }
+    field.is_str()
+}
+
+priv fn validate_toast(toast: std.json.Value) -> () fails { Invalid } {
+    let style = text(toast, "style")
+    if (style != "success" && style != "failure") || !has(toast, "title") || !optional_text(toast, "title") {
+        fail Invalid { message: "Invalid toast" }
+    }
+    let .Some(actions) = toast.get_view("actions") else { return }
+    if !actions.is_array() { fail Invalid { message: "Expected toast actions" } }
+    for i in 0..actions.len() {
+        let invalid = Invalid { message: "Invalid toast action" }
+        let item = actions.at_view(i) ?? fail invalid
+        if !has(item, "title") || !optional_text(item, "title")
+            || (!has(item, "copy") && !has(item, "open"))
+            || !optional_text(item, "copy") || !optional_text(item, "open") { fail invalid }
+    }
+}
+
+// Only a missing provider result may fall through. A malformed response
+// cannot authorize a visit, a prompt, or another invocation.
+priv fn outcome(input: std.json.Value) -> str fails { Invalid } {
+    let .Some(value) = input.get_view("outcome") else {
+        if !flag(input, "explicit") { fail Invalid { message: "Provider did not handle primary action" } }
+        return r#"{"generic":true}"#
+    }
+    if !value.is_object() { fail Invalid { message: "Expected outcome object" } }
+    for key in ["close", "visit", "settings"] {
+        let .Some(field) = value.get_view(key) else { continue }
+        if !field.is_bool() { fail Invalid { message: "Expected outcome boolean: $key" } }
+    }
+    if !optional_text(value, "hud") { fail Invalid { message: "Expected HUD text" } }
+    if value.get_view("push") is .Some(push) {
+        if !push.is_object() { fail Invalid { message: "Expected navigation object" } }
+    }
+    if value.get_view("prompt") is .Some(prompt) {
+        let kind = text(prompt, "kind")
+        if (kind != "arguments" && kind != "confirmation") || !optional_text(prompt, "title") || has(value, "close") || has(value, "visit") {
+            fail Invalid { message: "Invalid prompt outcome" }
+        }
+    }
+    if value.get_view("toast") is .Some(toast) { validate_toast(toast)? }
+    if has(value, "prompt") { return r#"{"prompt":true}"# }
+    if flag(value, "visit") { return r#"{"visit":true}"# }
+    "{}"
+}
+
+priv fn dispatch(input: std.json.Cursor) -> str fails { std.json.Bad, Invalid } {
+    match input.field("op")?.as_str()? {
+        "start" => start(input.decode()?)?
+        "select" => std.json.encode(select_action(input.decode()?)?)
+        "arguments" => arguments(input)?
+        "outcome" => outcome(input.decode()?)?
+        "prompt" => {
+            if input.field("count")?.as_u64()? >= 128 {
+                fail Invalid { message: "Too many pending prompts; cancel unused prompts" }
+            }
+            let n = input.field("sequence")?.as_u64()?
+            "{\"token\":\"execution-$n\"}"
+        }
+        _ => fail Invalid { message: "Unknown execution operation" }
+    }
+}
+
+pub fn request(json: str) -> str {
+    try { dispatch(std.json.Cursor.new(json))? } catch {
+        Invalid { message } => "{\"error\":${std.json.encode(message)}}"
+        std.json.Bad { .. } => r#"{"error":"Invalid execution request"}"#
+    }
+}
