@@ -1,0 +1,82 @@
+namespace launcher_checks
+
+// Only the installer subprocess sees this executable as curl. The branch must
+// be resolved once and every subsequent request must use that exact commit.
+priv fn mock_github() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? return 2
+    if !home.starts_with("/tmp/.xcast-ui.blood-tmp-") || !std.sys.Fs.exists("$home/mock/curl")? { return 2 }
+    let args = std.os.args()
+    let index = args.index_of("--output") ?? return 2
+    let output = args.get_cloned(index + 1) ?? return 2
+    let url = args[args.len() - 1]
+    if std.sys.Fs.exists("$home/mock/broken")? {
+        std.sys.write_text("$home/mock/requested", "yes")?
+    }
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let api = "https://api.github.com/repos/raycast/extensions"
+    let raw = "https://raw.githubusercontent.com/raycast/extensions/$sha/extensions/lichess-org"
+    let command = r##"import { open } from "@raycast/api";
+        export default async function main() { open("https://lichess.org/?any#hook"); }"##
+    let status = "200"
+    let data = if url == "$api/commits/main" { sha.clone() }
+        else if url == "$raw/package.json" {
+            r#"{"name":"lichess-org","title":"Lichess","commands":[{"name":"index","title":"Play Game","mode":"no-view"}],"dependencies":{"@raycast/api":"1"}}"#
+        } else if url == "$api/contents/extensions/lichess-org/src?ref=$sha" {
+            "[{\"name\":\"index.ts\",\"type\":\"file\",\"size\":${command.len()}}]"
+        } else if url == "$raw/src/index.ts" {
+            if std.sys.Fs.exists("$home/mock/broken")? {
+                std.sys.write_text("$home/mock/attempted", "yes")?
+                status = "404"
+            }
+            command
+        } else { return 2 }
+    std.sys.write_text(output, data)?
+    std.sys.Stdio.write_out(status)?
+    0
+}
+
+priv fn check_url_install(bin: str, home: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    std.sys.Fs.make_dir_all("$home/mock")?
+    std.sys.Fs.symlink(std.sys.Process.self_path()?, "$home/mock/curl")?
+    let cmd = std.sys.command(bin)
+    cmd.args = ["plugin", "install", "https://github.com/raycast/extensions/tree/main/extensions/lichess-org"]
+    cmd.env = .Some(["PATH=$home/mock:$path", "HOME=$home", "LANG=C.UTF-8", "TMPDIR=$home",
+        "XDG_CONFIG_HOME=$home/config", "XDG_RUNTIME_DIR=$home"])
+    cmd.timeout_ns = 90_000_000_000
+    let installed = std.sys.Process.run_status(cmd)?
+    if installed.status != .Code(0) { fail Problem { message: "URL installation failed: ${installed.stderr}" } }
+    let search = rpc(bin, "rootSearch.search", r#"{"query":"Play Game"}"#, true)?
+    if search.at(0)?.get("rows")?.at(0)?.get("id")?.as_str() != .Some("native-lichess-org:index") {
+        fail Problem { message: "Running host did not reload the installed command" }
+    }
+    let plugin = "$home/config/x-cast/native/lichess-org.blood-plugin"
+    let before = std.sys.Fs.read(plugin)?
+    std.sys.write_text("$home/mock/broken", "")?
+    let duplicate = std.sys.Process.run_status(cmd)?
+    if duplicate.status == .Code(0) || !duplicate.stderr.contains("--replace") || std.sys.Fs.exists("$home/mock/requested")? {
+        fail Problem { message: "A name collision must be reported before starting a download" }
+    }
+    cmd.args.push("--replace")
+    let updated = std.sys.Process.run_status(cmd)?
+    if updated.status == .Code(0) || !std.sys.Fs.exists("$home/mock/attempted")? || std.sys.Fs.read(plugin)? != before {
+        fail Problem { message: "Failed source download must preserve the installed plugin: ${updated.stderr}" }
+    }
+
+    // Inspect the SDK reply directly. Never launch a browser in the test.
+    let action = std.sys.command(plugin)
+    action.timeout_ns = 3_000_000_000
+    let child = std.sys.spawn_io(action, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    child.write_all("{\"protocol\":1,\"op\":\"perform\",\"id\":\"index\",\"action\":\"run\"}\n") catch {
+        e => { std.sys.IoChild.abort(move child); fail e }
+    }
+    let response = std.sys.IoChild.close(move child)?
+    let reply = std.json.Value.parse(response.stdout)?
+    if response.status != .Code(0) || reply.get("result")?.get("url")?.as_str() != .Some("https://lichess.org/?any#hook") {
+        fail Problem { message: "Installed Lichess command returned the wrong URL" }
+    }
+}
