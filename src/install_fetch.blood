@@ -1,0 +1,95 @@
+namespace xcast
+
+// Keep the HTTP client stateless. Never follow a redirect, load a user curl
+// configuration or use URLs supplied by the repository or directory listing.
+priv fn github_get(url: str, output: str, limit: u64, sha: bool = false)
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let accept = if sha { "application/vnd.github.sha" } else { "application/vnd.github+json" }
+    let cmd = command("curl", ["-q", "--silent", "--show-error", "--globoff", "--proto", "=https",
+        "--max-time", "25", "--connect-timeout", "8", "--max-filesize", "$limit",
+        "--header", "Accept: $accept", "--output", output.clone(), "--write-out", "%{http_code}", "--", url.clone()])
+    cmd.timeout_ns = 30_000_000_000
+    let result = std.sys.Process.run_status(cmd) ?? fail Problem { message: "Cannot run curl for $url" }
+    let status = result.stdout.trim()
+    if status == "403" || status == "429" { fail Problem { message: "GitHub denied access or rate limited $url (HTTP $status)" } }
+    if result.status != .Code(0) { fail Problem { message: "Download failed for $url — ${result.stderr.trim()}" } }
+    if status != "200" { fail Problem { message: "GitHub returned HTTP $status for $url" } }
+    let file = std.sys.Fs.stat(output)?
+    if file.kind != .File || file.len > limit { fail Problem { message: "Invalid or oversized GitHub response for $url" } }
+}
+
+priv fn commit_id(value: str) -> bool {
+    if value.len() != 40 { return false }
+    for i in 0..40 {
+        let c = std.text.ascii_lower(value.byte(i))
+        if !std.text.is_ascii_digit(c) && (c < 'a' || c > 'f') { return false }
+    }
+    true
+}
+
+// Only construct local paths from validated command names and known suffixes.
+// Missing or ambiguous sources are reported by the same converter as local installs.
+priv fn command_sources(manifest: std.json.Value, listing: std.json.Value) -> Vec<str> fails { Problem } {
+    let commands = field(manifest, "commands")
+    if !commands.is_array() || commands.len() == 0 || commands.len() > 256 {
+        fail Problem { message: "Expected 1–256 commands in the extension's package.json" }
+    }
+    if !listing.is_array() || listing.len() >= 1000 { fail Problem { message: "Invalid or incomplete GitHub src directory listing" } }
+    let wanted = Set.new<str>()
+    for row in rows(commands) {
+        let name = text(row, "name")
+        if !identifier(std.text.ascii_lower_str(name)) { continue }
+        for ext in ["js", "jsx", "ts", "tsx"] { let _ = wanted.insert("$name.$ext") }
+    }
+    let files: Vec<str> = []
+    for file in rows(listing) {
+        let name = text(file, "name")
+        if !wanted.contains(name) { continue }
+        if text(file, "type") != "file" || files.contains(name) {
+            fail Problem { message: "Expected one regular file at src/$name" }
+        }
+        if files.len() >= 256 { fail Problem { message: "Too many command source files" } }
+        files.push(name)
+    }
+    files
+}
+
+priv fn fetch_extension(remote: RemoteExtension, dir: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let api = "https://api.github.com/repos/${remote.repo}"
+    let sha = remote.revision.clone()
+    if !commit_id(sha) {
+        github_get("$api/commits/$sha", "$dir/revision", 256, true)?
+        sha = (std.sys.Fs.read_text("$dir/revision") ?? "").trim()
+        if !commit_id(sha) { fail Problem { message: "Invalid GitHub commit response" } }
+    }
+    let folder = if remote.folder.is_empty() { "" } else { "${remote.folder}/" }
+    let raw = "https://raw.githubusercontent.com/${remote.repo}/$sha/$folder"
+    let input = "$dir/input"
+    std.sys.Fs.make_dir_all("$input/src")?
+    github_get("${raw}package.json", "$input/package.json", 1024 * 1024)?
+    let manifest = json(std.sys.Fs.read_text("$input/package.json") ?? "")
+    if !manifest.is_object() { fail Problem { message: "Invalid extension package.json" } }
+    github_get("$api/contents/${folder}src?ref=$sha", "$dir/list", 4 * 1024 * 1024)?
+    let listing = json(std.sys.Fs.read_text("$dir/list") ?? "")
+    let files = command_sources(manifest, listing)?
+    let remaining = 8 * 1024 * 1024u64
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+    for file in files {
+        if remaining == 0 || std.sys.Clock.now() >= deadline { fail Problem { message: "Extension download exceeded its time or size limit" } }
+        let path = "$input/src/$file"
+        github_get("${raw}src/$file", path, std.num.min(remaining, 512 * 1024))?
+        remaining -= std.sys.Fs.stat(path)?.len
+    }
+    sha
+}
+
+test "remote acquisition selects only declared code and rejects unsafe listings" {
+    let manifest = json(r#"{"commands":[{"name":"Play"},{"name":"../escape"}]}"#)
+    let listing = json(r#"[{"name":"Play.ts","type":"file","download_url":"https://other.test/"},{"name":"../escape.js","type":"file"},{"name":"Play.blood","type":"file"},{"name":"unused.js","type":"file"}]"#)
+    assert command_sources(manifest, listing)? == ["Play.ts"]
+    assert (try command_sources(manifest, json(r#"[{"name":"Play.ts","type":"symlink"}]"#))).is_err()
+    assert (try command_sources(manifest, .Null)).is_err()
+    assert commit_id("5a2f945e0a90333efadb897ece2d6c71bebdec82")
+    assert !commit_id("../main") && !commit_id("5a2f945e0a90333efadb897ece2d6c71bebdec8/")
+}

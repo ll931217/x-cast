@@ -1,0 +1,71 @@
+namespace xcast
+
+priv struct RemoteExtension {
+    repo: str
+    revision: str
+    folder: str
+    name: str
+}
+
+// The downloader reconstructs requests from these components. Accept only
+// unescaped URL segments with no query, fragment, path traversal or options.
+priv fn github_segment(part: str) -> bool {
+    if part.is_empty() || part.len() > 255 || part.starts_with("-") ||
+        part.starts_with(".") || part.ends_with(".") || part.contains("..") { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        if !std.text.is_ascii_alpha(c) && !std.text.is_ascii_digit(c) &&
+            c != '-' && c != '_' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn remote_extension(url: str) -> RemoteExtension fails { Problem } {
+    let invalid = Problem { message: "Expected https://github.com/OWNER/REPO or https://github.com/OWNER/REPO/tree/REF/FOLDER with a single-segment ref" }
+    if url.len() > 2048 { fail invalid }
+    let path = std.text.strip_prefix(url, "https://github.com/") ?? fail invalid
+    let parts = (std.text.strip_suffix(path, "/") ?? path).split("/")
+    if parts.len() != 2 && (parts.len() < 4 || parts[2] != "tree") { fail invalid }
+    for part in parts {
+        if !github_segment(part) { fail invalid }
+    }
+    let project = std.text.strip_suffix(parts[1], ".git") ?? parts[1].clone()
+    if !github_segment(project) { fail invalid }
+    let revision = parts.get_cloned(3) ?? "HEAD"
+    if revision.ends_with(".lock") { fail invalid }
+    let folder = if parts.len() > 4 { std.text.join(parts.slice(4, parts.len()), "/") } else { "" }
+    let leaf = if folder.is_empty() { project.clone() } else { parts[parts.len() - 1].clone() }
+    let name = std.text.ascii_lower_str(leaf).replace(".", "-")
+    if !identifier(name) { fail Problem { message: "GitHub extension name exceeds 64 characters" } }
+    RemoteExtension { repo: "${parts[0]}/$project", revision, folder, name }
+}
+
+test "GitHub extension URLs preserve case-sensitive paths and derive local plugin names" {
+    let lichess = remote_extension("https://github.com/raycast/extensions/tree/main/extensions/lichess-org")?
+    assert lichess.repo == "raycast/extensions" && lichess.revision == "main"
+    assert lichess.folder == "extensions/lichess-org" && lichess.name == "lichess-org"
+    let pin = "c27cc657ec6a16f24c8b202bfbd3d9c600fdf632"
+    let vicinae = remote_extension("https://github.com/vicinaehq/extensions/tree/$pin/extensions/gnome-settings/")?
+    assert vicinae.revision == pin && vicinae.name == "gnome-settings"
+    let repo = remote_extension("https://github.com/Owner/My.Plugin.git/")?
+    assert repo.repo == "Owner/My.Plugin" && repo.revision == "HEAD"
+    assert repo.folder.is_empty() && repo.name == "my-plugin"
+    let tag = remote_extension("https://github.com/Owner/Repo/tree/v1.2.3/Tools/Foo_Bar")?
+    assert tag.revision == "v1.2.3" && tag.folder == "Tools/Foo_Bar" && tag.name == "foo_bar"
+    let root = remote_extension("https://github.com/Owner/Repo/tree/develop")?
+    assert root.revision == "develop" && root.folder.is_empty() && root.name == "repo"
+}
+
+test "GitHub installation rejects non-tree links and ambiguous or unsafe path components" {
+    for url in ["http://github.com/a/b", "https://github.com.example/a/b", "https://github.com@other.test/a/b",
+        "https://github.com:443/a/b", "https://github.com/a", "https://github.com//a/b",
+        "https://github.com/a/b/blob/main/file.ts", "https://github.com/a/b/tree"] {
+        assert (try remote_extension(url)).is_err()
+    }
+    for tail in ["/foo", "main//foo", "main/foo//", "main/..", "main/../foo", "main/./foo",
+        "main/%2e%2e/foo", "main/a%2fb", "main/--output", "-flag/tool", "main/hidden\\file",
+        "main/foo?x=1", "main/foo#ref", "bad ref/item", "main/pkg\nname", "main/{a,b}", "main/.git",
+        "main/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"] {
+        assert (try remote_extension("https://github.com/a/b/tree/$tail")).is_err()
+    }
+}
