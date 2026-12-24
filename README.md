@@ -8,6 +8,40 @@ launches and the queries that led to them.
 
 ![x-cast showing numbered application results with Firefox selected](docs/screenshots/hero.png)
 
+## Install from GitHub
+
+On x86-64 Linux with AVX2 and a working Vulkan driver, run this as your
+desktop user. The [installer](install.sh) builds the latest `main` and downloads
+a checksum-verified private copy of Blood for x-cast and its plugins.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | bash
+```
+
+Open the launcher with `~/.local/bin/x-cast show`. Use `~/.local/bin/x-cast`
+where the source checkout examples below use `bin/x-cast`.
+
+For a fresh i3 setup on Arch, Debian or Ubuntu, use the following command
+instead. It requests system packages through `sudo`, backs up the i3 config
+and binds **Mod+d**. Reload i3 with **Mod+Shift+c**.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | bash -s -- --deps --i3
+```
+
+- Omit `--i3` to leave shortcuts alone. Omit `--deps` if the
+  [build dependencies](#build-and-run) and `pkg-config` are already installed.
+  Your distribution must provide Clang 19 or newer.
+- Add `--plugin https://github.com/raycast/extensions/tree/main/extensions/lichess-org`
+  after `bash -s --` to install [Lichess](#install-an-extension-from-github) too.
+- If `~/.local/bin/x-cast` links to a development checkout, add `--replace-link`
+  to switch to the installer. The checkout stays intact.
+
+Rerun the installer to update. It reuses unchanged builds, keeps previous
+versions under `~/.local/opt/x-cast/` and switches the link after the new
+executable passes a startup check. Run `~/.local/bin/x-cast quit` after an
+update so the next launch starts the new version.
+
 ## Build and run
 
 The build targets x86-64 Linux. Use Blood 0.0.22, GNU Make, Clang 19 or
