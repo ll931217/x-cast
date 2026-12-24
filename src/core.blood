@@ -2,7 +2,7 @@ namespace xcast
 
 // One request and one JSON reply per line. The host owns the pipe, so no
 // additional public socket or user credentials are needed.
-priv fn answer(line: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+priv fn answer(line: str, mut catalog: xcast.root.Catalog) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     let parts = std.text.split_once(line, " ") ?? return "null"
     let json = parts.after
     match parts.before {
@@ -14,7 +14,7 @@ priv fn answer(line: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
         "windows" => xcast.windows.request(json)
         "emoji" => xcast.emoji.request(json)
         "scripts" => xcast.scripts.request(json)?
-        "root" => xcast.root.request(json)
+        "root" => xcast.root.dispatch(json, mut catalog)
         "builtins" => xcast.builtins.request(json)
         "arguments" => xcast.arguments.request(json)
         "keys" => xcast.keys.request(json)
@@ -32,6 +32,7 @@ priv fn answer(line: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
 }
 
 priv fn core() -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, Problem } {
+    let catalog = xcast.root.Catalog {}
     let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 67108864 })
     loop {
         let line = reader.next_line() catch {
@@ -39,7 +40,7 @@ priv fn core() -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError
             e => fail e
         }
         let .Some(request) = line else { return 0 }
-        let reply = answer(request) ?? r#"{"error":"invalid core request"}"#
+        let reply = answer(request, mut catalog) ?? r#"{"error":"invalid core request"}"#
         std.sys.Stdio.write_out("$reply\n")?
     }
 }

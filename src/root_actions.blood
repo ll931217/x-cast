@@ -94,10 +94,10 @@ priv struct Filter {
     title: str
 }
 
-priv fn filters(input: std.json.Value) -> Vec<Filter> {
+priv fn filters(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Filter> {
     let seen: Set<str> = Set.new()
     let labels: Vec<str> = []
-    for candidate in rows(input, "candidates") {
+    for candidate in candidates {
         let label = text(candidate, "typeLabel")
         if !label.is_empty() && seen.insert(label.clone()) {
             labels.push(label)

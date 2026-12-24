@@ -112,7 +112,7 @@ priv fn ranked(pool: Vec<std.json.Value>, query: str, options: std.json.Value, l
     result
 }
 
-priv fn search(input: std.json.Value) -> Vec<Section> {
+priv fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Section> {
     let query = text(input, "query").trim()
     let filter = text(input, "filter")
     let commands = index_by_id(input, "commands")
@@ -127,12 +127,15 @@ priv fn search(input: std.json.Value) -> Vec<Section> {
     let pool: Vec<std.json.Value> = []
     let favorites: Vec<std.json.Value> = []
     let taken: Set<str> = Set.new()
-    for candidate in rows(input, "candidates") {
+    for candidate in candidates {
         if !matches(candidate, filter) { continue }
         let id = text(candidate, "id")
         let settings = commands.get(id) ?? std.json.Value.Null
         if field(settings, "enabled").as_bool() == .Some(false) { continue }
-        if !query.is_empty() && text(field(candidate, "rootSearch"), "when") == "empty" { continue }
+        let visibility = text(field(candidate, "rootSearch"), "when")
+        if !query.is_empty() && visibility == "empty" { continue }
+        // Only a favorite or a previous visit can surface a search-only row here.
+        if query.is_empty() && visibility == "searching" && !history.contains(id) && order(settings).is_none() { continue }
         let row = decorate(candidate, settings, history.get(id) ?? .Null, now.as_f64())
         if query.is_empty() && order(row).is_some() {
             let _ = taken.insert(id)
@@ -168,12 +171,33 @@ priv fn search(input: std.json.Value) -> Vec<Section> {
     groups
 }
 
+// One catalog per host process, replaced atomically whenever providers change.
+pub struct Catalog {
+    revision: str = ""
+    candidates: Vec<std.json.Value> = []
+}
+
 /// The provider has already resolved answers, fallbacks and owned actions.
 /// Return the backend's plain JSON rows, without exposing ranker internals.
-pub fn request(json: str) -> str {
+pub fn dispatch(json: str, mut catalog: Catalog) -> str {
     let input = std.json.Value.parse(json) ?? std.json.Value.Null
-    match text(input, "op") {
-        "search" => std.json.encode(search(input)),
+    let revision = text(input, "revision")
+    let op = text(input, "op")
+    if !revision.is_empty() {
+        if input.get_view("candidates") is .Some {
+            catalog = Catalog { revision, candidates: rows(input, "candidates") }
+        } else if revision != catalog.revision {
+            return r#"{"reload":true}"#
+        }
+        return respond(op, input, catalog.candidates)
+    }
+    respond(op, input, rows(input, "candidates"))
+}
+
+priv fn respond(op: str, input: std.json.Value, candidates: Vec<std.json.Value>) -> str {
+    match op {
+        "index" => "true",
+        "search" => std.json.encode(search(input, candidates)),
         "actions" => std.json.encode(actions(field(input, "candidate"), rows(input, "own"))),
         "decorate" => {
             let candidate = field(input, "candidate")
@@ -181,7 +205,7 @@ pub fn request(json: str) -> str {
             decorate(candidate, field(field(input, "commands"), id), field(field(input, "frecency"), id), field(input, "nowMs").as_f64()).encode()
         },
         "reorder" => reorder(field(input, "commands"), text(input, "id"), text(input, "action")).encode(),
-        "filters" => std.json.encode(filters(input)),
+        "filters" => std.json.encode(filters(input, candidates)),
         _ => "null",
     }
 }

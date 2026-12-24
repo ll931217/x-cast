@@ -1,5 +1,20 @@
 namespace xcast.root
 
+priv fn request(json: str) -> str {
+    let catalog = Catalog {}
+    dispatch(json, mut catalog)
+}
+
+test "catalog refresh and process restart never serve stale rows" {
+    let catalog = Catalog {}
+    let query = r#"{"op":"search","revision":"1"}"#
+    assert dispatch(query, mut catalog) == r#"{"reload":true}"#
+    assert dispatch(r#"{"op":"index","revision":"1","candidates":[{"id":"first","title":"One"}]}"#, mut catalog) == "true"
+    assert dispatch(query, mut catalog).contains("first")
+    assert dispatch(r#"{"op":"search","revision":"2","candidates":[]}"#, mut catalog) == "[]"
+    assert dispatch(query, mut catalog) == r#"{"reload":true}"#
+}
+
 test "root empty requests" {
     assert request(r#"{"op":"search"}"#) == "[]"
     assert request(r#"{"op":"actions"}"#) == "[]"
