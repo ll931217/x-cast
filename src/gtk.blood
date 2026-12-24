@@ -1,0 +1,97 @@
+namespace xcast.ui
+
+@derive(Copy)
+@repr(C)
+priv struct Word { value: u32 = 0 }
+
+pub extern service Gtk {
+    fn name(s: std.ffi.CStr) = "g_set_prgname"
+    fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
+    fn pending() -> i32 = "gtk_events_pending"
+    fn iterate(block: i32) -> i32 = "gtk_main_iteration_do"
+    fn window(kind: i32) -> u64 = "gtk_window_new"
+    fn title(w: u64, s: std.ffi.CStr) = "gtk_window_set_title"
+    fn wm(w: u64, instance: std.ffi.CStr, class_name: std.ffi.CStr) = "gtk_window_set_wmclass"
+    fn decorated(w: u64, value: i32) = "gtk_window_set_decorated"
+    fn above(w: u64, value: i32) = "gtk_window_set_keep_above"
+    fn taskbar(w: u64, value: i32) = "gtk_window_set_skip_taskbar_hint"
+    fn position(w: u64, mode: i32) = "gtk_window_set_position"
+    fn resizable(w: u64, value: i32) = "gtk_window_set_resizable"
+    fn active(w: u64) -> i32 = "gtk_window_is_active"
+    fn present(w: u64) = "gtk_window_present"
+    fn focus(w: u64) = "gtk_widget_grab_focus"
+    fn show(w: u64) = "gtk_widget_show_all"
+    fn hide(w: u64) = "gtk_widget_hide"
+    fn visible(w: u64) -> i32 = "gtk_widget_get_visible"
+    fn size(w: u64, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn id(w: u64, name: std.ffi.CStr) = "gtk_widget_set_name"
+    fn container(direction: i32, gap: i32) -> u64 = "gtk_box_new"
+    fn add(parent: u64, child: u64) = "gtk_container_add"
+    fn pack(parent: u64, child: u64, expand: i32, fill: i32, padding: u32) = "gtk_box_pack_start"
+    fn entry() -> u64 = "gtk_entry_new"
+    fn mask(w: u64, visible: i32) = "gtk_entry_set_visibility"
+    fn hint(w: u64, text: std.ffi.CStr) = "gtk_entry_set_placeholder_text"
+    fn set(w: u64, text: std.ffi.CStr) = "gtk_entry_set_text"
+    fn end(w: u64, pos: i32) = "gtk_editable_set_position"
+    fn get(w: u64) -> std.ffi.CStr = "gtk_entry_get_text"
+    fn list() -> u64 = "gtk_list_box_new"
+    fn row() -> u64 = "gtk_list_box_row_new"
+    fn select(w: u64, row: u64) = "gtk_list_box_select_row"
+    fn index(row: u64) -> i32 = "gtk_list_box_row_get_index"
+    fn label(text: std.ffi.CStr) -> u64 = "gtk_label_new"
+    fn text(w: u64, text: std.ffi.CStr) = "gtk_label_set_text"
+    fn align(w: u64, x: f32) = "gtk_label_set_xalign"
+    fn ellipsis(w: u64, kind: i32) = "gtk_label_set_ellipsize"
+    fn image() -> u64 = "gtk_image_new"
+    fn icon(w: u64, name: std.ffi.CStr, size: i32) = "gtk_image_set_from_icon_name"
+    fn screen() -> u64 = "gdk_screen_get_default"
+    fn css() -> u64 = "gtk_css_provider_new"
+    fn load(w: u64, data: std.ffi.CStr, len: i64, error: u64) -> i32 = "gtk_css_provider_load_from_data"
+    fn style(screen: u64, css: u64, priority: u32) = "gtk_style_context_add_provider_for_screen"
+    fn atom(name: std.ffi.CStr) -> u64 = "gdk_atom_intern_static_string"
+    fn clipboard(atom: u64) -> u64 = "gtk_clipboard_get"
+    fn copy(c: u64, text: std.ffi.CStr, len: i32) = "gtk_clipboard_set_text"
+    fn queue() -> u64 = "g_queue_new"
+    fn push(q: u64, item: u64) = "g_queue_push_tail"
+    fn pop(q: u64) -> u64 = "g_queue_pop_head"
+    fn connect(w: u64, signal: std.ffi.CStr, cb: u64, data: u64, destroy: u64, flags: i32) -> u64 = "g_signal_connect_data"
+    fn key(event: u64, mut key: Word) -> i32 = "gdk_event_get_keyval"
+    fn mods(event: u64, mut mods: Word) -> i32 = "gdk_event_get_state"
+    @c_symbol("xcast_key")
+    fn key_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("xcast_hide")
+    fn hide_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("xcast_click")
+    fn click_cb() -> std.ffi.CFn<fn(u64, u64, u64)>
+}
+
+// Callbacks only enqueue input. All launcher state belongs to the main loop.
+@c_fn("xcast_key")
+pub fn enqueue_key(_widget: u64, event: u64, queue: u64) -> i32 needs { Gtk } {
+    let k = Word {}
+    let m = Word {}
+    let _ = Gtk.key(event, mut k)
+    let _ = Gtk.mods(event, mut m)
+    let key = k.value.to_u64()
+    let mods = m.value.to_u64() & 13
+    let accept = match key {
+        65293 | 65421 | 65307 | 65362 | 65364 | 65365 | 65366 | 65289 | 65056 => true
+        49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 107 | 75 | 110 | 112 | 44 | 70 => (mods & 4) != 0
+        68 => mods == 9
+        _ => false
+    }
+    if !accept { return 0 }
+    Gtk.push(queue, key + mods * 65536)
+    1
+}
+
+@c_fn("xcast_hide")
+pub fn enqueue_hide(_widget: u64, _event: u64, queue: u64) -> i32 needs { Gtk } {
+    Gtk.push(queue, 1000000)
+    1
+}
+
+@c_fn("xcast_click")
+pub fn enqueue_click(_widget: u64, row: u64, queue: u64) needs { Gtk } {
+    Gtk.push(queue, 1000100 + Gtk.index(row).to_u64())
+}
