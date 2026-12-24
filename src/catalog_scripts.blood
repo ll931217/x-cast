@@ -1,0 +1,146 @@
+namespace xcast.catalog
+
+// Pass arguments through a private pipe. The worker owns the timeout and
+// notification so long-running script commands never block the launcher.
+priv fn spawn(cmd: std.sys.Command, payload: str) -> bool needs { std.sys.Process } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: if payload.is_empty() { .Null } else { .Pipe }
+        stdout: .Null, stderr: .Null, detached: true
+        own_group: false, reset_sigpipe: true
+    }) ?? return false
+    if !payload.is_empty() {
+        child.write_all("$payload\n") catch {
+            std.sys.IoError { .. } => {
+                std.sys.IoChild.abort(move child)
+                return false
+            }
+        }
+    }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => {
+            let std.sys.IoDetachError { child: handle, .. } = move e
+            std.sys.IoChild.abort(move handle)
+            false
+        }
+    }
+}
+
+priv fn script_at(path: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    if path.contains(".template.") || std.sys.which(path, .AllowScripts).is_none() { return .Null }
+    let bytes = std.sys.Fs.read_regular_bounded(path, 2 * 1024 * 1024) ?? return .Null
+    let contents = bytes.to_str() ?? return .Null
+    let input = "{\"op\":\"parse\",\"path\":${std.json.encode(path)},\"text\":${std.json.encode(contents)}}"
+    parse(xcast.scripts.request(input) ?? "null")
+}
+
+priv fn start_script(script: std.json.Value, args: std.json.Value, inline: bool) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? return false)
+    cmd.args = ["script-worker"]
+    cmd.timeout_ns = 2_000_000_000
+    spawn(cmd, "{\"script\":${script.encode()},\"args\":${args.encode()},\"inline\":$inline}")
+}
+
+priv fn cache_path(script: std.json.Value) -> str needs { std.sys.Env } {
+    let home = env("HOME", "")
+    let base = env("XDG_CACHE_HOME", "$home/.cache")
+    let key = std.hash.fnv1a(script.encode())
+    "$base/x-cast/inline/$key"
+}
+
+priv fn due(script: std.json.Value, cache: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let interval = field(script, "refresh").as_i64() ?? return false
+    let stat = std.sys.Fs.stat(cache) ?? return true
+    let now = std.sys.Clock.wall().ns
+    now < stat.modified.ns || (now - stat.modified.ns) / 1_000_000_000 >= interval
+}
+
+priv fn scripts(prefs: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let dirs = std.json.decode<Vec<str>>(field(prefs, "directories").encode()) ?? []
+    if dirs.is_empty() {
+        let home = env("HOME", "")
+        let base = env("XDG_CONFIG_HOME", "$home/.config")
+        let config = env("X_CAST_CONFIG_DIR", "$base/x-cast")
+        dirs.push("$config/script-commands")
+    }
+    let found: Vec<std.json.Value> = []
+    let output = std.json.object()
+    let visited = Set.new<str>()
+    for item in dirs {
+        let dir = expand_home(item)
+        if dir.is_empty() { continue }
+        std.sys.Fs.make_dir_all(dir) ?? continue
+        let directory = std.sys.Fs.resolve(dir) ?? continue
+        if !visited.insert(directory.clone()) { continue }
+        let files = std.sys.Fs.list(directory) ?? continue
+        for file in files {
+            if file.kind != .File { continue }
+            let path = std.path.join(directory, file.name)
+            let script = script_at(path)
+            if script.is_null() { continue }
+            if text(script, "mode") == "inline" && field(script, "confirm").as_bool() != .Some(true) {
+                let cache = cache_path(script)
+                if due(script, cache) { let _ = start_script(script, parse("[]"), true) }
+                if (try std.sys.Fs.read_regular_bounded(cache, 65536)) is .Ok(bytes) {
+                    output.push(path, .Str(bytes.to_str() ?? ""))
+                }
+            }
+            found.push(move script)
+        }
+    }
+    let input = "{\"op\":\"candidates\",\"scripts\":${std.json.encode(found)},\"output\":${output.finish().encode()}}"
+    rows(xcast.scripts.request(input) ?? "[]")
+}
+
+priv fn run_script(script: std.json.Value, args: Vec<str>, mut success: bool) -> str needs { std.sys.Process } {
+    let path = text(script, "path")
+    let title = text(script, "title")
+    let cmd = std.sys.command(path)
+    cmd.args = args.clone()
+    let cwd = text(script, "cwd")
+    cmd.cwd = if cwd.starts_with("/") { cwd } else { std.path.join(std.path.parent(path) ?? ".", cwd) }
+    cmd.timeout_ns = 120_000_000_000
+    let done = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return "$title timed out after 120s"
+        std.sys.IoError { .. } => return "Could not run $title"
+    }
+    success = done.status == .Code(0)
+    let code = match done.status { .Code(value) => value, _ => 1u8 }
+    let input = "{\"op\":\"result\",\"code\":$code,\"title\":${std.json.encode(title)},\"stdout\":${std.json.encode(done.stdout)},\"stderr\":${std.json.encode(done.stderr)}}"
+    std.json.decode<str>(xcast.scripts.request(input) ?? "null") ?? "Could not read $title output"
+}
+
+pub fn worker() needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 8388608 })
+    let input = reader.next_line() ?? return
+    let line = input ?? return
+    let payload = parse(line)
+    let script = field(payload, "script")
+    let path = text(script, "path")
+    if path.is_empty() || script != script_at(path) { return }
+    let success = false
+    if field(payload, "inline").as_bool() == .Some(true) {
+        if text(script, "mode") != "inline" || field(script, "confirm").as_bool() != .Some(false) { return }
+        let cache = cache_path(script)
+        std.sys.Fs.make_dir_all(std.path.parent(cache) ?? return) ?? return
+        try {
+            std.sys.Fs.with_lock("$cache.lock", .ExclusiveNonBlocking) {
+                if due(script, cache) { std.sys.write_text(cache, run_script(script, [], mut success))? }
+            }?
+        } catch { std.sys.IoError { .. } => return }
+    } else {
+        let args = std.json.decode<Vec<str>>(field(payload, "args").encode()) ?? return
+        let message = run_script(script, args, mut success)
+        let title = if success { "x-cast" } else { "x-cast script failed" }
+        let _ = capture("notify-send", ["--", title, message])
+    }
+}
+
+priv fn script_action(id: str, script: std.json.Value, args: Vec<str>, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if id != text(script, "path") || script_at(id) != script { return failure("Script changed; search again") }
+    let input = "{\"op\":\"perform\",\"action\":\"run\",\"script\":${script.encode()},\"values\":${std.json.encode(args)},\"confirmed\":$confirmed}"
+    let result = parse(xcast.scripts.request(input) ?? "null")
+    let .Some(values) = result.get_view("args") else { return result }
+    if !start_script(script, values, false) { return failure("Could not start script") }
+    parse(r#"{"close":true,"visit":true}"#)
+}

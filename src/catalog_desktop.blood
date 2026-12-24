@@ -1,0 +1,126 @@
+namespace xcast.catalog
+
+priv fn expand_home(path: str) -> str needs { std.sys.Env } {
+    if path == "~" { return env("HOME", "") }
+    if path.starts_with("~/") {
+        let tail = path[2..path.len()].clone()
+        return std.path.join(env("HOME", ""), tail)
+    }
+    path.clone()
+}
+
+priv fn safe_path(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") { return false }
+    let parent = path.clone()
+    loop {
+        let stat = std.sys.Fs.stat(parent) ?? return false
+        if stat.kind != (if parent == path { kind } else { std.sys.FileKind.Dir }) { return false }
+        if parent == "/" { break }
+        parent = std.path.parent(parent) ?? return false
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Entry { name: str, directory: bool }
+
+priv fn index_files(mut out: Vec<std.json.Value>, prefs: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let config = parse(xcast.files.request("{\"op\":\"config\",\"settings\":${prefs.encode()}}"))
+    let roots = std.json.decode<Vec<str>>(field(config, "roots").encode()) ?? return
+    let excludes = field(config, "excludes").encode()
+    let hidden = field(config, "include_hidden").encode()
+    let limit = field(config, "max_files").as_u64() ?? return
+    let remaining = field(config, "max_entries").as_u64() ?? return
+    let started = std.sys.Clock.now()
+    let visited = Set.new<str>()
+    let count: u64 = 0
+    for root in roots {
+        let base = std.path.normalize(expand_home(root))
+        if !safe_path(base, .Dir) { continue }
+        let pending: Vec<str> = [base.clone()]
+        while !pending.is_empty() {
+            let directory = pending.pop() ?? break
+            if !visited.insert(directory.clone()) { continue }
+            if remaining == 0 || std.sys.Clock.now() - started >= 10_000_000_000 { return }
+            let entries = std.sys.Fs.list(directory) ?? continue
+            let batch: Vec<Entry> = []
+            for i in 0..entries.len() {
+                remaining -= 1
+                let entry = entries[i]
+                if entry.kind == .Dir || entry.kind == .File {
+                    batch.push(Entry { name: entry.name.clone(), directory: entry.kind == .Dir })
+                }
+                if batch.len() < 128 && remaining > 0 && i + 1 < entries.len() { continue }
+                let payload = "{\"base\":${std.json.encode(base)},\"directory\":${std.json.encode(directory)},\"entries\":${std.json.encode(batch)},\"excludes\":$excludes,\"hidden\":$hidden}"
+                let result = parse(xcast.files.request("{\"op\":\"batch\",\"batch\":$payload}"))
+                let dirs = std.json.decode<Vec<str>>(field(result, "directories").encode()) ?? []
+                for dir in dirs { pending.push(dir.clone()) }
+                let matched = rows(field(result, "rows").encode())
+                while count + matched.len() > limit { let _ = matched.pop() ?? break }
+                count += matched.len()
+                plugin(mut out, "file-search", matched)
+                batch.clear()
+                if count == limit || remaining == 0 || std.sys.Clock.now() - started >= 10_000_000_000 { return }
+            }
+        }
+    }
+}
+
+priv fn file_action(id: str, data: std.json.Value, action: str) -> std.json.Value needs { std.sys.Fs } {
+    if !safe_path(id, .File) { return failure("File index changed; search again") }
+    let input = "{\"op\":\"perform\",\"path\":${std.json.encode(id)},\"action\":${std.json.encode(action)},\"data\":${data.encode()}}"
+    let result = parse(xcast.files.request(input))
+    if field(result, "close").as_bool() != .Some(true) { return result }
+    let effect = augment(result)
+    if action == "copy" { effect.push("copy", .Str(id.clone())) } else { effect.push("url", field(result, "uri")) }
+    effect.finish()
+}
+
+priv fn capture(program: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 2_000_000_000
+    let done = std.sys.Process.run_status(cmd) ?? return .None
+    if done.status != .Code(0) { return .None }
+    .Some(done.stdout)
+}
+
+priv fn flatten(tree: std.json.Value, parent: u64, mut nodes: Vec<std.json.Value>) {
+    if nodes.len() >= 20_000 || !tree.is_object() { return }
+    let item = std.json.object()
+    item.push("parent", std.json.Value.from_u64(parent))
+    for key in ["type", "name", "window", "id", "window_properties", "app_id"] {
+        if tree.get_view(key) is .Some(value) { item.push(key, value) }
+    }
+    nodes.push(item.finish())
+    let index = nodes.len()
+    for key in ["floating_nodes", "nodes"] {
+        let .Some(children) = tree.get_view(key) else { continue }
+        for i in 0..children.len() {
+            let .Some(child) = children.at_view(i) else { continue }
+            flatten(child, index, mut nodes)
+        }
+    }
+}
+
+priv fn windows() -> Vec<std.json.Value> needs { std.sys.Process } {
+    let tree = capture("i3-msg", ["-t", "get_tree"]) ?? return []
+    let workspaces = capture("i3-msg", ["-t", "get_workspaces"]) ?? return []
+    let nodes: Vec<std.json.Value> = []
+    flatten(parse(tree), 0, mut nodes)
+    rows(xcast.windows.request("{\"op\":\"snapshot\",\"nodes\":${std.json.encode(nodes)},\"workspaces\":$workspaces}"))
+}
+
+priv fn focus(id: str, data: std.json.Value) -> std.json.Value needs { std.sys.Process } {
+    let targets = std.json.object()
+    for row in windows() { targets.push(text(row, "id"), field(row, "data")) }
+    let input = "{\"op\":\"perform\",\"action\":\"focus\",\"enabled\":true,\"id\":${std.json.encode(id)},\"data\":${data.encode()},\"targets\":${targets.finish().encode()}}"
+    let result = parse(xcast.windows.request(input))
+    let command = text(result, "command")
+    if command.is_empty() { return result }
+    let status = capture("i3-msg", [command]) ?? "[]"
+    if xcast.windows.request("{\"op\":\"succeeded\",\"results\":$status}") != "true" {
+        return failure("Could not switch i3 target; it may have closed")
+    }
+    result
+}

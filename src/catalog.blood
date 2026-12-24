@@ -1,0 +1,139 @@
+namespace xcast.catalog
+
+priv fn parse(json: str) -> std.json.Value { std.json.Value.parse(json) ?? .Null }
+priv fn rows(json: str) -> Vec<std.json.Value> { std.json.decode<Vec<std.json.Value>>(json) ?? [] }
+priv fn field(row: std.json.Value, key: str) -> std.json.Value { row.get(key) ?? .Null }
+priv fn text(row: std.json.Value, key: str) -> str {
+    let .Some(v) = row.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn env(key: str, fallback: str) -> str needs { std.sys.Env } {
+    let value = std.sys.Env.var(key) ?? ""
+    if value.is_empty() { fallback.clone() } else { value }
+}
+
+priv fn settings(config: std.json.Value, provider: str) -> std.json.Value {
+    let .Some(plugins) = config.get_view("plugins") else { return .Null }
+    field(plugins, provider)
+}
+
+priv fn enabled(config: std.json.Value, provider: str) -> bool {
+    field(settings(config, provider), "enabled").as_bool() != .Some(false)
+}
+
+priv fn augment(row: std.json.Value) -> std.json.ObjectBuilder {
+    let result = std.json.object()
+    if row is .Object { keys, values } {
+        for i in 0..keys.len() { result.push(keys.get(i), values.get(i)) }
+    }
+    result
+}
+
+priv fn add(mut out: Vec<std.json.Value>, provider: str, source: Vec<std.json.Value>) {
+    for row in source {
+        let result = augment(row)
+        result.push("provider", .Str(provider.clone()))
+        if provider == "web-search" { result.push("fallback", .Bool(true)) }
+        if provider == "calculator" { result.push("answer", .Bool(true)) }
+        out.push(result.finish())
+    }
+}
+
+// The plugin adapter normalizes argument metadata. Chunk large catalogs so
+// file indexing never needs a second full serialized copy of all candidates.
+priv fn plugin(mut out: Vec<std.json.Value>, provider: str, source: Vec<std.json.Value>) {
+    let batch: Vec<std.json.Value> = []
+    for i in 0..source.len() {
+        let row = augment(source[i])
+        row.push("index", std.json.Value.from_u64(i))
+        batch.push(row.finish())
+        if batch.len() == 128 || i + 1 == source.len() {
+            let payload = "{\"op\":\"candidates\",\"provider\":${std.json.encode(provider)},\"rows\":${std.json.encode(batch)}}"
+            add(mut out, provider, rows(xcast.plugin_api.request(payload) ?? "[]"))
+            batch.clear()
+        }
+    }
+}
+
+priv fn app_entries() -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    let input = std.json.object()
+    input.push("op", .Str("scan"))
+    input.push("home", .Str(env("HOME", "")))
+    input.push("data_home", .Str(env("XDG_DATA_HOME", "")))
+    input.push("data_dirs", .Str(env("XDG_DATA_DIRS", "")))
+    input.push("desktop", .Str(env("XDG_CURRENT_DESKTOP", "")))
+    field(parse(xcast.apps.request(input.finish().encode())), "entries")
+}
+
+priv fn emoji() -> Vec<std.json.Value> needs { std.sys.Fs } {
+    for path in ["/usr/share/unicode/emoji/emoji-test.txt", "/usr/share/unicode/emoji-test.txt", "/usr/share/rofi-emoji/all_emojis.txt"] {
+        let bytes = std.sys.Fs.read_regular_bounded(path, 8 * 1024 * 1024) ?? continue
+        let contents = bytes.to_str() ?? continue
+        let unicode = path.ends_with("emoji-test.txt")
+        let data = rows(xcast.emoji.request("{\"op\":\"parse\",\"text\":${std.json.encode(contents)},\"unicode\":$unicode}"))
+        if !data.is_empty() { return data }
+    }
+    rows(xcast.emoji.request(r#"{"op":"fallback"}"#))
+}
+
+pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let out: Vec<std.json.Value> = []
+    if enabled(config, "script-commands") {
+        plugin(mut out, "script-commands", scripts(settings(config, "script-commands")))
+    }
+    if enabled(config, "i3-windows") && env("XDG_SESSION_TYPE", "") != "wayland" {
+        plugin(mut out, "i3-windows", windows())
+    }
+    out
+}
+
+pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let out: Vec<std.json.Value> = []
+    if enabled(config, "apps") {
+        let entries = app_entries()
+        add(mut out, "apps", rows(xcast.builtins.request("{\"op\":\"applications\",\"entries\":${entries.encode()}}")))
+    }
+    add(mut out, "x-cast", rows(xcast.builtins.request(r#"{"op":"settings"}"#)))
+    for provider in ["quicklinks", "snippets"] {
+        if !enabled(config, provider) { continue }
+        let entries = field(settings(config, provider), "entries")
+        if !entries.is_array() { continue }
+        let input = "{\"op\":\"candidates\",\"entries\":${entries.encode()}}"
+        let data = if provider == "quicklinks" { xcast.quicklinks.request(input) } else { xcast.snippets.request(input) }
+        plugin(mut out, provider, rows(data))
+    }
+    for row in refresh(config) { out.push(row.clone()) }
+    index_files(mut out, settings(config, "file-search"))
+    if enabled(config, "emoji-picker") { plugin(mut out, "emoji-picker", emoji()) }
+    out
+}
+
+pub fn fallbacks(query: str, config: std.json.Value) -> Vec<std.json.Value> {
+    if query.trim().is_empty() || !enabled(config, "web-search") { return [] }
+    let input = std.json.object()
+    input.push("op", .Str("fallbacks"))
+    input.push("query", .Str(query.clone()))
+    let engines = field(config, "fallbacks")
+    if engines.is_array() { input.push("engines", engines) }
+    let out: Vec<std.json.Value> = []
+    add(mut out, "web-search", rows(xcast.builtins.request(input.finish().encode())))
+    out
+}
+
+pub fn actions(candidate: std.json.Value) -> Vec<std.json.Value> {
+    let op = r#"{"op":"actions"}"#
+    rows(match text(candidate, "provider") {
+        "apps" => xcast.builtins.request(r#"{"op":"appActions"}"#)
+        "x-cast" => xcast.builtins.request(r#"{"op":"settingsActions"}"#)
+        "web-search" => xcast.builtins.request("{\"op\":\"webActions\",\"title\":${field(candidate, "title").encode()}}")
+        "script-commands" => xcast.scripts.request(op) ?? "[]"
+        "i3-windows" => xcast.windows.request(op)
+        "file-search" => xcast.files.request(op)
+        "emoji-picker" => xcast.emoji.request(op)
+        "quicklinks" => r#"[{"id":"open","title":"Open Quicklink"},{"id":"copy","title":"Copy URL"}]"#
+        "snippets" => r#"[{"id":"copy","title":"Copy Snippet"}]"#
+        "calculator" => r#"[{"id":"copy","title":"Copy Answer"},{"id":"copy-equation","title":"Copy Expression and Answer"}]"#
+        _ => "[]"
+    })
+}
