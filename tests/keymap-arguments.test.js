@@ -77,8 +77,8 @@ test("missingRequired points at the first empty required pill", () => {
 test("type filters list All then each type once", () => {
   const cs = [{ typeLabel: "Script" }, { typeLabel: "Application" }, { typeLabel: "Script" }]
   assert.deepStrictEqual(RootSearch.typeFilters(cs).map(f => f.title), ["All", "Application", "Script"])
-  assert.strictEqual(RootSearch.filterByType(cs, "Script").length, 2)
-  assert.strictEqual(RootSearch.filterByType(cs, "").length, 3)
+  assert.strictEqual(RootSearch.rootSections(cs, "", {}, "Script").flatMap(s => s.rows).length, 2)
+  assert.strictEqual(RootSearch.rootSections(cs, "", {}, "").flatMap(s => s.rows).length, 3)
 })
 
 test("a provider's own filters pick candidates by provider and category", () => {
@@ -89,7 +89,7 @@ test("a provider's own filters pick candidates by provider and category", () => 
   ]
   const extra = [{ id: "@script-commands:Demo", title: "Demo" }]
   assert.deepStrictEqual(RootSearch.typeFilters(cs, extra).map(f => f.id), ["", "Application", "Script", "@script-commands:Demo"])
-  assert.strictEqual(RootSearch.filterByType(cs, "@script-commands:Demo").length, 1)
+  assert.strictEqual(RootSearch.rootSections(cs, "", {}, "@script-commands:Demo").flatMap(s => s.rows).length, 1)
 })
 
 test("settings provider asks the UI to open the settings window", () => {
@@ -110,19 +110,15 @@ test("every settings field is a real general setting whose options match its def
 })
 
 test("answers come first in a query's sections, without a title, and have only their own actions", () => {
-  const Ranker = require("../plugin/core/Ranker.js")
-  const Frecency = require("../plugin/core/Frecency.js")
   const answer = { id: "calc:answer", title: "4", answer: true }
-  const sections = RootSearch.rootSections([], "2+2", { nowMs: 0, answers: q => [answer], fallbacks: () => [] }, { Ranker, Frecency })
+  const sections = RootSearch.rootSections([], "2+2", { nowMs: 0, answers: q => [answer], fallbacks: () => [] })
   assert.deepStrictEqual(sections.map(s => [s.id, s.title]), [["answers", ""]])
-  assert.strictEqual(sections[0].rows[0].candidate, answer)
+  assert.deepStrictEqual(sections[0].rows[0], answer)
   assert.deepStrictEqual(RootSearch.actionsFor(answer, [{ id: "copy", title: "Copy" }]).map(a => a.id), ["copy"])
 })
 
 test("answer rows group by section: current first, then History", () => {
-  const Ranker = require("../plugin/core/Ranker.js")
-  const Frecency = require("../plugin/core/Frecency.js")
   const rows = [{ id: "c:answer", answer: true }, { id: "c:h0", answer: true, section: "History" }, { id: "c:h1", answer: true, section: "History" }]
-  const sections = RootSearch.rootSections([], "2+2", { nowMs: 0, answers: () => rows, fallbacks: () => [] }, { Ranker, Frecency })
+  const sections = RootSearch.rootSections([], "2+2", { nowMs: 0, answers: () => rows, fallbacks: () => [] })
   assert.deepStrictEqual(sections.map(s => [s.id, s.title, s.rows.length]), [["answers", "", 1], ["answers:history", "History", 2]])
 })

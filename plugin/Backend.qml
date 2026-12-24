@@ -7,7 +7,6 @@ import "core/Rpc.js" as Rpc
 import "core/Paths.js" as Paths
 import "core/Log.js" as Log
 import "core/Schema.js" as Schema
-import "core/Ranker.js" as Ranker
 import "core/Frecency.js" as Frecency
 import "core/RootSearch.js" as RootSearch
 import "core/Providers.js" as Providers
@@ -42,7 +41,6 @@ Item {
   // Root-search sources. Apps and web search are providers like any extension's.
   readonly property var providerRegistry: Providers.createRegistry()
   readonly property double startedAt: Date.now()
-  readonly property var deps: ({ Ranker: Ranker, Frecency: Frecency })
 
   // Every root-search candidate, rebuilt when a provider changes.
   property var candidates: []
@@ -113,7 +111,7 @@ Item {
 
   function decorated(id) {
     var c = backend.candidatesById[id]
-    return c ? RootSearch.decorate(c, backend.searchContext(), backend.deps) : null
+    return c ? RootSearch.decorate(c, backend.searchContext()) : null
   }
 
   // ------------------------------------------------------------- execution
@@ -157,6 +155,7 @@ Item {
   // Display sessions own snapshots; ordinary searches never allocate or expire them.
   readonly property var results: Results.create(function(id) { return Providers.get(backend.providerRegistry, id) })
   readonly property var execution: Execution.create({
+    core: backend.services.core,
     resolve: function(target) {
       var resolved = target.ref ? backend.results.resolve(target.ref) : { candidate: backend.decorated(target.id), query: "" }
       var c = resolved.candidate
@@ -177,11 +176,7 @@ Item {
 
   function searchSections(data) {
     var query = String(data && data.query || "")
-    var pool = RootSearch.filterByType(backend.candidates, String(data && data.filter || ""))
-    var sections = RootSearch.rootSections(pool, query, backend.searchContext(), backend.deps)
-    return sections.map(function(s) {
-      return { id: s.id, title: s.title, rows: s.rows.map(function(r) { return r.candidate }) }
-    })
+    return RootSearch.rootSections(backend.candidates, query, backend.searchContext(), String(data && data.filter || ""))
   }
 
   function recordVisit(id, query) {

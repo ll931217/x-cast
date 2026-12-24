@@ -27,63 +27,26 @@ function create(deps) {
     }
     return result
   }
-  function object(value) { return value !== null && typeof value === "object" && !Array.isArray(value) }
-  function has(value, key) { return Object.prototype.hasOwnProperty.call(value, key) }
-  function validateOutcome(value) {
-    var outcome = copy(value)
-    if (!object(outcome)) throw new Error("Expected outcome object")
-    var booleans = ["close", "visit", "settings"]
-    for (var i = 0; i < booleans.length; i++) {
-      var key = booleans[i]
-      if (has(outcome, key) && typeof outcome[key] !== "boolean") throw new Error("Expected outcome boolean: " + key)
-    }
-    if (has(outcome, "hud") && typeof outcome.hud !== "string") throw new Error("Expected HUD text")
-    if (has(outcome, "push") && !object(outcome.push)) throw new Error("Expected navigation object")
-    if (has(outcome, "prompt")) {
-      var p = outcome.prompt
-      if (!object(p) || (p.kind !== "arguments" && p.kind !== "confirmation")
-          || (has(p, "title") && typeof p.title !== "string") || has(outcome, "close") || has(outcome, "visit")) {
-        throw new Error("Invalid prompt outcome")
-      }
-    }
-    if (has(outcome, "toast")) {
-      var toast = outcome.toast
-      if (!object(toast) || (toast.style !== "success" && toast.style !== "failure") || typeof toast.title !== "string") {
-        throw new Error("Invalid toast")
-      }
-      if (has(toast, "actions")) {
-        if (!Array.isArray(toast.actions)) throw new Error("Expected toast actions")
-        for (var j = 0; j < toast.actions.length; j++) {
-          var a = toast.actions[j]
-          if (!object(a) || typeof a.title !== "string" || (!has(a, "copy") && !has(a, "open"))
-              || (has(a, "copy") && typeof a.copy !== "string") || (has(a, "open") && typeof a.open !== "string")) {
-            throw new Error("Invalid toast action")
-          }
-        }
-      }
-    }
-    return outcome
-  }
-  function validateTarget(target) {
-    if (!object(target) || has(target, "ref") === has(target, "id")) throw new Error("Expected target ref or id")
-    var key = has(target, "ref") ? "ref" : "id"
-    if (target[key] === null || target[key] === undefined || target[key] === "") throw new Error("Invalid target")
+  var core = deps.core || require("../../tests/native.js")
+  function decide(payload) {
+    var reply = JSON.parse(core("execution", JSON.stringify(payload)))
+    if (reply.error) throw new Error(reply.error)
+    return reply
   }
   function resolve(target) {
-    validateTarget(target)
     var result = deps.resolve(copy(target))
     if (!result || !result.candidate) throw new Error("Unknown target")
     return copy(result)
   }
   function actions(target) {
-    return copy(deps.actions(copy(resolve(target).candidate)))
+    decide({ op: "start", target: copy(target) })
+    return copy(deps.actions(resolve(target).candidate))
   }
-  function prompt(state, value, outcome) {
-    if (Object.keys(pending).length >= 128) throw new Error("Too many pending prompts; cancel unused prompts")
-    var token = "execution-" + (++sequence)
-    state.prompt = value.kind
+  function prompt(state, result) {
+    var token = decide({ op: "prompt", count: Object.keys(pending).length, sequence: sequence + 1 }).token
+    sequence++
+    state.prompt = result.prompt.kind
     pending[token] = state
-    var result = copy(outcome || { prompt: value })
     result.continuation = token
     result.target = copy(state.target)
     result.candidate = copy(state.candidate)
@@ -92,61 +55,52 @@ function create(deps) {
   }
   function execute(request) {
     var state
-    if (request.continuation !== undefined) {
-      if (typeof request.continuation !== "string") throw new Error("Invalid continuation")
-      state = pending[request.continuation]
-      if (!state) throw new Error("Invalid continuation")
-      // Consume before validation, resolution or dispatch: even failures cannot replay.
-      delete pending[request.continuation]
-      validateTarget(request.target)
-      var targetKey = has(state.target, "ref") ? "ref" : "id"
-      if (!has(request.target, targetKey) || JSON.stringify(request.target[targetKey]) !== JSON.stringify(state.target[targetKey])) {
-        throw new Error("Continuation target mismatch")
-      }
-      var live = resolve(state.target)
-      if (live.candidate.id !== state.candidate.id || live.candidate.provider !== state.candidate.provider
-          || (typeof deps.identity === "function" && deps.identity(live.candidate) !== state.identity)) {
-        throw new Error("Continuation candidate/provider identity changed")
-      }
-    } else {
-      var resolved = resolve(request.target)
-      var action = request.action
-      if (!action) {
-        var list = deps.actions(copy(resolved.candidate))
-        if (!list.length) throw new Error("No primary action")
-        action = list[0].id
-      }
-      state = { candidate: resolved.candidate, query: resolved.query, target: copy(request.target), action: action, explicit: !!request.action, args: [] }
-      state.identity = typeof deps.identity === "function" ? deps.identity(resolved.candidate) : null
+    var token = request.continuation
+    if (token !== undefined) {
+      if (typeof token !== "string" || !pending[token]) throw new Error("Invalid continuation")
+      state = pending[token]
+      // Consume before validation, resolution or dispatch. Failures cannot replay.
+      delete pending[token]
     }
-    if (request.action !== undefined && typeof request.action !== "string") throw new Error("Expected action string")
+    var target = copy(request.target)
+    var action = request.action === undefined ? undefined : copy(request.action)
+    var start = decide({ op: "start", target: target, previous: state && state.target, action: action })
+    var resolved = resolve(state ? state.target : target)
+    var live = resolved.candidate
+    var list = start.primary ? deps.actions(copy(live)) : undefined
+    var identity = typeof deps.identity === "function" ? deps.identity(live) : null
     var args = copy(request.arguments === undefined ? [] : request.arguments)
-    if (!Array.isArray(args) || args.some(function(value) { return typeof value !== "string" })) throw new Error("Expected argument strings")
-    if (typeof state.action !== "string" || !state.action) throw new Error("Invalid provider action")
-    var confirmed = state.prompt === "confirmation" && JSON.stringify(args) === JSON.stringify(state.args)
-      && (!request.action || request.action === state.action)
-    if (request.action) { state.action = request.action; state.explicit = true }
+    var plan = decide({
+      op: "select", action: action, actions: list, args: args,
+      previous: state && {
+        id: state.candidate.id, provider: state.candidate.provider, action: state.action,
+        prompt: state.prompt, args: state.args, explicit: state.explicit
+      },
+      live: { id: live.id, provider: live.provider, sameIdentity: !state || identity === state.identity }
+    })
+    if (!state) state = { candidate: live, query: resolved.query, target: target, identity: identity }
+    state.action = plan.action
+    state.explicit = plan.explicit
     state.args = args
-    // The parent identifies RootSearch-generated actions; providers still get
-    // first refusal below, but these actions do not need script arguments.
-    var isGeneric = typeof deps.isGeneric === "function" && deps.isGeneric(state.action)
-    var specs = isGeneric ? [] : (state.candidate.arguments || [])
-    for (var i = 0; i < specs.length; i++) {
-      if (!specs[i].optional && !args[i]) return prompt(state, { kind: "arguments", title: state.candidate.title || "Arguments" })
+    if (state.candidate.arguments) {
+      var required = decide({
+        op: "arguments", specs: state.candidate.arguments, args: args, title: state.candidate.title,
+        generic: typeof deps.isGeneric === "function" && !!deps.isGeneric(plan.action)
+      })
+      if (required.prompt) return prompt(state, required)
     }
-    // Everything after invoking perform is potentially side-effecting. Never retry,
-    // including on malformed results or errors from generic dispatch/visit.
-    var candidate = copy(state.candidate)
-    var ctx = { query: state.query, arguments: copy(args), confirmed: confirmed }
+    var ctx = { query: state.query, arguments: copy(args), confirmed: plan.confirmed }
+    // Never retry after dispatch, even if the provider or generic action fails.
     try {
-      var outcome = deps.perform(candidate, state.action, ctx)
-      if (outcome === undefined) {
-        if (!state.explicit) throw new Error("Provider did not handle primary action")
-        outcome = deps.generic(copy(state.candidate), state.action)
+      var value = deps.perform(copy(state.candidate), state.action, ctx)
+      var outcome = value === undefined ? undefined : copy(value)
+      var effect = decide({ op: "outcome", outcome: outcome, explicit: state.explicit })
+      if (effect.generic) {
+        outcome = copy(deps.generic(copy(state.candidate), state.action))
+        effect = decide({ op: "outcome", outcome: outcome })
       }
-      outcome = validateOutcome(outcome)
-      if (outcome.prompt) return prompt(state, outcome.prompt, outcome)
-      if (outcome.visit) deps.visit(state.candidate.id, state.query)
+      if (effect.prompt) return prompt(state, outcome)
+      if (effect.visit) deps.visit(state.candidate.id, state.query)
       delete outcome.visit
       return outcome
     } catch (error) {

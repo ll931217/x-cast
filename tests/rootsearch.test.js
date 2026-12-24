@@ -1,12 +1,10 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
-const Ranker = require("../plugin/core/Ranker.js")
 const Frecency = require("../plugin/core/Frecency.js")
 const RS = require("../plugin/core/RootSearch.js")
 const Apps = require("../plugin/core/AppsProvider.js")
 const Web = require("../plugin/core/WebSearchProvider.js")
 
-const deps = { Ranker, Frecency }
 const NOW = Date.UTC(2026, 9, 19, 12)
 
 const apps = ["firefox", "chromium", "signal-desktop", "org.gnome.Nautilus", "Alacritty", "libreoffice-writer"].map((id) => ({
@@ -28,8 +26,8 @@ function ctx(extra) {
   return Object.assign({ commands: {}, frecency: {}, nowMs: NOW, sensitivity: "medium", fallbacks: fallbacksFor() }, extra || {})
 }
 
-const titles = (section) => section.rows.map((r) => r.candidate.title)
-const results = (query, c) => RS.rootSections(candidates(), query, c || ctx(), deps)
+const titles = (section) => section.rows.map((r) => r.title)
+const results = (query, c) => RS.rootSections(candidates(), query, c || ctx())
 
 test("fir finds Firefox first (Phase 1 accept)", () => {
   const sections = results("fir")
@@ -80,7 +78,7 @@ test("active provider answers stay accessible when search is cleared", () => {
   }))
   assert.deepEqual(queries, [""])
   assert.equal(sections[0].id, "answers")
-  assert.equal(sections[0].rows[0].candidate, answer)
+  assert.deepEqual(sections[0].rows[0], answer)
   assert.equal(sections.at(-1).id, "apps")
 })
 
@@ -95,7 +93,7 @@ test("configured fallbacks replace the built-in ones", () => {
 })
 
 test("actions: primary first, favourites and alias offered", () => {
-  const app = RS.decorate(Apps.appCandidate(apps[0]), ctx(), deps)
+  const app = RS.decorate(Apps.appCandidate(apps[0]), ctx())
   const own = Apps.createAppsProvider({ entries: () => [], launch() {}, copyText() {} }).actionsFor(app)
   const ids = RS.actionsFor(app, own).map((a) => a.id)
   assert.equal(ids[0], "open")
@@ -106,7 +104,7 @@ test("actions without provider-owned entries stay empty rather than promoting ge
   const app = RS.decorate(Apps.appCandidate(apps[0]), ctx({
     commands: { 'app:firefox': { favoriteOrder: 0, alias: 'ff' } },
     frecency: { 'app:firefox': Frecency.recordVisit(null, NOW - 1000, 'firefox') }
-  }), deps)
+  }))
   for (const flags of [{}, { fallback: true }, { answer: true }]) {
     const candidate = Object.assign({}, app, flags)
     assert.deepEqual(RS.actionsFor(candidate, []), [])
