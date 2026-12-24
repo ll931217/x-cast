@@ -1,44 +1,13 @@
 namespace xcast.keys
 
-priv fn command(mode: str, mods: str, key: str, dropdown: bool) -> str {
-    let json = "{\"op\":\"resolve\",\"args\":[\"$mode\",$mods,\"$key\",$dropdown]}"
-    std.json.decode<str>(request(json)) ?? "invalid response"
-}
-
-test "Emacs navigation and actions" {
-    let ctrl = r#"{"ctrl":true,"shift":false,"alt":false}"#
-    assert command("emacs", ctrl, "k", false) == "actions"
-    assert command("emacs", ctrl, "n", false) == "down"
-    assert command("emacs", ctrl, "p", false) == "up"
-    assert command("emacs", ctrl, "j", false) == ""
-}
-
-test "Ctrl+P opens a declared dropdown in either mode" {
-    let ctrl = r#"{"ctrl":true}"#
-    assert request(r#"{"op":"resolve","args":["emacs",{"ctrl":true},"p"]}"#) == r#""up""#
-    assert command("emacs", ctrl, "p", true) == "dropdown"
-    assert command("vim-motions", ctrl, "p", true) == "dropdown"
-}
-
-test "Vim motions and shifted actions" {
-    let ctrl = r#"{"ctrl":true}"#
-    let shift = r#"{"ctrl":true,"shift":true}"#
-    assert command("vim-motions", ctrl, "k", false) == "up"
-    assert command("vim-motions", ctrl, "j", false) == "down"
-    assert command("vim-motions", ctrl, "h", false) == "back"
-    assert command("vim-motions", ctrl, "l", false) == "open"
-    assert command("vim-motions", ctrl, "n", false) == "down"
-    assert command("vim-motions", ctrl, "p", false) == "up"
-    assert command("vim-motions", shift, "k", false) == "actions"
-    assert command("emacs", shift, "k", false) == "actions"
-    assert command("emacs", shift, "n", false) == ""
-}
-
-test "Ctrl+T targets the toast and plain or Alt keys are ignored" {
-    assert command("emacs", r#"{"ctrl":true}"#, "t", false) == "toast"
-    assert command("emacs", r#"{"ctrl":true,"alt":true}"#, "k", false) == ""
-    assert command("emacs", "{}", "k", false) == ""
-    assert command("emacs", r#"{"ctrl":true}"#, "a", false) == ""
+test "GTK navigation uses the selected keymap and keeps the filter shortcut scoped to root" {
+    assert navigation("vim-motions", 107, true) == 65362
+    assert navigation("vim-motions", 75, true) == 75
+    assert navigation("vim-motions", 108, false) == 65293
+    assert navigation("emacs", 107, true) == 75
+    assert navigation("emacs", 108, true) == 0
+    assert navigation("emacs", 112, true) == 112
+    assert navigation("emacs", 112, false) == 65362
 }
 
 priv const SPECS: str = r#"[{"placeholder":"Name","type":"text","optional":false},{"placeholder":"Mood","type":"dropdown","optional":true,"data":["happy","sad"]},{"placeholder":"Secret","type":"password","optional":false}]"#

@@ -15,7 +15,6 @@ priv fn answer(line: str, mut catalog: xcast.root.Catalog) -> str needs { std.sy
         "scripts" => xcast.scripts.request(json)?
         "root" => xcast.root.dispatch(json, mut catalog)
         "builtins" => xcast.builtins.request(json)
-        "keys" => xcast.keys.request(json)
         "links" => xcast.links.request(json)
         "paths" => xcast.paths.request(json)?
         "log" => xcast.log.request(json)?

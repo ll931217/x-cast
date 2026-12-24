@@ -218,12 +218,11 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
         activate(mut app, "")?
         return
     }
-    let key = event % 65536
+    let key = xcast.keys.navigation(text(app.state.general, "navigationBindings"), event % 65536, app.mode == "root")
     let mods = event / 65536
     let n = app.results.len()
-    let vim = text(app.state.general, "navigationBindings") == "vim-motions"
-    if !vim && (key == 104 || key == 106 || key == 108) { return }
-    if key == 65307 || key == 104 {
+    if key == 0 { return }
+    if key == 65307 {
         if app.mode == "root" || text(app.state.general, "escapeKeyBehavior") == "close-and-pop-to-root" { dismiss(mut app) }
         else if app.mode == "commands" { settings_panel(mut app) }
         else { root_panel(mut app) }
@@ -231,7 +230,7 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
     }
     if key == 44 { settings_panel(mut app); return }
     if key == 112 && app.mode == "root" { panel(mut app, "filters", "", "Filter results"); return }
-    if key == 75 || (key == 107 && !vim) {
+    if key == 75 {
         if app.mode == "actions" { root_panel(mut app) }
         else if app.mode == "root" && app.selected < n {
             app.target = Target { item: app.results[app.selected].clone(), query: app.query.clone() }
@@ -239,7 +238,7 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
         }
         return
     }
-    if key == 65293 || key == 65421 || key == 108 { activate(mut app, "")?; return }
+    if key == 65293 || key == 65421 { activate(mut app, "")?; return }
     if n == 0 { return }
     if key >= 49 && key <= 57 {
         let position = app.selected / xcast.ui.PAGE * xcast.ui.PAGE + key - 49
@@ -253,7 +252,7 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
         activate(mut app, action)?
         return
     }
-    let reverse = key == 65362 || key == 65365 || key == 65056 || key == 107 || key == 112
+    let reverse = key == 65362 || key == 65365 || key == 65056
     let step = if key == 65365 || key == 65366 { xcast.ui.PAGE } else { 1u64 }
     app.selected = if reverse { (app.selected + n - step % n) % n } else { (app.selected + step) % n }
     paint(app)
