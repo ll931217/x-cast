@@ -1,22 +1,15 @@
-// Provider: the built-in "x-cast Settings" command. Opens the settings window.
-
-function createSettingsProvider() {
+// Adapter for the settings-window provider registered by Backend.qml.
+function createSettingsProvider(services) {
+  var core = services && services.core || require("../../tests/native.js")
+  function request(payload) {
+    return JSON.parse(core("builtins", JSON.stringify(payload)))
+  }
   return {
     id: "x-cast",
-
-    candidates: function() {
-      return [{
-        id: "x-cast:settings", type: "command", title: "x-cast Settings", subtitle: "x-cast",
-        typeLabel: "Command", glyph: "", keywords: ["preferences", "options", "config"],
-        rootSearch: { when: "always" }
-      }]
-    },
-
-    actionsFor: function() { return [{ id: "open", title: "Open Settings", icon: "" }] },
-
+    candidates: function() { return request({ op: "settings" }) },
+    actionsFor: function() { return request({ op: "settingsActions" }) },
     perform: function(candidate, actionId) {
-      if (actionId !== "open") return undefined
-      return { close: true, settings: true, visit: true }
+      return request({ op: "settingsPerform", action: actionId }) || undefined
     }
   }
 }

@@ -1,57 +1,33 @@
-// Provider: desktop entries (applications). Built in, registered like any plugin.
-//
-// services: { entries() -> [{id, name, genericName, keywords, icon}],
-//             launch(appId, title), copyText(text) }
-
-function appCandidate(entry) {
-  var desktopId = String(entry.id || "")
-  var keywords = []
-  if (entry.genericName) keywords.push(String(entry.genericName))
-  try {
-    if (entry.keywords && entry.keywords.length) for (var i = 0; i < entry.keywords.length; i++) if (entry.keywords[i]) keywords.push(String(entry.keywords[i]))
-  } catch (e) {}
-  return {
-    id: "app:" + desktopId,
-    type: "application",
-    title: String(entry.name || desktopId),
-    subtitle: "",
-    keywords: keywords,
-    bundleId: desktopId,               // matched only for queries with "." [O]
-    typeLabel: "Application",
-    appId: desktopId,
-    iconName: String(entry.icon || ""),
-    rootSearch: { when: "always" }
-  }
+// QML owns desktop launch and clipboard access. Blood returns the effects.
+function appsRequest(services, payload) {
+  var core = services && services.core || require("../../tests/native.js")
+  return JSON.parse(core("builtins", JSON.stringify(payload)))
 }
 
 function createAppsProvider(services) {
   return {
     id: "apps",
-
     candidates: function() {
-      return services.entries().filter(function(e) { return e && e.id }).map(appCandidate)
+      return appsRequest(services, { op: "applications", entries: services.entries() })
     },
-
-    actionsFor: function(candidate) {
-      return [
-        { id: "open", title: "Open Application", icon: "\uf35d" },
-        { id: "copy-id", title: "Copy Desktop ID", shortcut: "Ctrl Shift C", section: "copy", icon: "\uf0c5" }
-      ]
+    actionsFor: function() {
+      return appsRequest(services, { op: "appActions" })
     },
-
     perform: function(candidate, actionId) {
-      if (actionId === "open") {
-        services.launch(candidate.appId, candidate.title)
-        return { close: true, visit: true }
-      }
-      if (actionId === "copy-id") {
-        services.copyText(candidate.appId + ".desktop")
-        return { close: true, hud: "Copied to Clipboard" }
-      }
+      var reply = appsRequest(services, {
+        op: "appPerform", action: actionId, id: candidate.appId, title: candidate.title
+      })
+      if (!reply) return undefined
+      if (reply.launch) services.launch(reply.launch[0], reply.launch[1])
+      if (reply.copy) services.copyText(reply.copy)
+      return reply.result
     }
   }
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { appCandidate: appCandidate, createAppsProvider: createAppsProvider }
+  module.exports = {
+    appCandidate: function(entry) { return appsRequest(null, { op: "application", entry: entry }) },
+    createAppsProvider: createAppsProvider
+  }
 }

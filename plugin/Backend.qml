@@ -126,18 +126,19 @@ Item {
 
   // What the built-in providers need from the host.
   readonly property var services: ({
+    core: function(method, json) { return Quickshell.core(method, json) },
     entries: function() { return backend.appEntries() },
     launch: function(appId, title) { backend.appLibrary.launch(appId, title) },
     openUrl: function(url) { backend.openUrl(url) },
     copyText: function(text) { backend.copyText(text) },
     // config.yaml `fallbacks`, else the built-in list.
-    engines: function() { return backend.config.fallbacks || WebSearchProvider.DEFAULT_ENGINES }
+    engines: function() { return backend.config.fallbacks }
   })
 
   function registerProviders() {
     Providers.register(backend.providerRegistry, AppsProvider.createAppsProvider(backend.services))
     Providers.register(backend.providerRegistry, WebSearchProvider.createWebSearchProvider(backend.services))
-    Providers.register(backend.providerRegistry, SettingsProvider.createSettingsProvider())
+    Providers.register(backend.providerRegistry, SettingsProvider.createSettingsProvider(backend.services))
     backend.syncExternalProviders()
   }
 
