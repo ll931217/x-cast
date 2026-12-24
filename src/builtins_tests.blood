@@ -1,0 +1,47 @@
+namespace xcast.builtins
+
+test "desktop entries retain metadata, ignore missing IDs and skip empty keywords" {
+    let response = request(r#"{"op":"applications","entries":[null,{"id":"firefox","genericName":"Browser","keywords":["Web","",null],"icon":"firefox-icon"},{"name":"Missing id"}]}"#)
+    let apps = std.json.decode<Vec<Application>>(response)?
+    assert apps.len() == 1
+    assert apps[0].id == "app:firefox"
+    assert apps[0].title == "firefox"
+    assert apps[0].keywords.len() == 2
+    assert apps[0].keywords[0] == "Browser"
+    assert apps[0].keywords[1] == "Web"
+    assert apps[0].iconName == "firefox-icon"
+    assert apps[0].rootSearch.when == "always"
+}
+
+test "desktop actions preserve escaped identifiers and distinguish visits from copies" {
+    let copy = request(r#"{"op":"appPerform","action":"copy-id","id":"a\"b"}"#)
+    let open = request(r#"{"op":"appPerform","action":"open","id":"a","title":"My App"}"#)
+    let copied = std.json.Cursor.new(copy)
+    let opened = std.json.Cursor.new(open)
+    assert copied.field("copy")?.as_str()? == "a\"b.desktop"
+    assert !copied.field("result")?.bool_or("visit", false)?
+    assert opened.field("launch")?.index(1)?.as_str()? == "My App"
+    assert opened.field("result")?.field("visit")?.as_bool()?
+}
+
+test "custom web engines replace defaults, even with an empty engine list" {
+    let custom = request(r#"{"op":"fallbacks","query":"test","engines":[{"title":"Search","url":"https://example.org/{query}"}]}"#)
+    let engines = std.json.decode<Vec<Fallback>>(custom)?
+    assert engines.len() == 1
+    assert engines[0].id == "fallback:0"
+    assert engines[0].subtitle == "test"
+    assert engines[0].url == "https://example.org/{query}"
+    assert request(r#"{"op":"fallbacks","query":"test","engines":[]}"#) == "[]"
+    let defaults = request(r#"{"op":"fallbacks","query":"test"}"#)
+    assert std.json.decode<Vec<Fallback>>(defaults)?.len() == 2
+}
+
+test "URL substitution preserves encodeURIComponent punctuation and encodes UTF-8" {
+    assert search_url("q={query}&t={query}", " 🐈 a&b!()*' ") == "q=%F0%9F%90%88%20a%26b!()*'&t={query}"
+    assert search_url("https://example.org/", "hello") == "https://example.org/"
+}
+
+test "settings actions explicitly request the window and ignore unsupported actions" {
+    assert request(r#"{"op":"settingsPerform","action":"open"}"#) == r#"{"close":true,"settings":true,"visit":true}"#
+    assert request(r#"{"op":"settingsPerform","action":"unknown"}"#) == "null"
+}

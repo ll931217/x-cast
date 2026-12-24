@@ -1,0 +1,147 @@
+namespace xcast.builtins
+
+// Keep command data and action decisions here. The UI executes the returned
+// effects through its injected platform services.
+@derive(std.Json)
+priv struct Visibility { when: str }
+
+@derive(std.Json)
+priv struct Application {
+    id: str
+    r#type: str = "application"
+    title: str
+    subtitle: str = ""
+    keywords: Vec<str>
+    bundleId: str
+    typeLabel: str = "Application"
+    appId: str
+    iconName: str
+    rootSearch: Visibility = Visibility { when: "always" }
+}
+
+@derive(std.Json)
+priv struct Fallback {
+    id: str
+    r#type: str = "command"
+    title: str
+    subtitle: str
+    typeLabel: str = "Fallback"
+    glyph: str = ""
+    url: str
+    rootSearch: Visibility = Visibility { when: "searching" }
+}
+
+@derive(std.Json)
+priv struct Engine { title: str, url: str }
+
+priv fn defaults() -> Vec<Engine> {
+    [
+        Engine { title: "Search Google", url: "https://www.google.com/search?q={query}" },
+        Engine { title: "Search DuckDuckGo", url: "https://duckduckgo.com/?q={query}" }
+    ]
+}
+
+priv fn field(value: std.json.Value, key: str) -> str {
+    let .Some(v) = value.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn application(entry: std.json.Value) -> Application {
+    let id = field(entry, "id")
+    let name = field(entry, "name")
+    let words: Vec<str> = []
+    let generic = field(entry, "genericName")
+    if !generic.is_empty() { words.push(move generic) }
+    if entry.get_view("keywords") is .Some(values) {
+        for i in 0..values.len() {
+            let .Some(item) = values.at_view(i) else { continue }
+            let .Some(text) = item.as_str() else { continue }
+            if !text.is_empty() { words.push(move text) }
+        }
+    }
+    Application {
+        id: "app:$id"
+        title: if name.is_empty() { id.clone() } else { name }
+        keywords: move words
+        bundleId: id.clone()
+        appId: move id
+        iconName: field(entry, "icon")
+    }
+}
+
+priv fn apps(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    let entries = root.field("entries")?
+    let rows: Vec<Application> = []
+    while entries.next_elem()? is .Some(cursor) {
+        let app = application(cursor.decode<std.json.Value>()?)
+        if !app.appId.is_empty() { rows.push(move app) }
+    }
+    std.json.encode(rows)
+}
+
+priv fn fallbacks(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    let engines = if root.opt_field("engines")? is .Some(list) {
+        list.decode<Vec<Engine>>()?
+    } else { defaults() }
+    let query = root.field("query")?.as_str()?
+    let rows: Vec<Fallback> = []
+    for i in 0..engines.len() {
+        rows.push(Fallback {
+            id: "fallback:$i"
+            title: engines[i].title.clone()
+            subtitle: query.clone()
+            url: engines[i].url.clone()
+        })
+    }
+    std.json.encode(rows)
+}
+
+priv fn search_url(template: str, query: str) -> str {
+    let pair = std.text.split_once(template, "{query}") ?? return template.clone()
+    let encoded = ""
+    std.enc.push_percent(mut encoded, query.trim(), .Component)
+    // JS encodeURIComponent leaves these punctuation characters intact.
+    let text = encoded.replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%2A", "*")
+    "${pair.before}$text${pair.after}"
+}
+
+priv fn dispatch(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    match root.field("op")?.as_str()? {
+        "applications" => apps(root)?
+        "application" => std.json.encode(application(root.field("entry")?.decode<std.json.Value>()?))
+        "appActions" => r#"[{"id":"open","title":"Open Application","icon":""},{"id":"copy-id","title":"Copy Desktop ID","shortcut":"Ctrl Shift C","section":"copy","icon":""}]"#
+        "appPerform" => {
+            let id = root.field("id")?.as_str()?
+            match root.field("action")?.as_str()? {
+                "open" => {
+                    let title = root.field("title")?.as_str()?
+                    "{\"launch\":[${std.json.encode(id)},${std.json.encode(title)}],\"result\":{\"close\":true,\"visit\":true}}"
+                }
+                "copy-id" => {
+                    let text = "$id.desktop"
+                    "{\"copy\":${std.json.encode(text)},\"result\":{\"close\":true,\"hud\":\"Copied to Clipboard\"}}"
+                }
+                _ => "null"
+            }
+        }
+        "defaultEngines" => std.json.encode(defaults())
+        "fallbacks" => fallbacks(root)?
+        "webActions" => {
+            let title = root.field("title")?.as_str()?
+            "[{\"id\":\"open\",\"title\":${std.json.encode(title)},\"icon\":\"\"}]"
+        }
+        "webPerform" => {
+            if root.str_or("action", "")? != "open" { return "null" }
+            let url = search_url(root.str_or("url", "")?, root.str_or("query", "")?)
+            "{\"url\":${std.json.encode(url)},\"result\":{\"close\":true}}"
+        }
+        "settings" => r#"[{"id":"x-cast:settings","type":"command","title":"x-cast Settings","subtitle":"x-cast","typeLabel":"Command","glyph":"","keywords":["preferences","options","config"],"rootSearch":{"when":"always"}}]"#
+        "settingsActions" => r#"[{"id":"open","title":"Open Settings","icon":""}]"#
+        "settingsPerform" => if root.str_or("action", "")? == "open" { r#"{"close":true,"settings":true,"visit":true}"# } else { "null" }
+        _ => "null"
+    }
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? "null"
+}
