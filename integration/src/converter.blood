@@ -1,0 +1,60 @@
+namespace launcher_checks
+
+priv fn converted_plugin(bin: str, home: str) needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Problem } {
+    let src = "$home/extension"
+    let dest = "$home/generated"
+    std.sys.Fs.make_dir_all("$src/src")?
+    std.sys.write_text("$src/package.json", r##"{
+        "title":"Sample", "dependencies":{"@vicinae/api":"1"},
+        "commands":[
+            {"name":"format","title":"Format $value","mode":"no-view",
+             "arguments":[{"name":"word","type":"text","required":true}]},
+            {"name":"tools","title":"Tools","mode":"view"},
+            {"name":"dynamic","title":"Unsupported","mode":"no-view"}
+        ]}"##)?
+    std.sys.write_text("$src/src/format.ts", r##"
+        import { Clipboard } from "@vicinae/api";
+        export default async function Command(props) {
+            await Clipboard.copy("$$ " + props.arguments.word.trim().toUpperCase() + " 🩸");
+        }"##)?
+    std.sys.write_text("$src/src/tools.tsx", r##"
+        import { List, ActionPanel, Action } from "@vicinae/api";
+        export default function Tools() {
+            return <List><List.Item id="fruit" title="Fruit" actions={<ActionPanel>
+                <Action.OpenInBrowser url="https://example.org/"/>
+                <Action.CopyToClipboard content="Pear &amp; apple"/>
+            </ActionPanel>}/></List>;
+        }"##)?
+    std.sys.write_text("$src/src/dynamic.js", r##"
+        import { Clipboard } from "@vicinae/api";
+        export default function Unknown() { Clipboard.copy('partial'); unknown(); }"##)?
+    let cmd = std.sys.command(bin)
+    cmd.args = ["plugin", "convert", src.clone(), dest.clone()]
+    let strict = std.sys.Process.run_status(cmd)?
+    if strict.status == .Code(0) || !strict.stderr.contains("dynamic") || std.sys.Fs.exists(dest)? {
+        fail Problem { message: "Strict conversion should report unsupported commands without writing files" }
+    }
+    cmd.args.push("--partial")
+    let result = run(bin, cmd.args.clone(), 90_000_000_000)?
+    if !result.contains("2 native commands, 1 source commands skipped") {
+        fail Problem { message: "Unexpected conversion report: $result" }
+    }
+    let before = std.sys.Fs.read("$dest/src/main.blood")?
+    if std.sys.Process.run_status(cmd)?.status == .Code(0) || std.sys.Fs.read("$dest/src/main.blood")? != before {
+        fail Problem { message: "Existing converted source must never be overwritten" }
+    }
+    // The build must be independent of both the input and its JS dependencies.
+    std.sys.Fs.remove_tree(src)?
+    let _ = run(bin, ["plugin", "install", "converted", dest], 90_000_000_000)?
+}
+
+priv fn converted_actions(bin: str) needs { std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let _ = rpc(bin, "rootSearch.performAction", r#"{"id":"native-converted:format","arguments":["  Native "]}"#, true)?
+    clipboard(r"$$ NATIVE 🩸")?
+    let _ = rpc(bin, "rootSearch.performAction", r#"{"id":"native-converted:tools-fruit","action":"action-2"}"#, true)?
+    clipboard("Pear & apple")?
+    let _ = rpc(bin, "rootSearch.performAction", r#"{"id":"native-converted:dynamic"}"#, false)?
+    clipboard("Pear & apple")?
+}

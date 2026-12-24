@@ -31,6 +31,7 @@ priv fn desktop(home: str, bin: str, sdk: str)
         fail Problem { message: "Expected a private Xvfb display and isolated home" }
     }
     let _ = run(bin, ["plugin", "install", "greeting", sdk.clone(), "greeting.main"], 90_000_000_000)?
+    converted_plugin(bin, home)?
     let cmd = std.sys.command(bin)
     cmd.args = ["host"]
     let host = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
@@ -45,6 +46,7 @@ priv fn desktop(home: str, bin: str, sdk: str)
     }
     if cli(bin, ["ping"])? != "ok" { fail Problem { message: "Host did not answer ping" } }
     checks(bin, host.pid(), home)?
+    converted_actions(bin)?
     if cli(bin, ["quit"])? != "ok" || host.wait_within(5_000_000_000)? != .Some(.Code(0)) ||
         std.sys.Fs.exists("$home/x-cast.sock")? {
         fail Problem { message: "Host did not exit cleanly and remove its socket" }
