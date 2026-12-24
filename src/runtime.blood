@@ -17,6 +17,20 @@ priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
     if app.window.shown() { root_panel(mut app) }
 }
 
+// Keep file and emoji indexes intact while refreshing volatile desktop rows.
+priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } {
+    let i = app.items.len()
+    while i > 0 {
+        i -= 1
+        let provider = text(app.items[i], "provider")
+        if provider == "i3-windows" || provider == "script-commands" || provider == "clipboard-history" {
+            let _ = app.items.try_remove(i)
+        }
+    }
+    for item in xcast.catalog.refresh(app.state.config) { app.items.push(item.clone()) }
+    sync_clips(mut app)
+}
+
 priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.GtkClipboard, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Gtk } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
@@ -28,6 +42,7 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.GtkClipb
     if line == "hide" || (line == "toggle" && app.window.shown()) { dismiss(mut app); return "ok" }
     if line == "settings" { settings_panel(mut app); return "ok" }
     if line == "show" || line == "toggle" || line.starts_with("search ") || line == "search" {
+        if !app.window.shown() { refresh_desktop(mut app) }
         app.query = std.text.strip_prefix(line, "search ") ?? ""
         app.filter = ""
         app.window.show()

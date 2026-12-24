@@ -85,13 +85,13 @@ priv fn record_prompt(mut app: Launcher, move target: Target, prompt: std.json.V
     result
 }
 
-priv fn launch_url(url: str) -> bool needs { std.sys.Process } {
+priv fn launch_url(url: str) -> bool needs { std.sys.Process, xcast.ui.Gtk } {
     if url.is_empty() || url.starts_with("-") || url.contains("\0") { return false }
     let child = std.sys.spawn_io(command("xdg-open", [url.clone()]), std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, detached: true, own_group: false, reset_sigpipe: true
     }) ?? return false
     match std.sys.IoChild.detach(move child) {
-        .Ok(_) => true
+        .Ok(pid) => { xcast.ui.watch(pid); true }
         .Err(e) => {
             let std.sys.IoDetachError { child: handle, .. } = move e
             std.sys.IoChild.abort(move handle)
@@ -133,7 +133,16 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     let url = text(result, "url")
     if !url.is_empty() && !launch_url(url) { fail Problem { message: "Cannot open URL" } }
     if provider != "clipboard-history" && flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
-    result
+    // The desktop has already consumed these effects. Do not echo expanded
+    // clipboard contents, private links or snippet text back through IPC.
+    let public_result = std.json.object()
+    if result is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if key != "copy" && key != "url" { public_result.push(key, values.get(i)) }
+        }
+    }
+    public_result.finish()
 }
 
 priv fn perform_request(mut app: Launcher, data: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Gtk } fails { Problem } {
