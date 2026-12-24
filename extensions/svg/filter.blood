@@ -1,0 +1,151 @@
+namespace svg
+
+// Keep intermediates premultiplied, including samples outside the tile.
+// Bound the kernel because icon decoding runs on the launcher's input thread.
+priv fn blur_axis(mut canvas: Canvas, sigma: f64, vertical: bool) {
+    if sigma < 0.1 || !sigma.is_finite() { return }
+    let radius = std.f64.ceil(std.f64.min(sigma * 3.0, 32.0)).to_i64()
+    let kernel: Vec<f64> = []
+    let total = 0.0
+    for j in 0..=(radius * 2).to_u64() {
+        let x = (j.to_f64() - radius.to_f64()) / sigma
+        let weight = std.f64.exp(-0.5 * x * x)
+        kernel.push(weight)
+        total += weight
+    }
+    let axis = if vertical { canvas.height } else { canvas.width }
+    let stride = if vertical { canvas.width } else { 1u64 }
+    let output = Vec.zeroed_u8(canvas.pixels.len())
+    for i in 0..canvas.width * canvas.height {
+        let pos = (i / stride) % axis
+        let sum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for j in 0..kernel.len() {
+            let at = pos.to_i64() + j.to_i64() - radius
+            if at < 0 || at >= axis.to_i64() { continue }
+            let base = (i - pos * stride + at.to_u64() * stride) * 4
+            for c in 0..4 { sum[c] += kernel[j] * canvas.pixels[base+c].to_f64() }
+        }
+        for c in 0..4 { output[4*i+c] = (sum[c] / total + 0.5).to_u8() }
+    }
+    canvas.pixels = move output
+}
+
+priv fn filter_shift(mut canvas: Canvas, dx: f64, dy: f64) {
+    if !dx.is_finite() || !dy.is_finite() { return }
+    let offset_x = std.f64.round(clamp_f64(dx, -32768.0, 32768.0)).to_i64()
+    let offset_y = std.f64.round(clamp_f64(dy, -32768.0, 32768.0)).to_i64()
+    let shifted = Vec.zeroed_u8(canvas.pixels.len())
+    for y in 0..canvas.height {
+        let sy = y.to_i64() - offset_y
+        if sy < 0 || sy >= canvas.height.to_i64() { continue }
+        for x in 0..canvas.width {
+            let sx = x.to_i64() - offset_x
+            if sx < 0 || sx >= canvas.width.to_i64() { continue }
+            let src = (sy.to_u64() * canvas.width + sx.to_u64()) * 4
+            let dst = (y * canvas.width + x) * 4
+            for c in 0..4 { shifted[dst+c] = canvas.pixels[src+c] }
+        }
+    }
+    canvas.pixels = move shifted
+}
+
+priv fn filter_string(data: [u8], attrs: [XmlAttr], key: str) -> str {
+    let span = find_attr(data, attrs, key) ?? return ""
+    if span.len() > 128 { return "" }
+    std.text.from_utf8_slice(data[span.start..span.end]) ?? ""
+}
+
+priv fn filter_input(name: str, results: Map<str, Vec<u8>>, current: Vec<u8>) -> Vec<u8> {
+    if name.is_empty() { return current.clone() }
+    if name == "SourceAlpha" {
+        let alpha = results.lookup("SourceGraphic") ?? return []
+        for i in 0..alpha.len()/4 {
+            for c in 0..3 { alpha[i*4+c] = 0 }
+        }
+        return alpha
+    }
+    results.lookup(name) ?? Vec.zeroed_u8(current.len())
+}
+
+priv fn composite_filter(data: [u8], attrs: [XmlAttr], mut a: Vec<u8>, b: Vec<u8>) {
+    let op = filter_string(data, attrs, "operator")
+    let k1 = attr_len(data, attrs, "k1", 1.0, 0.0)
+    let k2 = attr_len(data, attrs, "k2", 1.0, 0.0)
+    let k3 = attr_len(data, attrs, "k3", 1.0, 0.0)
+    let k4 = attr_len(data, attrs, "k4", 1.0, 0.0)
+    for i in 0..a.len()/4 {
+        let aa = a[i*4+3].to_f64() / 255.0
+        let ab = b[i*4+3].to_f64() / 255.0
+        for j in 0..4 {
+            let idx = i*4+3-j
+            let x = a[idx].to_f64()
+            let y = b[idx].to_f64()
+            let v = match op {
+                "in" => x * ab
+                "out" => x * (1.0-ab)
+                "atop" => x * ab + y * (1.0-aa)
+                "xor" => x * (1.0-ab) + y * (1.0-aa)
+                "arithmetic" => k1*x*y/255.0 + k2*x + k3*y + k4*255.0
+                _ => x + y * (1.0-aa)
+            }
+            let limit = if j == 0 { 255.0 } else { a[i*4+3].to_f64() }
+            a[idx] = if v.is_finite() { (clamp_f64(v, 0.0, limit) + 0.5).to_u8() } else { 0 }
+        }
+    }
+}
+
+priv fn apply_filter(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], start: u64,
+    tf: Transform, mut canvas: Canvas, mut ctx: Context) {
+    if canvas.width > 256 || canvas.height > 256 { return }
+    if events[start] is .Open { self_close: true, .. } { return }
+    let results = Map.new<str, Vec<u8>>()
+    let scale = tf.max_scale()
+    let depth = 0u64
+    for i in start+1..std.num.min(events.len(), start+65) {
+        if events[i] is .Close { .. } {
+            if depth == 0 { break }
+            depth -= 1
+            continue
+        }
+        let .Open { name, self_close, attr_start, attr_len: count } = events[i] else { continue }
+        let direct = depth == 0
+        if !self_close { depth += 1 }
+        if !direct { continue }
+        let charge = canvas.pixels.len()*5
+        if charge > MAX_RENDER_LAYER_ALLOC_BYTES - ctx.layer_alloc_bytes || render_budget_spent(ctx) { return }
+        ctx.layer_alloc_bytes += charge
+        ctx.visit_count += canvas.width * canvas.height / 16 + 1
+        if results.len() == 0 { results.insert("SourceGraphic", canvas.pixels.clone()) }
+        let tag = local_name(data, name)
+        let attrs = event_attrs[attr_start..attr_start+count]
+        let input = filter_string(data, attrs, "in")
+        if !input.is_empty() { canvas.pixels = filter_input(input, results, canvas.pixels) }
+        if span_eq(data, tag, "feGaussianBlur") {
+            let values = std.text.split_whitespace(filter_string(data, attrs, "stdDeviation").replace(",", " "))
+            let sx = std.num.parse_f64(values.get_cloned(0) ?? "") ?? 0.0
+            let sy = std.num.parse_f64(values.get_cloned(1) ?? "") ?? sx
+            blur_axis(mut canvas, sx * scale, false)
+            blur_axis(mut canvas, sy * scale, true)
+        } else if span_eq(data, tag, "feOffset") {
+            let dx = attr_len(data, attrs, "dx", 1.0, 0.0)
+            let dy = attr_len(data, attrs, "dy", 1.0, 0.0)
+            filter_shift(mut canvas, tf.a * dx + tf.c * dy, tf.b * dx + tf.d * dy)
+        } else if span_eq(data, tag, "feFlood") {
+            let color = parse_color(data, find_attr(data, attrs, "flood-color") ?? span_empty()) ?? rgba_black()
+            canvas_clear(mut canvas, pack_premul(color, attr_len(data, attrs, "flood-opacity", 1.0, 1.0)))
+        } else if span_eq(data, tag, "feComposite") {
+            let second = filter_string(data, attrs, "in2")
+            let b = filter_input(if second.is_empty() { "SourceGraphic" } else { second }, results, canvas.pixels)
+            composite_filter(data, attrs, mut canvas.pixels, b)
+        }
+        let result = filter_string(data, attrs, "result")
+        if !result.is_empty() && result != "SourceGraphic" { results.insert(result, canvas.pixels.clone()) }
+    }
+}
+
+test "icon filter moves a blurred silhouette behind the original shape" {
+    let art = r##"<svg width="12" height="5"><defs><filter id="shadow"><feGaussianBlur in="SourceAlpha" stdDeviation="1"/><feOffset dx="5" result="blur"/><feComposite in="SourceGraphic" in2="blur" operator="over"/></filter></defs><rect filter="url(#shadow)" fill="red" x="1" y="1" width="3" height="3"/></svg>"##
+    let surface = render(art, 12, 5)?
+    assert surface.pixels[104] == 255 && surface.pixels[107] == 255
+    assert surface.pixels[124] == 0 && surface.pixels[127] > 100 && surface.pixels[127] < 255
+}

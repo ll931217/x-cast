@@ -1,0 +1,167 @@
+namespace svg
+
+// Effects isolate a target once, including its fill, stroke and descendants.
+// Pop with zero opacity on budget exhaustion so a partial mask cannot leak art.
+priv struct Effects {
+    clip: Span = span_empty()
+    mask: Span = span_empty()
+    filter: Span = span_empty()
+    transform: Transform = tf_identity()
+    bounds: BBox = bbox_empty()
+    active: bool = false
+}
+
+priv fn local_effect(data: [u8], value: Span) -> Span {
+    if parse_paint(data, value) is .Some(.Url(id)) { return id }
+    span_empty()
+}
+
+priv fn begin_effects(mut st: RenderState, mut canvas: Canvas, mut ctx: Context) {
+    if st.in_defs || st.display_none { return }
+    if st.effects.clip.is_empty() && st.effects.mask.is_empty() && st.effects.filter.is_empty() { return }
+    st.effects.transform = st.transform
+    st.effects.active = push_composite_layer_mode(0.0, true, mut canvas, mut ctx)
+    if !st.effects.active { st.display_none = true }
+}
+
+priv fn effect_target(data: [u8], events: [XmlEvent], id: Span, tag: str, ctx: Context) -> Option<u64> {
+    if id.is_empty() { return .None }
+    let start = find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) ?? return .None
+    if events[start] is .Open { name, .. } {
+        if span_eq(data, local_name(data, name), tag) { return .Some(start) }
+    }
+    .None
+}
+
+// Groups and <use> have no single local path. For their objectBoundingBox
+// references, derive the footprint from occupied pixels in the isolated layer.
+priv fn layer_bounds(canvas: Canvas, tf: Transform) -> BBox {
+    let bounds = bbox_empty()
+    let inv = tf.invert() ?? return bounds
+    for y in 0..canvas.height {
+        for x in 0..canvas.width {
+            if canvas.pixels[4 * (y * canvas.width + x) + 3] == 0 { continue }
+            let p = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let dx = (std.f64.abs(inv.a) + std.f64.abs(inv.c)) * 0.5
+            let dy = (std.f64.abs(inv.b) + std.f64.abs(inv.d)) * 0.5
+            bbox_include(mut bounds, p.x - dx, p.y - dy)
+            bbox_include(mut bounds, p.x + dx, p.y + dy)
+        }
+    }
+    bounds
+}
+
+priv fn named_unit(data: [u8], attrs: [XmlAttr], key: str, value: str) -> bool {
+    let raw = find_attr(data, attrs, key) ?? return false
+    span_eq(data, trim_span(data, raw), value)
+}
+
+priv fn alpha_mask(data: [u8], attrs: [XmlAttr], mut styles: Vec<XmlAttr>) -> bool {
+    let alpha = named_unit(data, attrs, "mask-type", "alpha")
+    if find_attr(data, attrs, "style") is .Some(style) {
+        parse_style_into(data, style, mut styles)
+        for decl in styles {
+            if span_eq(data, decl.name, "mask-type") {
+                alpha = span_eq(data, trim_span(data, decl.val), "alpha")
+            }
+        }
+    }
+    alpha
+}
+
+priv fn mask_region(data: [u8], attrs: [XmlAttr], vp: Viewport, bounds: BBox) -> BBox {
+    let user = named_unit(data, attrs, "maskUnits", "userSpaceOnUse")
+    let w = if user { vp.ref_w } else { 1.0 }
+    let h = if user { vp.ref_h } else { 1.0 }
+    let sx = if user { 1.0 } else { bounds.max_x - bounds.min_x }
+    let sy = if user { 1.0 } else { bounds.max_y - bounds.min_y }
+    let x = (if user { 0.0 } else { bounds.min_x }) + sx * attr_len(data, attrs, "x", w, -0.1 * w)
+    let y = (if user { 0.0 } else { bounds.min_y }) + sy * attr_len(data, attrs, "y", h, -0.1 * h)
+    let width = sx * attr_len(data, attrs, "width", w, 1.2 * w)
+    let height = sy * attr_len(data, attrs, "height", h, 1.2 * h)
+    BBox { valid: true, min_x: x, min_y: y, max_x: x + width, max_y: y + height }
+}
+
+// The source channels are premultiplied, so the weighted sum already includes alpha.
+priv fn multiply_coverage(mut target: Canvas, mask: Canvas, alpha: bool, extent: BBox, inv: Transform) {
+    for y in 0..target.height {
+        for x in 0..target.width {
+            let i = 4 * (y * target.width + x)
+            if target.pixels[i + 3] == 0 { continue }
+            let amount = if alpha { mask.pixels[i + 3].to_u32() } else {
+                (2126 * mask.pixels[i].to_u32() + 7152 * mask.pixels[i+1].to_u32() +
+                    722 * mask.pixels[i+2].to_u32() + 5000) / 10000
+            }
+            if extent.valid {
+                let p = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                if p.x < extent.min_x || p.x >= extent.max_x || p.y < extent.min_y || p.y >= extent.max_y {
+                    amount = 0
+                }
+            }
+            if amount == 255 { continue }
+            for c in 0..4 {
+                target.pixels[i+c] = div255(target.pixels[i+c].to_u32() * amount).to_u8()
+            }
+        }
+    }
+}
+
+priv fn apply_coverage(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp: Viewport, use_depth: u64,
+    effects: Effects, clipping: bool, mut canvas: Canvas, mut ctx: Context,
+) -> bool {
+    let id = if clipping { effects.clip } else { effects.mask }
+    let tag = if clipping { "clipPath" } else { "mask" }
+    let start = effect_target(data, events, id, tag, ctx) ?? return clipping
+    if ancestor_contains(ctx, start) || use_depth >= MAX_USE_DEPTH || render_budget_spent(ctx) { return false }
+    let .Open { attr_start, attr_len: count, .. } = events[start] else { return false }
+    let attrs = event_attrs[attr_start..attr_start + count]
+    let units = if clipping { "clipPathUnits" } else { "maskContentUnits" }
+    let object_space = named_unit(data, attrs, units, "objectBoundingBox")
+    let alpha = clipping || alpha_mask(data, attrs, mut ctx.styles)
+    let inv = effects.transform.invert() ?? return false
+    let bounds = if !effects.bounds.valid && (object_space || !clipping) {
+        layer_bounds(canvas, effects.transform)
+    } else { effects.bounds }
+    let extent = if clipping { bbox_empty() } else { mask_region(data, attrs, vp, bounds) }
+    let base = default_state()
+    base.effect_root = true
+    base.clipping = clipping
+    base.transform = effects.transform
+    let viewport = vp.clone()
+    if object_space {
+        if !bounds.valid { return false }
+        let offset = tf_translate(bounds.min_x, bounds.min_y)
+        let scale = tf_scale(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y)
+        base.transform = tf_mul(base.transform, tf_mul(offset, scale))
+        if !base.transform.is_finite() { return false }
+        viewport.ref_w = 1.0
+        viewport.ref_h = 1.0
+    }
+    if !push_composite_layer_mode(0.0, true, mut canvas, mut ctx) { return false }
+    ancestor_push(mut ctx, start)
+    render_subtree(data, events, event_attrs, start, true, viewport, base, use_depth + 1, mut canvas, mut ctx)
+    ancestor_pop(mut ctx)
+    let target = ctx.layers.len() - 1
+    multiply_coverage(mut ctx.layers[target], canvas, alpha, extent, inv)
+    pop_composite_layer(mut canvas, mut ctx)
+    !render_budget_spent(ctx)
+}
+
+priv fn finish_effects(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp: Viewport, use_depth: u64,
+    effects: Effects, mut canvas: Canvas, mut ctx: Context,
+) {
+    if !effects.active { return }
+    if effect_target(data, events, effects.filter, "filter", ctx) is .Some(start) {
+        apply_filter(data, events, event_attrs, start, effects.transform, mut canvas, mut ctx)
+        ctx.dirty_min = 0
+        ctx.dirty_max = canvas.height
+    }
+    let ok = effects.clip.is_empty() || apply_coverage(data, events, event_attrs, vp, use_depth, effects, true, mut canvas, mut ctx)
+    if ok && (effects.mask.is_empty() || apply_coverage(data, events, event_attrs, vp, use_depth, effects, false, mut canvas, mut ctx)) {
+        let last = ctx.layer_ops.len() - 1
+        ctx.layer_ops[last] = 1.0
+    }
+    pop_composite_layer(mut canvas, mut ctx)
+}

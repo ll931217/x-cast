@@ -1,0 +1,60 @@
+namespace svg
+
+test "clip paths intersect nested transformed groups without clipping siblings" {
+    let s = render(r##"<svg width="8" height="4">
+      <defs>
+        <clipPath id="a" transform="translate(1 0)"><rect width="4" height="4" fill="none"/></clipPath>
+        <clipPath id="b"><rect y="1" width="8" height="2"/></clipPath>
+      </defs>
+      <g transform="translate(1 0)" style="clip-path:url(#a)" opacity=".5">
+        <g clip-path="url(#b)"><rect width="8" height="4" fill="red"/></g>
+      </g>
+      <rect x="7" width="1" height="4" fill="blue"/>
+    </svg>"##, 0, 0)?
+    for y in 0..4 {
+        for x in 0..8 {
+            let i = (y * 8 + x) * 4
+            if x == 7 { assert s.pixels[i+2] == 255 && s.pixels[i+3] == 255 }
+            else if x >= 2 && x < 6 && y >= 1 && y < 3 {
+                assert s.pixels[i] == 255 && s.pixels[i+3] == 128
+            } else { assert s.pixels[i+3] == 0 }
+        }
+    }
+}
+
+test "object bounding box clips preserve evenodd holes and local use references" {
+    let s = render(r##"<svg width="12" height="8">
+        <defs>
+          <path id="hole" d="M0 0H1V1H0Z M.25 .25H.75V.75H.25Z"/>
+          <clipPath id="frame" clipPathUnits="objectBoundingBox"><use href="#hole" clip-rule="evenodd"/></clipPath>
+        </defs>
+        <rect x="2" width="8" height="8" clip-path="url(#frame)"/>
+    </svg>"##, 0, 0)?
+    assert s.pixels[2*4+3] == 255
+    assert s.pixels[(4*12+5)*4+3] == 0
+    assert s.pixels[(4*12+9)*4+3] == 255
+}
+
+test "mask luminance and alpha multiply isolated premultiplied artwork" {
+    let s = render(r##"<svg width="8" height="2">
+      <defs>
+        <mask id="lum"><rect width="4" height="2" fill="white"/><rect x="2" width="2" height="2" fill="black"/></mask>
+        <mask id="alpha" style="mask-type:alpha" maskContentUnits="objectBoundingBox">
+          <rect width="50%" height="100%" fill="black" fill-opacity=".5"/>
+        </mask>
+      </defs>
+      <rect width="4" height="2" mask="url(#lum)" fill="red"/>
+      <g mask="url(#alpha)"><rect x="4" width="4" height="2" fill="blue"/></g>
+    </svg>"##, 0, 0)?
+    assert s.pixels[3] == 255 && s.pixels[11] == 0
+    assert s.pixels[18] == 255 && s.pixels[19] == 128 && s.pixels[31] == 0
+}
+
+test "cyclic coverage references terminate without masking unrelated siblings" {
+    let s = render(r##"<svg width="2" height="1">
+      <clipPath id="a" clip-path="url(#a)"><rect width="2" height="1"/></clipPath>
+      <rect width="2" height="1" clip-path="url(#a)"/>
+      <rect x="1" width="1" height="1"/>
+    </svg>"##, 0, 0)?
+    assert s.pixels[3] == 0 && s.pixels[7] == 255
+}
