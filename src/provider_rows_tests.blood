@@ -1,0 +1,36 @@
+namespace xcast.provider_rows
+
+test "candidate rows preserve data and visibility but carry the registered provider" {
+    let batch = std.json.decode<Batch>(request(r#"{"provider":"toy","kind":"candidates","rows":[null,{"id":0},{"id":"a","provider":"other","rootSearch":{"when":"empty","extra":1},"data":["x"]},{"id":""},{"id":"b","rootSearch":[]}]}"#)?)?
+    assert batch.invalid.len() == 3 && batch.invalid[0] == 0 && batch.invalid[1] == 1 && batch.invalid[2] == 3
+    assert batch.rows.len() == 2
+    assert batch.rows[0].get("provider")? == .Str("toy")
+    let root = batch.rows[0].get("rootSearch") ?? .Null
+    assert root.get("when")? == .Str("empty") && root.get_view("extra").is_some()
+    assert batch.rows[0].get_view("data").is_some()
+    assert (batch.rows[1].get("rootSearch") ?? .Null).get("when")? == .Str("always")
+}
+
+test "answers and fallbacks default to searching" {
+    let item = std.json.decode<std.json.Value>(r#"{"id":"one","answer":false,"fallback":false,"rootSearch":{"when":"invalid"}}"#)?
+    let answer = candidate(item, "demo", "answers")
+    assert answer.get("answer")? == .Bool(true)
+    assert (answer.get("rootSearch") ?? .Null).get("when")? == .Str("searching")
+    let fallback = candidate(item, "demo", "fallbacks")
+    assert fallback.get("fallback")? == .Bool(true)
+    assert (fallback.get("rootSearch") ?? .Null).get("when")? == .Str("searching")
+}
+
+test "filters expose just provider, namespaced ID and title" {
+    let batch = std.json.decode<Batch>(request(r#"{"provider":"docs","kind":"filters","rows":[{"id":"api","title":"","extra":"omit"},{"id":1,"title":"One"}]}"#)?)?
+    assert batch.rows.len() == 2 && batch.invalid.is_empty()
+    assert batch.rows[0].get("id")? == .Str("@docs:api")
+    assert batch.rows[0].get("title")? == .Str("api") && batch.rows[0].len() == 3
+    assert batch.rows[1].get("id")? == .Str("@docs:1")
+}
+
+test "owned actions require nonblank strings and retain metadata" {
+    let batch = std.json.decode<Batch>(request(r#"{"provider":"docs","kind":"actionsFor","rows":[{"id":1,"title":"X"},{"id":"a","title":" \u00a0\ufeff\u202f"},{"id":"open","title":"Open","section":"main"},{"id":" ","title":"X"}]}"#)?)?
+    assert batch.invalid.len() == 3 && batch.invalid[2] == 3
+    assert batch.rows.len() == 1 && batch.rows[0].get("section")? == .Str("main")
+}

@@ -51,17 +51,24 @@ function diagnostic(registry, id, what, message, row) {
   if (registry.errors.length > 50) registry.errors.shift()
 }
 
-function jsonCopy(value) {
-  return JSON.parse(JSON.stringify(value, function(key, item) {
+function encodeRow(value) {
+  var parents = []
+  return JSON.stringify(value, function(key, item) {
     if (typeof item === "number" && !isFinite(item)) throw new Error("Non-finite JSON number")
+    if (item && typeof item === "object") {
+      // Leave room for the enclosing batch in Blood's 128-level JSON reader.
+      while (parents.length && parents[parents.length - 1] !== this) parents.pop()
+      if (parents.length >= 125) throw new Error("Excessive JSON nesting")
+      parents.push(item)
+    }
     return item
-  }))
+  })
 }
 
 function object(value) { return value !== null && typeof value === "object" && !Array.isArray(value) }
 
 // Invoke once, then isolate each row: one broken row must not hide its siblings.
-function guardedList(registry, id, what, fn, normalize) {
+function guardedList(registry, id, what, fn) {
   var list
   try { list = fn() } catch (e) {
     diagnostic(registry, id, what, "Provider invocation failed")
@@ -71,29 +78,23 @@ function guardedList(registry, id, what, fn, normalize) {
     diagnostic(registry, id, what, "Expected list")
     return []
   }
-  var out = []
-  for (var i = 0; i < list.length; i++) {
-    try {
-      var row = jsonCopy(list[i])
-      if (!object(row) || !row.id) throw new Error("Invalid row")
-      out.push(normalize(row))
-    } catch (e) {
-      diagnostic(registry, id, what, "Invalid row", i)
-    }
-  }
-  return out
-}
+  if (!list.length) return []
 
-function candidateRow(row, id, kind) {
-  row.provider = id
-  if (kind === "fallbacks") row.fallback = true
-  if (kind === "answers") row.answer = true
-  var root = object(row.rootSearch) ? row.rootSearch : {}
-  if (["always", "empty", "searching"].indexOf(root.when) < 0) {
-    root.when = kind === "candidates" ? "always" : "searching"
+  // Encode once. A null placeholder keeps positions intact even for a getter
+  // that throws, a cyclic object or a value that JSON.stringify omits.
+  var rows = []
+  for (var i = 0; i < list.length; i++) {
+    try { rows.push(encodeRow(list[i]) || "null") }
+    catch (e) { rows.push("null") }
   }
-  row.rootSearch = root
-  return row
+  var body = '{"provider":' + JSON.stringify(id) + ',"kind":' + JSON.stringify(what)
+    + ',"rows":[' + rows.join(",") + ']}'
+  var batch = JSON.parse(typeof module === "undefined"
+    ? Quickshell.core("provider_rows", body) : require("../../tests/native.js")("provider_rows", body))
+  for (var j = 0; j < batch.invalid.length; j++) {
+    diagnostic(registry, id, what, "Invalid row", batch.invalid[j])
+  }
+  return batch.rows
 }
 
 function candidateLists(registry, what, query) {
@@ -103,8 +104,7 @@ function candidateLists(registry, what, query) {
     var provider = registry.providers[id]
     if (what !== "candidates" && typeof provider[what] !== "function") continue
     out = out.concat(guardedList(registry, id, what,
-      function() { return what === "candidates" ? provider.candidates() : provider[what](query) },
-      function(row) { return candidateRow(row, id, what) }))
+      function() { return what === "candidates" || what === "filters" ? provider[what]() : provider[what](query) }))
   }
   return out
 }
@@ -123,27 +123,15 @@ function answers(registry, query) {
 
 // Dropdown entries from every provider, as {id: "@<provider>:<id>", title, provider}.
 function filters(registry) {
-  var out = []
-  for (var i = 0; i < registry.order.length; i++) {
-    var id = registry.order[i]
-    var provider = registry.providers[id]
-    if (typeof provider.filters !== "function") continue
-    out = out.concat(guardedList(registry, id, "filters", function() { return provider.filters() }, function(row) {
-      return { id: "@" + id + ":" + row.id, title: String(row.title || row.id), provider: id }
-    }))
-  }
-  return out
+  return candidateLists(registry, "filters")
 }
 
 function actionsFor(registry, candidate) {
   if (!object(candidate)) return []
   var provider = registry.providers[candidate.provider]
   if (!provider) return []
-  return guardedList(registry, provider.id, "actionsFor", function() { return provider.actionsFor(jsonCopy(candidate)) }, function(row) {
-    if (typeof row.id !== "string" || !row.id.trim() || typeof row.title !== "string" || !row.title.trim()) {
-      throw new Error("Invalid action")
-    }
-    return row
+  return guardedList(registry, provider.id, "actionsFor", function() {
+    return provider.actionsFor(JSON.parse(encodeRow(candidate)))
   })
 }
 
