@@ -1,0 +1,187 @@
+namespace xcast.root
+
+@derive(std.Json)
+priv struct Section {
+    id: str
+    title: str
+    rows: Vec<std.json.Value>
+}
+
+priv fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? .Null
+}
+
+priv fn text(obj: std.json.Value, key: str) -> str {
+    let .Some(value) = obj.get_view(key) else { return "" }
+    value.as_str() ?? ""
+}
+
+priv fn rows(obj: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let .Some(value) = obj.get_view(key) else { return [] }
+    let .List(items) = value else { return [] }
+    Vec { items: items.clone() }
+}
+
+priv fn index_by_id(obj: std.json.Value, key: str) -> Map<str, std.json.Value> {
+    let index: Map<str, std.json.Value> = Map.new()
+    let .Some(value) = obj.get_view(key) else { return index }
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            index.insert(keys.get(i).clone(), values.get(i).clone())
+        }
+    }
+    index
+}
+
+// Keep provider-specific data but replace stale metadata, without duplicate JSON keys.
+priv fn without(obj: std.json.Value, excluded: Vec<str>) -> std.json.ObjectBuilder {
+    let result = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !excluded.contains(keys.get(i)) {
+                result.push(keys.get(i), values.get(i))
+            }
+        }
+    }
+    result
+}
+
+priv fn order(row: std.json.Value) -> Option<f64> {
+    field(row, "favoriteOrder").as_f64()
+}
+
+priv fn compare_order(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn decorate(candidate: std.json.Value, settings: std.json.Value, visits: std.json.Value, now: Option<f64>) -> std.json.Value {
+    let result = without(candidate, ["alias", "favoriteOrder", "frecency", "openedAt", "searchTerms"])
+    result.push("alias", .Str(std.text.lower(text(settings, "alias"))))
+    let favorite = field(settings, "favoriteOrder")
+    result.push("favoriteOrder", if favorite.is_number() { favorite } else { .Null })
+    let score: f64 = 1.0
+    if now is .Some(ms) {
+        if field(visits, "anchor").as_f64() is .Some(anchor) {
+            score = xcast.history.score(anchor, ms / 1000.0)
+        }
+    }
+    result.push("frecency", std.json.Value.from_f64(score))
+    if visits.is_null() || visits.get_view("openedAt").is_some() {
+        result.push("openedAt", field(visits, "openedAt"))
+    }
+    let terms = rows(visits, "searchTerms")
+    result.push("searchTerms", .List(terms.items))
+    result.finish()
+}
+
+priv fn matches(candidate: std.json.Value, filter: str) -> bool {
+    if filter.is_empty() { return true }
+    if !filter.starts_with("@") { return text(candidate, "typeLabel") == filter }
+    let at = filter.find(":") ?? 0
+    at > 0 && text(candidate, "provider") == filter[1..at] && text(candidate, "category") == filter[at + 1..filter.len()]
+}
+
+priv fn answers(input: std.json.Value) -> Vec<Section> {
+    let groups: Vec<Section> = []
+    let positions: Map<str, u64> = Map.new()
+    for row in rows(input, "answers") {
+        let title = text(row, "section")
+        if !positions.contains(title) {
+            let id = if title.is_empty() { "answers" } else { "answers:${std.text.lower(title)}" }
+            positions.insert(title.clone(), groups.len())
+            groups.push(Section { id, title: title.clone(), rows: [] })
+        }
+        let index = positions.get(title) ?? 0
+        groups[index].rows.push(row.clone())
+    }
+    groups
+}
+
+priv fn add(mut groups: Vec<Section>, id: str, title: str, move items: Vec<std.json.Value>) {
+    if !items.is_empty() {
+        groups.push(Section { id: id.clone(), title: title.clone(), rows: move items })
+    }
+}
+
+priv fn ranked(pool: Vec<std.json.Value>, query: str, options: std.json.Value, limit: u64) -> Vec<std.json.Value> {
+    let result: Vec<std.json.Value> = []
+    for i in xcast.ranker.rank(pool, query, options) {
+        if result.len() == limit { break }
+        result.push(pool[i].clone())
+    }
+    result
+}
+
+priv fn search(input: std.json.Value) -> Vec<Section> {
+    let query = text(input, "query").trim()
+    let filter = text(input, "filter")
+    let commands = index_by_id(input, "commands")
+    let history = index_by_id(input, "frecency")
+    let now = field(input, "nowMs")
+    let sensitivity = text(input, "sensitivity")
+    let opts = std.json.object()
+    opts.push("sensitivity", .Str(if sensitivity.is_empty() { "medium" } else { sensitivity }))
+    opts.push("nowMs", now)
+    let options = opts.finish()
+    let groups = answers(input)
+    let pool: Vec<std.json.Value> = []
+    let favorites: Vec<std.json.Value> = []
+    let taken: Set<str> = Set.new()
+    for candidate in rows(input, "candidates") {
+        if !matches(candidate, filter) { continue }
+        let id = text(candidate, "id")
+        let settings = commands.get(id) ?? std.json.Value.Null
+        if field(settings, "enabled").as_bool() == .Some(false) { continue }
+        if !query.is_empty() && text(field(candidate, "rootSearch"), "when") == "empty" { continue }
+        let row = decorate(candidate, settings, history.get(id) ?? .Null, now.as_f64())
+        if query.is_empty() && order(row).is_some() {
+            let _ = taken.insert(id)
+            favorites.push(row)
+        } else {
+            pool.push(row)
+        }
+    }
+    if !query.is_empty() {
+        add(mut groups, "results", "Results", ranked(pool, query, options, pool.len()))
+        add(mut groups, "fallback-commands", "Use “$query” with…", rows(input, "fallbacks"))
+        return groups
+    }
+
+    favorites.sort_by { a, b => compare_order(order(a) ?? 0.0, order(b) ?? 0.0) }
+    add(mut groups, "favorites", "Favorites", move favorites)
+
+    // Search-only rows can still be suggested after a visit (SPEC §7.2).
+    let recent = pool.filter { row => !taken.contains(text(row, "id")) && (field(row, "frecency").as_f64() ?? 1.0) > 1.0 }
+    let suggestions = ranked(recent, "", options, 6)
+    for row in suggestions { let _ = taken.insert(text(row, "id")) }
+    add(mut groups, "suggestions", "Suggestions", move suggestions)
+
+    let remaining: Vec<std.json.Value> = []
+    let apps: Vec<std.json.Value> = []
+    for row in pool {
+        if taken.contains(text(row, "id")) || text(field(row, "rootSearch"), "when") == "searching" { continue }
+        if text(row, "type") == "application" { apps.push(row.clone()) }
+        else { remaining.push(row.clone()) }
+    }
+    add(mut groups, "commands", "Commands", ranked(remaining, "", options, remaining.len()))
+    add(mut groups, "apps", "Applications", ranked(apps, "", options, apps.len()))
+    groups
+}
+
+/// The provider has already resolved answers, fallbacks and owned actions.
+/// Return the backend's plain JSON rows, without exposing ranker internals.
+pub fn request(json: str) -> str {
+    let input = std.json.Value.parse(json) ?? std.json.Value.Null
+    match text(input, "op") {
+        "search" => std.json.encode(search(input)),
+        "actions" => std.json.encode(actions(field(input, "candidate"), rows(input, "own"))),
+        "decorate" => {
+            let candidate = field(input, "candidate")
+            let id = text(candidate, "id")
+            decorate(candidate, field(field(input, "commands"), id), field(field(input, "frecency"), id), field(input, "nowMs").as_f64()).encode()
+        },
+        "reorder" => reorder(field(input, "commands"), text(input, "id"), text(input, "action")).encode(),
+        "filters" => std.json.encode(filters(input)),
+        _ => "null",
+    }
+}

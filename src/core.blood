@@ -14,6 +14,7 @@ priv fn answer(line: str) -> str fails { std.json.Bad } {
         "windows" => xcast.windows.request(json)
         "emoji" => xcast.emoji.request(json)
         "scripts" => xcast.scripts.request(json)?
+        "root" => xcast.root.request(json)
         _ => r#"{"error":"unknown core method"}"#
     }
 }

@@ -1,0 +1,114 @@
+namespace xcast.root
+
+priv struct Action {
+    id: str
+    title: str
+    shortcut: str = ""
+    section: str
+    icon: str
+}
+
+priv fn action(spec: Action) -> std.json.Value {
+    let item = std.json.object()
+    item.push("id", .Str(spec.id.clone()))
+    item.push("title", .Str(spec.title.clone()))
+    item.push("shortcut", .Str(spec.shortcut.clone()))
+    item.push("section", .Str(spec.section.clone()))
+    item.push("icon", .Str(spec.icon.clone()))
+    item.finish()
+}
+
+priv fn actions(candidate: std.json.Value, own: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    if own.is_empty() { return [] }
+    let primary = without(own[0], ["shortcut", "section"])
+    let shortcut = text(own[0], "shortcut")
+    primary.push("shortcut", .Str(if shortcut.is_empty() { "↵" } else { shortcut }))
+    primary.push("section", .Str("primary"))
+    let list = [primary.finish()]
+    for i in 1..own.len() { list.push(own[i].clone()) }
+    if field(candidate, "answer").as_bool() == .Some(true) || field(candidate, "fallback").as_bool() == .Some(true) {
+        return list
+    }
+
+    if field(candidate, "favoriteOrder").is_null() {
+        list.push(action(Action { id: "favorite-add", title: "Add to Favorites", shortcut: "Ctrl Shift F", section: "favorites", icon: "" }))
+    } else {
+        list.push(action(Action { id: "favorite-remove", title: "Remove from Favorites", shortcut: "Ctrl Shift F", section: "favorites", icon: "" }))
+        list.push(action(Action { id: "favorite-up", title: "Move Up in Favorites", shortcut: "Ctrl Alt ↑", section: "favorites", icon: "" }))
+        list.push(action(Action { id: "favorite-down", title: "Move Down in Favorites", shortcut: "Ctrl Alt ↓", section: "favorites", icon: "" }))
+    }
+    if text(candidate, "alias").is_empty() {
+        list.push(action(Action { id: "set-alias", title: "Set Alias", section: "configure", icon: "" }))
+    } else {
+        list.push(action(Action { id: "set-alias", title: "Change Alias", section: "configure", icon: "" }))
+        list.push(action(Action { id: "remove-alias", title: "Remove Alias", section: "configure", icon: "" }))
+    }
+    if (field(candidate, "frecency").as_f64() ?? 1.0) > 1.0 {
+        list.push(action(Action { id: "reset-ranking", title: "Reset Ranking", section: "configure", icon: "" }))
+    }
+    list.push(action(Action { id: "disable", title: "Disable Command", shortcut: "Alt Shift D", section: "delete", icon: "" }))
+    list
+}
+
+priv struct Favorite {
+    id: str
+    position: f64
+}
+
+priv fn reorder(commands: std.json.Value, id: str, operation: str) -> std.json.Value {
+    let favorites: Vec<Favorite> = []
+    if commands is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if order(values.get(i)) is .Some(position) {
+                favorites.push(Favorite { id: keys.get(i).clone(), position })
+            }
+        }
+    }
+    favorites.sort_by { a, b => compare_order(a.position, b.position) }
+    let index = favorites.len()
+    for i in 0..favorites.len() {
+        if favorites[i].id == id { index = i }
+    }
+    let result = std.json.object()
+    if index == favorites.len() {
+        if operation == "favorite-add" {
+            favorites.push(Favorite { id: id.clone(), position: 0.0 })
+        }
+    } else if operation == "favorite-remove" {
+        let _ = favorites.try_remove(index)
+        result.push(id, .Null)
+    } else if operation == "favorite-up" && index > 0 {
+        favorites.swap(index, index - 1)
+    } else if operation == "favorite-down" && index + 1 < favorites.len() {
+        favorites.swap(index, index + 1)
+    }
+    for i in 0..favorites.len() {
+        result.push(favorites[i].id, std.json.Value.from_u64(i))
+    }
+    result.finish()
+}
+
+@derive(std.Json)
+priv struct Filter {
+    id: str
+    title: str
+}
+
+priv fn filters(input: std.json.Value) -> Vec<Filter> {
+    let seen: Set<str> = Set.new()
+    let labels: Vec<str> = []
+    for candidate in rows(input, "candidates") {
+        let label = text(candidate, "typeLabel")
+        if !label.is_empty() && seen.insert(label.clone()) {
+            labels.push(label)
+        }
+    }
+    // JavaScript Array.sort compares strings by UTF-16 code units.
+    labels.sort_by { a, b => std.slice.cmp<u16>(std.utf16.utf8_to_utf16(a), std.utf16.utf8_to_utf16(b)) }
+    let result = [Filter { id: "", title: "All" }]
+    for label in labels { result.push(Filter { id: label.clone(), title: label.clone() }) }
+    for item in rows(input, "extra") {
+        result.push(Filter { id: text(item, "id"), title: text(item, "title") })
+    }
+    result
+}

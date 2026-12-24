@@ -1,0 +1,153 @@
+namespace xcast.ranker
+
+priv fn match_query(text: str, q: str) -> Hit {
+    fuzzy(normalize(text), std.utf16.utf8_to_utf16(q.lower()), false)
+}
+
+test "normalize lowercases and marks camelCase boundaries" {
+    let n = normalize("LibreOffice")
+    assert n.units == std.utf16.utf8_to_utf16("libreoffice")
+    for i in 0..n.boundaries.len() { assert n.boundaries[i] == (i == 5) }
+}
+
+test "transliteration folds diacritics and expands ligatures" {
+    assert transliterate("Café Ærø Straße") == "Cafe AEro Strasse"
+    assert transliterate("台灣🌅") == "台灣🌅"
+}
+
+test "golden fuzzy scores, adjacency, camel case and separators" {
+    assert match_query("Firefox", "fir") == Hit { score: 8.0 }
+    assert match_query("Firefox", "fx") == Hit { score: 5.0 }
+    assert match_query("LibreOffice Writer", "lw") == Hit { score: 6.0 }
+    assert match_query("LibreOffice Writer", "lo") == Hit { score: 6.0 }
+    assert match_query("Visual Studio Code", "vsc") == Hit { score: 8.0 }
+    assert match_query("foo-bar", "f-b") == Hit { score: 7.0 }
+    assert match_query("Font Viewer", "fir") == Hit { score: 6.0 }
+    assert match_query("LibreOffice Writer", "fir") == Hit { score: 5.0 }
+}
+
+test "exact, unmatched, skipped separators and literal dots" {
+    assert match_query("Firefox", "firefox").score == MAX_SCORE
+    assert match_query("abc", "cba") == Hit {}
+    assert match_query("Files", "fir") == Hit {}
+    assert match_query("ab", "abc") == Hit {}
+    assert match_query("Firefox", "fire ") == Hit { score: 10.0, skipped: 1 }
+    assert fuzzy(normalize("org-gnome"), std.utf16.utf8_to_utf16("org.g"), true) == Hit {}
+    assert match_query("org-gnome", "org.g") != Hit {}
+}
+
+test "sensitivity thresholds use only non-skipped rows" {
+    assert passes(Hit { score: 6.0 }, 3, "medium")
+    assert !passes(Hit { score: 5.0 }, 3, "medium")
+    assert passes(Hit { score: 5.5 }, 3, "medium")
+    assert !passes(Hit { score: 5.5 }, 4, "medium")
+    assert passes(Hit { score: 5.5, skipped: 1 }, 4, "medium")
+    assert !passes(Hit { score: 6.0 }, 3, "high")
+    assert passes(Hit { score: 6.5 }, 3, "high")
+    assert passes(Hit { score: -3.0 }, 3, "low")
+    assert !passes(Hit { score: 5.0 }, 3, "")
+    assert passes(Hit { score: MAX_SCORE }, 9, "high")
+    assert !passes(Hit {}, 1, "low")
+}
+
+priv fn order(rows: str, query: str, sensitivity: str) -> str {
+    request("{\"candidates\":$rows,\"query\":${std.json.encode(query)},\"options\":{\"sensitivity\":\"$sensitivity\",\"nowMs\":1800000000000}}")
+}
+
+test "realistic application results and sensitivity" {
+    let rows = r#"[{"title":"Firefox"},{"title":"Files"},{"title":"Fire Dragon"},{"title":"Chromium"},{"title":"Signal"},{"title":"LibreOffice Writer"},{"title":"Alacritty"},{"title":"Font Viewer"}]"#
+    assert order(rows, "fir", "medium") == "[2,0,7]"
+    assert order(rows, "fir", "high") == "[2,0]"
+    let visited = rows.replace(r#""Firefox""#, r#""Firefox","frecency":101"#)
+    assert order(visited, "fir", "medium") == "[0,2,7]"
+}
+
+test "exact aliases outrank exact titles and alias prefixes outrank stronger matches" {
+    assert prefix("ff", "ff") == .Exact
+    assert prefix("ffx", "ff") == .Prefix
+    assert prefix("f", "ff") == .None
+    let rows = r#"[{"title":"Firefox","alias":"ff"},{"title":"ff","frecency":500},{"title":"Fluffy"}]"#
+    assert order(rows, "ff", "") == "[0,1,2]"
+    let alt = r#"[{"title":"Fluffy Forest"},{"title":"Xylophone","alias":"flu"}]"#
+    assert order(alt, "fl", "") == "[1,0]"
+}
+
+test "learned exact, prefix and overbounds expire after seventeen days" {
+    let c = std.json.Value.parse(r#"{"searchTerms":[{"term":"browser"}],"openedAt":1799913600000}"#)?
+    let now = std.json.Value.parse(r#"{"nowMs":1800000000000}"#)?
+    assert learned(c, make_query("browser", now), 101.0) == 30
+    assert learned(c, make_query("brow", now), 101.0) == 20
+    assert learned(c, make_query("browsers!", now), 101.0) == 12
+    assert learned(c, make_query("browser1234", now), 101.0) == 0
+    assert learned(c, make_query("browser", now), 1.0) == 0
+    let rows = r#"[{"title":"Firefox","subtitle":"Web Browser","openedAt":1799913600000,"frecency":101,"searchTerms":["web"]},{"title":"Web Builder"}]"#
+    assert order(rows, "web", "") == "[0,1]"
+    assert order(rows.replace("1799913600000", "1798444800000"), "web", "") == "[1,0]"
+}
+
+test "only matched terms with overbounds of three beat a better title" {
+    let one = r#"[{"title":"Terminal","openedAt":1799913600000,"frecency":50,"searchTerms":["te"]},{"title":"Tetris"}]"#
+    assert order(one, "tetr", "") == "[1]"
+    let two = r#"[{"title":"Kitty","keywords":["terminal"],"openedAt":1799913600000,"frecency":50,"searchTerms":["t"]},{"title":"Tetris"}]"#
+    assert order(two, "term", "") == "[0]"
+    assert order(two.replace("Tetris", "Termius"), "term", "") == "[0,1]"
+}
+
+test "whole-word boost beats a longer prefix" {
+    let q = make_query("writer", .Null)
+    let writer = std.json.Value.parse(r#"{"title":"LibreOffice Writer"}"#)?
+    let notes = std.json.Value.parse(r#"{"title":"Writerly Notes App"}"#)?
+    assert record(writer, q, 0).title_score == 14.5
+    assert record(notes, q, 1).title_score == 14.0
+    assert whole_word(normalize("LibreOffice Writer"), std.utf16.utf8_to_utf16("office"))
+    assert !whole_word(normalize("Firefox"), std.utf16.utf8_to_utf16("fire"))
+    assert order(r#"[{"title":"Writerly Notes App"},{"title":"LibreOffice Writer"}]"#, "writer", "") == "[1,0]"
+}
+
+test "empty query prioritizes pins, frecency, alias, type and numeric title" {
+    let rows = r#"[{"type":"command","title":"Zeta"},{"type":"application","title":"Beta"},{"type":"application","title":"Alpha"},{"type":"command","title":"Gamma","alias":"g"},{"title":"Pinned Two","pinPriority":2},{"title":"Pinned One","pinPriority":1},{"title":"Hot","frecency":300}]"#
+    assert order(rows, "", "") == "[5,4,6,3,2,1,0]"
+    assert order(r#"[{"title":"Code 10"},{"title":"Code 2"},{"title":"Code 02"}]"#, "", "") == "[1,2,0]"
+}
+
+test "exact titles precede fuzzy titles" {
+    assert order(r#"[{"title":"Code Editor","type":"application"},{"title":"Code","type":"command"}]"#, "code", "") == "[1,0]"
+}
+
+test "subtitle counts only if different" {
+    let files = std.json.Value.parse(r#"{"title":"Files","subtitle":"files"}"#)?
+    let nautilus = std.json.Value.parse(r#"{"title":"Nautilus","subtitle":"Files"}"#)?
+    assert record(files, make_query("fil", .Null), 0).subtitle_score == -MAX_SCORE
+    let r = record(nautilus, make_query("files", .Null), 0)
+    assert r.subtitle_score == MAX_SCORE
+    assert r.matched
+}
+
+test "bundle id searches require dots" {
+    let rows = r#"[{"title":"Firefox","bundleId":"org.mozilla.firefox"}]"#
+    assert order(rows, "mozilla", "") == "[]"
+    assert order(rows, "org.moz", "") == "[0]"
+}
+
+test "pinned matching, pinned always, matching and always-visible buckets" {
+    let rows = r#"[{"title":"Firefox"},{"title":"Pinned Fire","pinPriority":1},{"title":"Search Web","alwaysMatching":true},{"title":"Pinned Always","pinPriority":0,"alwaysMatching":true}]"#
+    assert order(rows, "fire", "") == "[1,3,0,2]"
+}
+
+test "boost, contact and alternate title exceptions" {
+    let boosted = r#"[{"title":"Files"},{"title":"Safari","boostedTerms":["fi"],"keywords":["fi"]}]"#
+    assert order(boosted, "fi", "") == "[1,0]"
+    assert order(boosted.replace(r#""Files""#, r#""Files","frecency":3"#), "fi", "") == "[0,1]"
+    let contact = r#"[{"title":"Code","type":"contact"},{"title":"Code Editor","type":"application"}]"#
+    assert order(contact, "code", "") == "[1,0]"
+    let alt = r#"[{"title":"Text Editor","alternateTitles":["Code"]},{"title":"Code Editor"}]"#
+    assert order(alt, "code", "") == "[0,1]"
+}
+
+test "large buckets keep input order on ties" {
+    let rows: Vec<std.json.Value> = []
+    for _ in 0..100 { rows.push(std.json.Value.parse(r#"{"title":"Identical"}"#)?) }
+    let indices = rank(rows, "iden", .Null)
+    assert indices.len() == 100
+    for i in 0..100 { assert indices[i] == i }
+}

@@ -1,0 +1,118 @@
+namespace xcast.root
+
+test "root empty requests" {
+    assert request(r#"{"op":"search"}"#) == "[]"
+    assert request(r#"{"op":"actions"}"#) == "[]"
+    assert request(r#"{"op":"filters"}"#) == r#"[{"id":"","title":"All"}]"#
+    assert request(r#"{"op":"reorder"}"#) == "{}"
+    assert request(r#"{"op":"unknown"}"#) == "null"
+}
+
+priv fn result(input: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(request(input))?
+}
+
+priv fn ids(items: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..items.len() { names.push(text(items.at(i) ?? .Null, "id")) }
+    names
+}
+
+test "root decoration replaces stale metadata and preserves provider data" {
+    let plain = result(r#"{"op":"decorate","candidate":{"id":"app","alias":"stale","favoriteOrder":0,"data":{"key":4}},"commands":{"app":{"favoriteOrder":"zero"}}}"#)?
+    assert plain.get("data")?.get("key")?.as_u64() == .Some(4)
+    assert plain.get("alias")?.as_str() == .Some("")
+    assert plain.get("favoriteOrder")?.is_null()
+    assert plain.get("openedAt")?.is_null()
+    assert plain.get("searchTerms")?.encode() == "[]"
+    assert plain.get("frecency")?.as_f64() == .Some(1.0)
+    let item = result(r#"{"op":"decorate","candidate":{"id":"app"},"commands":{"app":{"alias":"FÖO","favoriteOrder":0}},"frecency":{"app":{"anchor":865000,"openedAt":555,"searchTerms":[{"term":"fo","at":555}]}},"nowMs":1000000}"#)?
+    assert text(item, "alias") == "föo"
+    assert item.get("favoriteOrder")?.as_u64() == .Some(0)
+    assert item.get("openedAt")?.as_u64() == .Some(555)
+    assert item.get("searchTerms")?.at(0)?.get("term")?.as_str() == .Some("fo")
+    assert std.f64.abs((item.get("frecency")?.as_f64() ?? 0.0) - 2.0) < 0.000001
+}
+
+test "root answer groups retain first appearance and precede filtered results and fallbacks" {
+    let sections = result(r#"{"op":"search","query":"  fir  ","filter":"@apps:tools:web","answers":[{"id":"a","section":"Tools"},{"id":"b"},{"id":"c","section":"Tools"}],"fallbacks":[{"id":"web","fallback":true}],"candidates":[{"id":"firefox","title":"Firefox","provider":"apps","category":"tools:web","rootSearch":{"when":"searching"}},{"id":"off","title":"Fire","provider":"apps","category":"tools:web"},{"id":"hidden","title":"Fire","provider":"apps","category":"tools:web","rootSearch":{"when":"empty"}},{"id":"other","title":"Fire","provider":"apps","category":"tools"}],"commands":{"off":{"enabled":false}}}"#)?
+    assert ids(sections) == ["answers:tools", "answers", "results", "fallback-commands"]
+    assert ids(sections.at(0)?.get("rows")?) == ["a", "c"]
+    assert sections.at(1)?.get("rows")?.encode() == r#"[{"id":"b"}]"#
+    assert ids(sections.at(2)?.get("rows")?) == ["firefox"]
+    assert text(sections.at(3)?, "title") == "Use “fir” with…"
+    assert sections.at(3)?.get("rows")?.encode() == r#"[{"id":"web","fallback":true}]"#
+}
+
+test "root clearing search keeps answers and favorites, then suggestions, commands and apps" {
+    let sections = result(r#"{"op":"search","query":"   ","answers":[{"id":"exit"}],"fallbacks":[{"id":"web"}],"nowMs":1000,"candidates":[{"id":"b","title":"B"},{"id":"a","title":"A","rootSearch":{"when":"searching"}},{"id":"hidden","rootSearch":{"when":"searching"}},{"id":"recent","title":"Recent","rootSearch":{"when":"searching"}},{"id":"cmd","title":"Command"},{"id":"app","title":"App","type":"application"}],"commands":{"a":{"favoriteOrder":0},"b":{"favoriteOrder":4}},"frecency":{"a":{"anchor":50},"recent":{"anchor":50}}}"#)?
+    assert ids(sections) == ["answers", "favorites", "suggestions", "commands", "apps"]
+    assert ids(sections.at(1)?.get("rows")?) == ["a", "b"]
+    assert ids(sections.at(2)?.get("rows")?) == ["recent"]
+    assert ids(sections.at(3)?.get("rows")?) == ["cmd"]
+    assert ids(sections.at(4)?.get("rows")?) == ["app"]
+}
+
+test "root suggestions stop at six and only selected rows are suppressed" {
+    let sections = result(r#"{"op":"search","nowMs":1000,"candidates":[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"},{"id":"d","title":"D"},{"id":"e","title":"E"},{"id":"f","title":"F"},{"id":"g","title":"G"}],"frecency":{"a":{"anchor":50},"b":{"anchor":50},"c":{"anchor":50},"d":{"anchor":50},"e":{"anchor":50},"f":{"anchor":50},"g":{"anchor":50}}}"#)?
+    assert ids(sections) == ["suggestions", "commands"]
+    assert ids(sections.at(0)?.get("rows")?) == ["a","b","c","d","e","f"]
+    assert ids(sections.at(1)?.get("rows")?) == ["g"]
+}
+
+test "root filters sort unique labels then append provider filters without metadata" {
+    let list = result(r#"{"op":"filters","candidates":[{"typeLabel":"Z"},{"typeLabel":"A"},{"typeLabel":"A"},{}],"extra":[{"id":"@p:x","title":"X","data":42}]}"#)?
+    assert list.encode() == r#"[{"id":"","title":"All"},{"id":"A","title":"A"},{"id":"Z","title":"Z"},{"id":"@p:x","title":"X"}]"#
+    let filtered = result(r#"{"op":"search","filter":"Z","candidates":[{"id":"z","title":"Z","typeLabel":"Z"},{"id":"a","title":"A","typeLabel":"A"}]}"#)?
+    assert ids(filtered.at(0)?.get("rows")?) == ["z"]
+}
+
+test "root actions respect empty lists, custom shortcuts and ephemeral rows" {
+    assert request(r#"{"op":"actions","candidate":{"favoriteOrder":0},"own":[]}"#) == "[]"
+    let answer = result(r#"{"op":"actions","candidate":{"answer":true},"own":[{"id":"copy","shortcut":"Ctrl Shift C","iconPath":"/icon.svg"},{"id":"open"}]}"#)?
+    assert ids(answer) == ["copy", "open"]
+    assert text(answer.at(0)?, "shortcut") == "Ctrl Shift C"
+    assert text(answer.at(0)?, "iconPath") == "/icon.svg"
+    assert text(answer.at(0)?, "section") == "primary"
+    assert answer.at(1)?.encode() == r#"{"id":"open"}"#
+    let fallback = result(r#"{"op":"actions","candidate":{"fallback":true},"own":[{"id":"open"}]}"#)?
+    assert fallback.len() == 1
+    assert text(fallback.at(0)?, "shortcut") == "↵"
+}
+
+test "root stored actions follow provider actions in panel order" {
+    let plain = result(r#"{"op":"actions","candidate":{},"own":[{"id":"open"},{"id":"copy"}]}"#)?
+    assert ids(plain) == ["open","copy","favorite-add","set-alias","disable"]
+    let stored = result(r#"{"op":"actions","candidate":{"favoriteOrder":0,"alias":"ff","frecency":2},"own":[{"id":"open"}]}"#)?
+    assert ids(stored) == ["open","favorite-remove","favorite-up","favorite-down","set-alias","remove-alias","reset-ranking","disable"]
+    assert text(stored.at(4)?, "title") == "Change Alias"
+    assert text(stored.at(3)?, "shortcut") == "Ctrl Alt ↓"
+}
+
+test "root favorite edits compact holes, respect boundaries and explicitly clear removed orders" {
+    assert request(r#"{"op":"reorder","commands":{"b":{"favoriteOrder":8},"a":{"favoriteOrder":1},"c":{}},"id":"c","action":"favorite-add"}"#) == r#"{"a":0,"b":1,"c":2}"#
+    let up = result(r#"{"op":"reorder","commands":{"a":{"favoriteOrder":0},"b":{"favoriteOrder":1}},"id":"b","action":"favorite-up"}"#)?
+    assert up.get("a")?.as_u64() == .Some(1)
+    assert up.get("b")?.as_u64() == .Some(0)
+    let down = result(r#"{"op":"reorder","commands":{"a":{"favoriteOrder":0},"b":{"favoriteOrder":1}},"id":"a","action":"favorite-down"}"#)?
+    assert down == up
+    let removed = result(r#"{"op":"reorder","commands":{"a":{"favoriteOrder":0},"b":{"favoriteOrder":1}},"id":"a","action":"favorite-remove"}"#)?
+    assert removed.get("a")?.is_null()
+    assert removed.get("b")?.as_u64() == .Some(0)
+    assert request(r#"{"op":"reorder","commands":{"a":{"favoriteOrder":1}},"id":"a","action":"favorite-up"}"#) == r#"{"a":0}"#
+}
+
+test "root ranks exact aliases before titles and forwards sensitivity" {
+    let exact = result(r#"{"op":"search","query":"ff","commands":{"browser":{"alias":"FF"}},"candidates":[{"id":"title","title":"ff"},{"id":"browser","title":"Chromium"}]}"#)?
+    assert ids(exact.at(0)?.get("rows")?) == ["browser","title"]
+    let strict = result(r#"{"op":"search","query":"fir","sensitivity":"high","candidates":[{"id":"fonts","title":"Font Viewer"},{"id":"browser","title":"Firefox"}]}"#)?
+    assert ids(strict.at(0)?.get("rows")?) == ["browser"]
+    let medium = result(r#"{"op":"search","query":"fir","candidates":[{"id":"fonts","title":"Font Viewer"},{"id":"browser","title":"Firefox"}]}"#)?
+    assert ids(medium.at(0)?.get("rows")?) == ["browser","fonts"]
+}
+
+test "root no match omits results even with provider fallbacks" {
+    let list = result(r#"{"op":"search","query":"zzzz-nothing","candidates":[{"id":"browser","title":"Firefox"}],"fallbacks":[{"id":"web"}]}"#)?
+    assert ids(list) == ["fallback-commands"]
+    assert request(r#"{"op":"search","query":"zzzz-nothing","candidates":[{"id":"browser","title":"Firefox"}]}"#) == "[]"
+}
