@@ -142,3 +142,13 @@ test "large catalogs become searchable only after all batches arrive in order" {
     let both = dispatch(query, mut catalog)
     assert both.contains("one") && both.contains("two")
 }
+
+test "compact replies identify duplicate commands by position and keep live answers intact" {
+    let reply = result(r#"{"op":"searchRefs","query":"fire","answers":[{"id":"live","data":"current"}],"candidates":[{"id":"same","title":"Fire truck","data":"private"},{"id":"same","title":"Fire","data":"private"}],"commands":{"same":{"alias":"FT"}}}"#)?
+    assert !reply.encode().contains("private")
+    assert text(reply.at(0)?.get("rows")?.at(0)?, "data") == "current"
+    let ranked_rows = reply.at(1)?.get("rows")?
+    assert ranked_rows.at(0)?.get("index")?.as_u64() == .Some(1)
+    assert ranked_rows.at(1)?.get("index")?.as_u64() == .Some(0)
+    assert text(ranked_rows.at(0)?.get("metadata")?, "alias") == "ft"
+}

@@ -54,8 +54,15 @@ priv fn compare_order(a: f64, b: f64) -> Ordering {
     if a < b { .Less } else if a > b { .Greater } else { .Equal }
 }
 
-priv fn decorate(candidate: std.json.Value, settings: std.json.Value, visits: std.json.Value, now: Option<f64>) -> std.json.Value {
-    let result = without(candidate, ["alias", "favoriteOrder", "frecency", "openedAt", "searchTerms"])
+priv fn metadata_keys() -> Vec<str> {
+    ["alias", "favoriteOrder", "frecency", "openedAt", "searchTerms"]
+}
+
+priv fn decorate(candidate: std.json.Value, settings: std.json.Value, visits: std.json.Value, now: Option<f64>, index: Option<u64>) -> std.json.Value {
+    let excluded = metadata_keys()
+    if index.is_some() { excluded.push("__catalogIndex") }
+    let result = without(candidate, excluded)
+    if index is .Some(i) { result.push("__catalogIndex", std.json.Value.from_u64(i)) }
     result.push("alias", .Str(std.text.lower(text(settings, "alias"))))
     let favorite = field(settings, "favoriteOrder")
     result.push("favoriteOrder", if favorite.is_number() { favorite } else { .Null })
@@ -127,7 +134,9 @@ priv fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Se
     let pool: Vec<std.json.Value> = []
     let favorites: Vec<std.json.Value> = []
     let taken: Set<str> = Set.new()
-    for candidate in candidates {
+    let compact = text(input, "op") == "searchRefs"
+    for i in 0..candidates.len() {
+        let candidate = candidates[i]
         if !matches(candidate, filter) { continue }
         let id = text(candidate, "id")
         let settings = commands.get(id) ?? std.json.Value.Null
@@ -136,7 +145,7 @@ priv fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Se
         if !query.is_empty() && visibility == "empty" { continue }
         // Only a favorite or a previous visit can surface a search-only row here.
         if query.is_empty() && visibility == "searching" && !history.contains(id) && order(settings).is_none() { continue }
-        let row = decorate(candidate, settings, history.get(id) ?? .Null, now.as_f64())
+        let row = decorate(candidate, settings, history.get(id) ?? .Null, now.as_f64(), if compact { .Some(i) } else { .None })
         if query.is_empty() && order(row).is_some() {
             let _ = taken.insert(id)
             favorites.push(row)
@@ -206,15 +215,39 @@ pub fn dispatch(json: str, mut catalog: Catalog) -> str {
     respond(op, input, rows(input, "candidates"))
 }
 
+// Broad matches can include the entire file catalog. The host already owns
+// those rows, so send only their positions and computed ranking metadata.
+priv fn references(input: std.json.Value, candidates: Vec<std.json.Value>) -> str {
+    let groups = search(input, candidates)
+    let keys = metadata_keys()
+    for i in 0..groups.len() {
+        if groups[i].id.starts_with("answers") || groups[i].id == "fallback-commands" { continue }
+        let refs: Vec<std.json.Value> = []
+        for row in groups[i].rows {
+            let metadata = std.json.object()
+            for key in keys {
+                if row.get_view(key) is .Some(value) { metadata.push(key, value) }
+            }
+            let item = std.json.object()
+            item.push("index", field(row, "__catalogIndex"))
+            item.push("metadata", metadata.finish())
+            refs.push(item.finish())
+        }
+        groups[i].rows = move refs
+    }
+    std.json.encode(groups)
+}
+
 priv fn respond(op: str, input: std.json.Value, candidates: Vec<std.json.Value>) -> str {
     match op {
         "index" => "true",
         "search" => std.json.encode(search(input, candidates)),
+        "searchRefs" => references(input, candidates),
         "actions" => std.json.encode(actions(field(input, "candidate"), rows(input, "own"))),
         "decorate" => {
             let candidate = field(input, "candidate")
             let id = text(candidate, "id")
-            decorate(candidate, field(field(input, "commands"), id), field(field(input, "frecency"), id), field(input, "nowMs").as_f64()).encode()
+            decorate(candidate, field(field(input, "commands"), id), field(field(input, "frecency"), id), field(input, "nowMs").as_f64(), .None).encode()
         },
         "reorder" => reorder(field(input, "commands"), text(input, "id"), text(input, "action")).encode(),
         "filters" => std.json.encode(filters(input, candidates)),

@@ -51,12 +51,21 @@ function withCatalog(candidates, payload) {
 
 function rootSections(candidates, query, ctx, filter) {
   var q = String(query || "").trim()
-  return withCatalog(candidates, {
-    op: "search", query: q, filter: filter,
+  var sections = withCatalog(candidates, {
+    op: "searchRefs", query: q, filter: filter,
     commands: ctx.commands, frecency: ctx.frecency, nowMs: ctx.nowMs, sensitivity: ctx.sensitivity,
     answers: ctx.answers ? ctx.answers(q) : [],
     fallbacks: q && ctx.fallbacks ? ctx.fallbacks(q) : []
   })
+  sections.forEach(function(section) {
+    if (section.id.indexOf("answers") === 0 || section.id === "fallback-commands") return
+    section.rows = section.rows.map(function(ref) {
+      var row = Object.assign(Object.create(null), candidates[ref.index], ref.metadata)
+      if (ref.metadata.openedAt === undefined) delete row.openedAt
+      return row
+    })
+  })
+  return sections
 }
 
 function decorate(candidate, ctx) {
