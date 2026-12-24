@@ -1,0 +1,56 @@
+name: Publish Linux release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency: x-cast-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Determine version
+        run: |
+          version=$(sed -n 's/^    version: "\([^"]*\)"$/\1/p' package.blood)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 libarchive-tools libwayland-dev \
+            libx11-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libglib2.0-dev libpango1.0-dev libcairo2-dev libvulkan1
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+
+      - name: Install pinned Blood compiler
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o blood.tar.gz
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood.tar.gz" | sha256sum -c -
+          mkdir toolchain
+          tar -xzf blood.tar.gz -C toolchain
+          echo "$PWD/toolchain" >> "$GITHUB_PATH"
+
+      - name: Check, test and package
+        run: make check lint test dist
+
+      - name: Publish verified archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .blood/native
+        run: |
+          archive=x-cast-linux-x86_64.tar.gz
+          sha256sum -c "$archive.sha256"
+          gh release create "$TAG" "$archive" "$archive.sha256" \
+            --target "$GITHUB_SHA" --title "x-cast $TAG" \
+            --notes "Linux x86-64 with AVX2, glibc 2.38 or newer and Vulkan. See the [installation guide](https://github.com/$GITHUB_REPOSITORY#install-from-github)."

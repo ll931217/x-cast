@@ -5,6 +5,7 @@ BLOOD_SHA := ae8ab875f2de500625e6b6044fa964595e9bb3ab5b0b86fa485bccc4cb3d4e81
 WGPU := v29.0.1.1
 WGPU_SHA := 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 NATIVE := .blood/native
+ARCHIVE := x-cast-linux-x86_64.tar.gz
 CC_WRAPPER := $(NATIVE)/wgpu-$(WGPU)/clang
 BASE := pkg/.xcast-$(BLOOD_REV)
 SVG_PATCHES := patches/svg-radial.patch patches/svg-clip.patch patches/svg-hsl.patch patches/svg-blend.patch \
@@ -14,7 +15,7 @@ PACKAGES := $(BASE)-svg
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
-.PHONY: build bundle deps check lint test integration
+.PHONY: build bundle dist deps check lint test integration
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -24,11 +25,26 @@ build: deps
 
 # Keep installed launchers independent of the temporary build directory.
 bundle: deps
+	rm -rf $(NATIVE)/bundle
 	mkdir -p $(NATIVE)/bundle/lib $(NATIVE)/bundle/sdk
 	XCAST_WGPU_RPATH='$$ORIGIN/lib' BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/bundle/xcast
 	cp $(NATIVE)/wgpu-$(WGPU)/lib/libwgpu_native.so $(NATIVE)/bundle/lib/
 	cp -R assets $(NATIVE)/bundle/
 	cp -R sdk/lib $(NATIVE)/bundle/sdk/
+
+# Ship just the runtime, plugin SDK and notices. Test a fresh extraction
+# outside the workspace so the build tree cannot mask missing files.
+dist: bundle
+	mkdir -p $(NATIVE)/bundle/licenses/blood
+	bsdtar -xzf $(NATIVE)/blood.tar.gz -C $(NATIVE)/bundle/licenses/blood --strip-components 1 \
+	    $(addprefix blood-$(BLOOD_REV)/,LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt)
+	curl -fsSL --retry 3 https://raw.githubusercontent.com/gfx-rs/wgpu-native/$(WGPU)/LICENSE.MIT -o $(NATIVE)/bundle/licenses/wgpu-native.MIT
+	echo "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4  $(NATIVE)/bundle/licenses/wgpu-native.MIT" | sha256sum -c -
+	cd $(NATIVE) && bsdtar -czf $(ARCHIVE) -C bundle xcast assets lib sdk licenses
+	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	    bsdtar -xzf $(NATIVE)/$(ARCHIVE) -C "$$stage"; \
+	    "$$stage/xcast" --help >/dev/null
+	cd $(NATIVE) && sha256sum $(ARCHIVE) > $(ARCHIVE).sha256
 
 deps: $(PACKAGES) $(CC_WRAPPER)
 
