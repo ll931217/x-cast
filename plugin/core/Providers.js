@@ -82,19 +82,33 @@ function guardedList(registry, id, what, fn) {
 
   // Encode once. A null placeholder keeps positions intact even for a getter
   // that throws, a cyclic object or a value that JSON.stringify omits.
-  var rows = []
+  var rows = [], result = [], start = 0, size = 0
+  var prefix = '{"provider":' + JSON.stringify(id) + ',"kind":' + JSON.stringify(what) + ',"rows":['
+  function submit() {
+    var body = prefix + rows.join(",") + ']}'
+    var batch = JSON.parse(typeof module === "undefined"
+      ? Quickshell.core("provider_rows", body) : require("../../tests/native.js")("provider_rows", body))
+    for (var j = 0; j < batch.invalid.length; j++) {
+      diagnostic(registry, id, what, "Invalid row", start + batch.invalid[j])
+    }
+    for (var k = 0; k < batch.rows.length; k++) result.push(batch.rows[k])
+    start += rows.length
+    rows = []
+    size = 0
+  }
+  // Budget for UTF-8 expansion and fields inserted during normalization.
+  var limit = 8 * 1024 * 1024
   for (var i = 0; i < list.length; i++) {
-    try { rows.push(encodeRow(list[i]) || "null") }
-    catch (e) { rows.push("null") }
+    var row
+    try { row = encodeRow(list[i]) || "null" }
+    catch (e) { row = "null" }
+    var cost = row.length + prefix.length + 128
+    if (rows.length && size + cost > limit) submit()
+    rows.push(cost > limit ? "null" : row)
+    size += cost
   }
-  var body = '{"provider":' + JSON.stringify(id) + ',"kind":' + JSON.stringify(what)
-    + ',"rows":[' + rows.join(",") + ']}'
-  var batch = JSON.parse(typeof module === "undefined"
-    ? Quickshell.core("provider_rows", body) : require("../../tests/native.js")("provider_rows", body))
-  for (var j = 0; j < batch.invalid.length; j++) {
-    diagnostic(registry, id, what, "Invalid row", batch.invalid[j])
-  }
-  return batch.rows
+  submit()
+  return result
 }
 
 function candidateLists(registry, what, query) {

@@ -131,3 +131,14 @@ test "root no match omits results even with provider fallbacks" {
     assert ids(list) == ["fallback-commands"]
     assert request(r#"{"op":"search","query":"zzzz-nothing","candidates":[{"id":"browser","title":"Firefox"}]}"#) == "[]"
 }
+
+test "large catalogs become searchable only after all batches arrive in order" {
+    let catalog = Catalog {}
+    let query = r#"{"op":"search","revision":"r"}"#
+    assert dispatch(r#"{"op":"index","revision":"r","more":true,"candidates":[{"id":"one"}]}"#, mut catalog) == "true"
+    assert dispatch(query, mut catalog).contains("reload")
+    assert dispatch(r#"{"op":"index","revision":"r","offset":2,"candidates":[]}"#, mut catalog).contains("reload")
+    assert dispatch(r#"{"op":"index","revision":"r","offset":1,"candidates":[{"id":"two"}]}"#, mut catalog) == "true"
+    let both = dispatch(query, mut catalog)
+    assert both.contains("one") && both.contains("two")
+}

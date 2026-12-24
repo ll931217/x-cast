@@ -82,6 +82,7 @@ Item {
     var next = Providers.candidates(backend.providerRegistry)
     var byId = ({})
     for (var j = 0; j < next.length; j++) byId[next[j].id] = next[j]
+    RootSearch.replaceCatalog(next)
     backend.candidates = next
     backend.candidatesById = byId
     backend.candidatesRevision++

@@ -9,21 +9,41 @@ function request(payload) {
 // generation for filters and searches. Node contract tests use one-shot workers.
 var indexed = null
 var revision = ""
+function replaceCatalog(candidates) {
+  indexed = null
+  revision = Date.now().toString(36) + Math.random().toString(36)
+  // A UTF-16 code unit needs at most three UTF-8 bytes. Keep headroom
+  // for the envelope and never publish a partially transferred generation.
+  var batch = [], size = 0, offset = 0
+  function send(more) {
+    var header = JSON.stringify({ op: "index", revision: revision, offset: offset, more: more })
+    var body = header.slice(0, -1) + ',"candidates":[' + batch.join(",") + ']}'
+    if (JSON.parse(Quickshell.core("root", body)) !== true) throw new Error("Catalog update failed")
+    offset += batch.length
+    batch = []
+    size = 0
+  }
+  for (var i = 0; i < candidates.length; i++) {
+    var row = JSON.stringify(candidates[i])
+    if (batch.length && size + row.length > 8 * 1024 * 1024) send(true)
+    batch.push(row)
+    size += row.length + 1
+  }
+  send(false)
+  indexed = candidates
+}
+
 function withCatalog(candidates, payload) {
   if (typeof module !== "undefined") {
     payload.candidates = candidates
     return request(payload)
   }
-  if (indexed !== candidates) {
-    indexed = candidates
-    revision = Date.now().toString(36) + Math.random().toString(36)
-    payload.candidates = candidates
-  }
+  if (indexed !== candidates) replaceCatalog(candidates)
   payload.revision = revision
   var result = request(payload)
   if (result && result.reload) {
-    // The private core process restarted and lost its in-memory index.
-    payload.candidates = candidates
+    replaceCatalog(candidates)
+    payload.revision = revision
     return request(payload)
   }
   return result
