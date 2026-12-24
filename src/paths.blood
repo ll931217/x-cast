@@ -23,10 +23,8 @@ priv struct Paths {
     scriptCommands: str
     data: str
     db: str
-    extensions: str
-    extensionSupport: str
+    nativePlugins: str
     clipboard: str
-    notesAttachments: str
     cache: str
     state: str
     logs: str
@@ -56,10 +54,8 @@ priv fn resolve(env: std.json.Cursor) -> str {
         scriptCommands: "$config/script-commands"
         config
         db: "$data/db"
-        extensions: "$data/extensions"
-        extensionSupport: "$data/extension-support"
-        clipboard: "$data/clipboard"
-        notesAttachments: "$data/notes/attachments"
+        nativePlugins: "$config/native"
+        clipboard: "$data/clipboard-history.json"
         data
         cache: directory(env, "XDG_CACHE_HOME", "$home/.cache")
         logs: "$state/logs"
@@ -87,7 +83,7 @@ pub fn request(json: str) -> str fails { std.json.Bad } {
     }
 }
 
-test "a custom config directory wins for the CLI host, installer and Qt" {
+test "a custom config directory wins for the CLI, native installer and GTK host" {
     let data = r#"[{"HOME":"/h","X_CAST_CONFIG_DIR":"/custom/","XDG_CONFIG_HOME":"/cfg"}]"#
     assert request("{\"op\":\"config\",\"args\":$data}")? == r#""/custom""#
     assert request("{\"op\":\"resolve\",\"args\":$data}")?.contains("/custom/theme.yaml")

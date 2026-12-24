@@ -6,7 +6,7 @@ test "paths derive XDG defaults and ignore relative overrides" {
     assert p.field("home")?.as_str()? == "/home/u"
     assert p.field("configFile")?.as_str()? == "/cfg/x-cast/config.yaml"
     assert p.field("scriptCommands")?.as_str()? == "/cfg/x-cast/script-commands"
-    assert p.field("extensions")?.as_str()? == "/home/u/.local/share/x-cast/extensions"
+    assert p.field("nativePlugins")?.as_str()? == "/cfg/x-cast/native"
     assert p.field("runtime")?.as_str()? == "/run/user/42/x-cast"
     let dirs = xcast.paths.request("{\"op\":\"directoriesToCreate\",\"args\":[$paths]}")?
     assert dirs == r#"["/cfg/x-cast","/home/u/.local/share/x-cast/db","/home/u/.cache/x-cast","/st/x-cast/logs","/st/x-cast/backups","/run/user/42/x-cast"]"#
