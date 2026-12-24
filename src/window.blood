@@ -10,7 +10,9 @@ pub struct Window {
     priv entry: u64
     priv list: u64
     priv rows: Vec<Row>
-    priv footer: u64
+    priv hint: u64
+    priv bar: Bar
+    priv empty: u64
     priv queue: u64
     priv css: u64
 }
@@ -24,17 +26,23 @@ priv fn label(parent: u64, name: std.ffi.CStr, expand: i32) -> u64 needs { Gtk }
     w
 }
 
-priv fn row(list: u64) -> Row needs { Gtk } {
+priv fn row(list: u64, slot: u64) -> Row needs { Gtk } {
     let box = Gtk.row()
     Gtk.add(list, box)
     let line = Gtk.container(0, 12)
     Gtk.add(box, line)
+    let number = label(line, c"slot", 0)
+    Gtk.valign(number, 3)
+    Gtk.align(number, 0.5)
+    Gtk.ellipsis(number, 0)
+    provide { std.mem.Arena } { Gtk.text(number, std.ffi.CStr.from_str("0$slot") ?? c"") }
     let icon = Gtk.image()
     Gtk.size(icon, 28, 28)
     Gtk.pack(line, icon, 0, 0, 0)
     let title = label(line, c"command", 1)
     let detail = label(line, c"detail", 0)
-    Gtk.size(detail, 165, -1)
+    Gtk.align(detail, 1.0)
+    Gtk.size(detail, 186, -1)
     Row { box, title, detail, icon }
 }
 
@@ -70,60 +78,44 @@ pub fn open(assets: str) -> Option<Window> needs { Gtk } {
     Gtk.above(frame, 1)
     Gtk.taskbar(frame, 1)
     Gtk.resizable(frame, 0)
-    Gtk.size(frame, 700, -1)
+    Gtk.size(frame, 768, -1)
     let layout = Gtk.container(1, 0)
     Gtk.add(frame, layout)
+    let queue = Gtk.queue()
+    let header = Gtk.container(0, 16)
+    Gtk.id(header, c"header")
+    Gtk.pack(layout, header, 0, 0, 0)
+    let logo = Gtk.container(0, 6)
+    Gtk.pack(header, logo, 0, 0, 0)
+    emblem(logo, assets, 22)
+    let brand = label(logo, c"brand", 0)
+    Gtk.ellipsis(brand, 0)
+    Gtk.text(brand, c"X-CAST")
+    let search = Gtk.overlay()
+    Gtk.pack(header, search, 1, 1, 0)
     let entry = Gtk.entry()
-    Gtk.pack(layout, entry, 0, 0, 0)
+    Gtk.add(search, entry)
+    // GTK's built-in placeholder disappears as soon as the launcher gets focus.
+    let hint = Gtk.label(c"")
+    Gtk.id(hint, c"hint")
+    Gtk.align(hint, 0.0)
+    Gtk.ellipsis(hint, 3)
+    Gtk.over(search, hint)
+    Gtk.pass(search, hint, 1)
+    let escape = button(header, queue, c"escape", c"Esc", 65307)
+    Gtk.valign(escape, 3)
     let list = Gtk.list()
     Gtk.pack(layout, list, 1, 1, 0)
     let rows: Vec<Row> = []
-    for _ in 0..PAGE { rows.push(row(list)) }
-    let footer = label(layout, c"status", 0)
-    let queue = Gtk.queue()
+    for i in 0..PAGE { rows.push(row(list, i + 1)) }
+    let empty = empty_state(layout, assets)
+    let bar = controls(layout, queue)
     let _ = Gtk.connect(frame, c"key-press-event", Gtk.key_cb().raw(), queue, 0, 0)
     let _ = Gtk.connect(frame, c"delete-event", Gtk.hide_cb().raw(), queue, 0, 0)
     let _ = Gtk.connect(list, c"row-activated", Gtk.click_cb().raw(), queue, 0, 0)
     let css = Gtk.css()
     Gtk.style(Gtk.screen(), css, 600)
-    .Some(Window { frame, entry, list, rows, footer, queue, css })
-}
-
-priv fn color(colors: std.json.Value, key: str, fallback: str) -> str {
-    let s = (colors.get(key) ?? std.json.Value.Null).as_str() ?? ""
-    if s.starts_with("#") && (s.len() == 4 || s.len() == 7 || s.len() == 9) {
-        for i in 1..s.len() { if !std.text.is_ascii_hexdigit(s.byte(i)) { return fallback.clone() } }
-        return s
-    }
-    fallback.clone()
-}
-
-pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
-    let colors = theme.get("colors") ?? std.json.Value.Null
-    let bg = color(colors, "background", "#1a1b26")
-    let fg = color(colors, "text", "#c0caf5")
-    let accent = color(colors, "selectedText", "#7aa2f7")
-    let selected = color(colors, "selectedBackground", "#2a2e45")
-    let edge = color(colors, "border", "#3b4261")
-    let font = theme.get("font") ?? std.json.Value.Null
-    let size = (font.get("body") ?? std.json.Value.Null).as_f64() ?? 15.0
-    let px = std.num.clamp((size * zoom).to_i64(), 10, 32)
-    let css = """
-        window, list { background: $bg; color: $fg; font-size: ${px}px; }
-        window { border: 1px solid $edge; }
-        entry { background: $bg; color: $fg; caret-color: $accent; box-shadow: none;
-                font-size: 128%; padding: 12px 18px; border: none; border-radius: 0;
-                border-bottom: 1px solid $edge; }
-        list { padding: 8px; }
-        row { padding: 7px 12px; border-radius: 7px; color: $fg; }
-        row:hover { background: alpha($accent, 0.09); }
-        row:selected { background: $selected; color: $accent; }
-        #detail, #status { opacity: 0.78; font-size: 88%; }
-        #status { border-top: 1px solid $edge; padding: 10px 18px; }
-        """
-    provide { std.mem.Arena } {
-        let _ = Gtk.load(w.css, std.ffi.CStr.from_str(css) ?? c"", -1, 0)
-    }
+    .Some(Window { frame, entry, list, rows, hint, bar, empty, queue, css })
 }
 
 priv fn monitor(mode: str, screen: u64) -> i32 needs { Gtk } {
@@ -147,7 +139,7 @@ pub fn Window.show(w: Window, mode: str) needs { Gtk } {
         let screen = Gtk.screen()
         let rect = Area {}
         Gtk.workarea(screen, monitor(mode, screen), mut rect)
-        Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - 700) / 2), rect.y + std.num.max(0, (rect.height - 475) / 3))
+        Gtk.place(w.frame, rect.x + std.num.max(0, (rect.width - 768) / 2), rect.y + std.num.max(0, (rect.height - 540) / 3))
     }
     Gtk.show(w.frame)
     Gtk.present(w.frame)
@@ -172,7 +164,7 @@ pub fn Window.query(w: Window) -> str needs { Gtk } { Gtk.get(w.entry).to_str() 
 pub fn Window.input(w: Window, query: str, hint: str, secret: bool) needs { Gtk } {
     provide { std.mem.Arena } {
         Gtk.mask(w.entry, if secret { 0 } else { 1 })
-        Gtk.hint(w.entry, std.ffi.CStr.from_str(hint) ?? c"")
+        Gtk.text(w.hint, std.ffi.CStr.from_str(hint) ?? c"")
         Gtk.set(w.entry, std.ffi.CStr.from_str(query) ?? c"")
         Gtk.end(w.entry, -1)
         Gtk.focus(w.entry)
@@ -191,7 +183,7 @@ priv fn field(item: std.json.Value, key: str) -> str {
     (item.get(key) ?? std.json.Value.Null).as_str() ?? ""
 }
 
-pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, footer: str) needs { Gtk } {
+pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { Gtk } {
     let start = (index / PAGE) * PAGE
     provide { std.mem.Arena } {
         for i in 0..PAGE {
@@ -208,18 +200,25 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, footer: 
             // A theme can be installed without working SVG or PNG loaders.
             // Supplying a null pixbuf clears the row without GTK trying to
             // render another, potentially equally unavailable, fallback icon.
-            let info = Gtk.lookup_icon(Gtk.icon_theme(), std.ffi.CStr.from_str(icon) ?? c"system-run-symbolic", 24, 16)
+            let info = if !status.root { 0u64 } else {
+                Gtk.lookup_icon(Gtk.icon_theme(), std.ffi.CStr.from_str(icon) ?? c"system-run-symbolic", 24, 16)
+            }
             let buffer = if info == 0 { 0u64 } else {
                 defer Gtk.unref(info)
-                Gtk.load_icon(info, 0)
+                if icon.ends_with("-symbolic") { Gtk.symbolic(info, Gtk.context(line.icon), 0, 0) }
+                else { Gtk.load_icon(info, 0) }
             }
             Gtk.pixbuf(line.icon, buffer)
             if buffer != 0 { Gtk.unref(buffer) }
             Gtk.text(line.title, std.ffi.CStr.from_str(title) ?? c"")
             Gtk.text(line.detail, std.ffi.CStr.from_str(tag) ?? c"")
             Gtk.show(line.box)
+            if !status.root { Gtk.hide(line.icon) }
             if start + i == index { Gtk.select(w.list, line.box) }
         }
-        Gtk.text(w.footer, std.ffi.CStr.from_str(footer) ?? c"")
+        Gtk.reveal(w.hint, if w.query().is_empty() { 1 } else { 0 })
+        Gtk.reveal(w.list, if items.is_empty() { 0 } else { 1 })
+        Gtk.reveal(w.empty, if items.is_empty() && status.show_empty { 1 } else { 0 })
+        update_bar(w.bar, status, !items.is_empty())
     }
 }

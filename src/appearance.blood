@@ -1,0 +1,70 @@
+namespace xcast.ui
+
+priv fn color(colors: std.json.Value, key: str, fallback: str) -> str {
+    let s = (colors.get(key) ?? std.json.Value.Null).as_str() ?? ""
+    if s.starts_with("#") && (s.len() == 4 || s.len() == 7 || s.len() == 9) {
+        for i in 1..s.len() { if !std.text.is_ascii_hexdigit(s.byte(i)) { return fallback.clone() } }
+        return s
+    }
+    fallback.clone()
+}
+
+pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
+    let colors = theme.get("colors") ?? std.json.Value.Null
+    let bg = color(colors, "background", "#0a0a0a")
+    let fg = color(colors, "text", "#ffffff")
+    let accent = color(colors, "selectedText", "#ff465a")
+    let ink = if accent == "#ff465a" { "#dc1f3a" } else { accent.clone() }
+    let selected = color(colors, "selectedBackground", "#281216")
+    let edge = color(colors, "border", "#303030")
+    let error = color(colors, "error", "#ff6170")
+    let font = theme.get("font") ?? std.json.Value.Null
+    let family = field(font, "family")
+    let face = if family.trim().is_empty() || family.contains("\0") || family.contains("\n") ||
+        family.contains("\r") || family.contains("\u{c}") || family.contains("\"") || family.contains("\\") {
+        "OpenMono Kinky"
+    } else { family }
+    let size = (font.get("body") ?? std.json.Value.Null).as_f64() ?? 15.0
+    let px = std.num.clamp((size * zoom).to_i64(), 10, 32)
+    let small = std.num.clamp((13.0 * zoom).to_i64(), 12, 16)
+    let css = """
+        window, list { background: $bg; color: $fg; font-size: ${px}px;
+            font-family: "$face", "JetBrains Mono", monospace; }
+        window { border: 1px solid $edge; }
+        #header { padding: 16px 24px; border-bottom: 1px solid $edge; }
+        #brand { font-family: Anton, "DejaVu Sans Condensed", sans-serif; font-size: 24px;
+            padding-right: 20px; border-right: 1px solid $edge; }
+        entry, #hint { background: transparent; color: $fg; caret-color: $accent;
+            font-size: 120%; padding: 0 4px; border: none; box-shadow: none; }
+        #hint { color: alpha($fg, 0.60); }
+        entry selection { color: $bg; background: $accent; }
+        list { padding: 8px 0; }
+        row { min-height: 28px; padding: 8px 24px 8px 21px; border-left: 3px solid transparent;
+            color: $fg; transition: background-color 140ms ease-out; }
+        row:hover { background-color: alpha($fg, 0.065); }
+        row:selected { background-color: $selected; border-color: $ink; color: $fg; }
+        #detail, #help { color: alpha($fg, 0.66); font-size: ${small}px; }
+        #slot, button, #status, #empty-title, #notice {
+            font-family: OpenMono, "JetBrains Mono", monospace;
+            font-size: ${small}px; font-weight: bold; }
+        #slot { color: alpha($fg, 0.52); min-width: 26px; padding: 2px 0; border-radius: 2px; }
+        row:selected #slot { color: $bg; background: $accent; }
+        #bar { border-top: 1px solid $edge; padding: 12px 24px; }
+        #status { color: alpha($fg, 0.78); }
+        #notice { color: $error; border-top: 1px solid $edge; padding: 10px 24px; }
+        #empty { padding: 40px 24px; }
+        #empty-title { font-size: 18px; }
+        button { background: transparent; color: alpha($fg, 0.92); border: 1px solid $edge;
+            border-radius: 2px; padding: 6px 10px; min-height: 16px; min-width: 0;
+            box-shadow: none; text-shadow: none; transition: background-color 140ms ease-out; }
+        button:hover { background-color: alpha($fg, 0.10); color: $fg; }
+        button:active { background-color: alpha($fg, 0.18); }
+        #escape { padding: 3px 8px; }
+        #primary { color: $bg; background-color: $accent; padding: 6px 16px; border-color: transparent; }
+        #primary:hover { background-color: mix($accent, $fg, 0.18); }
+        #primary:active { background-color: mix($accent, $fg, 0.30); }
+        """
+    provide { std.mem.Arena } {
+        let _ = Gtk.load(w.css, std.ffi.CStr.from_str(css) ?? c"", -1, 0)
+    }
+}

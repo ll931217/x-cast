@@ -48,7 +48,20 @@ pub extern service Gtk {
     fn pack(parent: u64, child: u64, expand: i32, fill: i32, padding: u32) = "gtk_box_pack_start"
     fn entry() -> u64 = "gtk_entry_new"
     fn mask(w: u64, visible: i32) = "gtk_entry_set_visibility"
-    fn hint(w: u64, text: std.ffi.CStr) = "gtk_entry_set_placeholder_text"
+    fn overlay() -> u64 = "gtk_overlay_new"
+    fn over(parent: u64, child: u64) = "gtk_overlay_add_overlay"
+    fn pass(parent: u64, child: u64, value: i32) = "gtk_overlay_set_overlay_pass_through"
+    fn reveal(w: u64, value: i32) = "gtk_widget_set_visible"
+    fn valign(w: u64, value: i32) = "gtk_widget_set_valign"
+    fn focusable(w: u64, value: i32) = "gtk_widget_set_can_focus"
+    fn button(text: std.ffi.CStr) -> u64 = "gtk_button_new_with_label"
+    fn child(widget: u64) -> u64 = "gtk_bin_get_child"
+    fn markup(label: u64, text: std.ffi.CStr) = "gtk_label_set_markup"
+    fn caption(w: u64, text: std.ffi.CStr) = "gtk_button_set_label"
+    fn bind(w: u64, key: std.ffi.CStr, value: u64) = "g_object_set_data"
+    fn bound(w: u64, key: std.ffi.CStr) -> u64 = "g_object_get_data"
+    @c_symbol("xcast_button")
+    fn button_cb() -> std.ffi.CFn<fn(u64, u64)>
     fn set(w: u64, text: std.ffi.CStr) = "gtk_entry_set_text"
     fn end(w: u64, pos: i32) = "gtk_editable_set_position"
     fn get(w: u64) -> std.ffi.CStr = "gtk_entry_get_text"
@@ -63,6 +76,8 @@ pub extern service Gtk {
     fn image() -> u64 = "gtk_image_new"
     fn icon_theme() -> u64 = "gtk_icon_theme_get_default"
     fn lookup_icon(theme: u64, name: std.ffi.CStr, size: i32, flags: i32) -> u64 = "gtk_icon_theme_lookup_icon"
+    fn symbolic(info: u64, context: u64, symbolic: u64, error: u64) -> u64 = "gtk_icon_info_load_symbolic_for_context"
+    fn context(widget: u64) -> u64 = "gtk_widget_get_style_context"
     fn load_icon(info: u64, error: u64) -> u64 = "gtk_icon_info_load_icon"
     fn pixbuf(w: u64, buffer: u64) = "gtk_image_set_from_pixbuf"
     fn screen() -> u64 = "gdk_screen_get_default"
@@ -89,6 +104,11 @@ pub extern service Gtk {
     fn hide_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
     @c_symbol("xcast_click")
     fn click_cb() -> std.ffi.CFn<fn(u64, u64, u64)>
+}
+
+@c_fn("xcast_button")
+pub fn enqueue_button(widget: u64, queue: u64) needs { Gtk } {
+    Gtk.push(queue, Gtk.bound(widget, c"xcast-key"))
 }
 
 // Callbacks only enqueue input. All launcher state belongs to the main loop.

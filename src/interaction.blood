@@ -1,18 +1,44 @@
 namespace xcast
 
+priv fn primary(app: Launcher) -> str {
+    if app.mode == "alias" { return "Save" }
+    if app.mode == "arguments" {
+        if flag(argument(app), "optional") && app.input.is_empty() && app.results.is_empty() { return "Skip" }
+        return "Next"
+    }
+    let item = app.results.get_cloned(app.selected) ?? return ""
+    match app.mode {
+        "confirmation" => "Confirm"
+        "commands" => if text(item, "subtitle") == "Enabled" { "Disable" } else { "Enable" }
+        "settings" => if text(item, "id") == "commands" { "Open" } else { "Change" }
+        "filters" => "Apply"
+        "actions" => "Select"
+        _ => match text(item, "provider") {
+            "calculator" | "snippets" | "emoji-picker" => "Copy"
+            "clipboard-history" => if text(item, "id") == "clipboard-history:clear" { "Clear" } else { "Copy" }
+            "i3-windows" => "Focus"
+            "web-search" => "Search"
+            "apps" | "file-search" | "quicklinks" | "x-cast" => "Open"
+            _ => "Run"
+        }
+    }
+}
+
 priv fn paint(app: Launcher) needs { xcast.ui.Gtk } {
     let n = app.results.len()
-    let count = if n == 0 { "No results" } else { "${app.selected + 1} / $n" }
-    let footer = if !app.notice.is_empty() { app.notice.clone() }
-        else if app.mode == "confirmation" { "${app.prompt_title}      ↵   Confirm      Esc   Cancel" }
-        else if app.mode == "arguments" {
-            let spec = argument(app)
-            let action = if flag(spec, "optional") { "Optional · Enter to skip" } else { "Enter to continue" }
-            "${text(spec, "placeholder")}     ·     $action      Esc   Cancel"
-        }
-        else if app.mode == "root" { "$count     ${app.filter}      ↵   Open       Ctrl K   Actions       Ctrl P   Filter       Ctrl ,   Settings" }
-        else { "Esc   Back         ↵   Select          $count" }
-    app.window.render(app.results, app.selected, footer)
+    let count = if n == 0 { "" } else { "${app.selected + 1} / $n" }
+    let root = app.mode == "root"
+    let message = if app.mode == "confirmation" { app.prompt_title.clone() }
+        else if app.mode == "arguments" || app.mode == "actions" { text(app.target.item, "title") }
+        else if app.mode == "alias" { "Edit alias" }
+        else if root && !app.filter.is_empty() { "$count  ${app.filter}" }
+        else { count }
+    let free_text = app.mode == "alias" || (app.mode == "arguments" && text(argument(app), "type") != "dropdown")
+    let status = xcast.ui.Status {
+        message, action: primary(app), root, show_empty: !free_text && !app.input.is_empty()
+        notice: app.notice.clone(), vim: text(app.state.general, "navigationBindings") == "vim-motions"
+    }
+    app.window.render(app.results, app.selected, status)
 }
 
 priv fn style(app: Launcher) needs { xcast.ui.Gtk } {
@@ -28,7 +54,7 @@ priv fn preferences(mut app: Launcher) -> Vec<std.json.Value> needs { std.sys.En
     let data = xcast.store.call(mut app.state, "settings.getThemeSettings", .Null, [])
     let theme = field(data, "data")
     for preset in rows(field(theme, "presets")) {
-        list.push(put(put(preset, "revision", field(theme, "revision")), "subtitle", .Str("Theme")))
+        list.push(put(put(preset, "revision", field(theme, "revision")), "subtitle", .Str(if text(preset, "id") == text(theme, "preset") { "Active theme" } else { "Theme" })))
     }
     list.push(json(r#"{"id":"commands","title":"Manage Commands","subtitle":"Enable or disable"}"#))
     list
