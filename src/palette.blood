@@ -1,0 +1,50 @@
+namespace xcast.ui
+
+priv struct Palette {
+    bg: ui.Color
+    fg: ui.Color
+    accent: ui.Color
+    selected: ui.Color
+    edge: ui.Color
+    error: ui.Color
+    body: f32
+    small: f32
+}
+
+priv fn tint(colors: std.json.Value, key: str, fallback: u64) -> ui.Color {
+    let s = (colors.get(key) ?? std.json.Value.Null).as_str() ?? ""
+    let rgba = fallback * 256 + 255
+    if s.starts_with("#") && (s.len() == 4 || s.len() == 7 || s.len() == 9) {
+        let hex: Option<u64> = try std.num.parse_u64_radix(s[1..], 16)
+        if hex is .Some(value) {
+            if s.len() == 4 {
+                rgba = ((value >> 8) * 65536 + ((value >> 4) & 15) * 256 + (value & 15)) * 17 * 256 + 255
+            } else { rgba = if s.len() == 7 { value * 256 + 255 } else { value } }
+        }
+    }
+    ui.Color.srgb((rgba >> 24).to_u8(), ((rgba >> 16) & 255).to_u8(), ((rgba >> 8) & 255).to_u8(), (rgba & 255).to_f32() / 255.0)
+}
+
+priv fn palette(theme: std.json.Value, zoom: f64) -> Palette {
+    let colors = theme.get("colors") ?? std.json.Value.Null
+    let font = theme.get("font") ?? std.json.Value.Null
+    let size = (font.get("body") ?? std.json.Value.Null).as_f64() ?? 15.0
+    Palette {
+        bg: tint(colors, "background", 0x0a0a0a)
+        fg: tint(colors, "text", 0xffffff)
+        accent: tint(colors, "selectedText", 0xff465a)
+        selected: tint(colors, "selectedBackground", 0x281216)
+        edge: tint(colors, "border", 0x303030)
+        error: tint(colors, "error", 0xff6170)
+        body: std.num.clamp(size * zoom, 10.0, 32.0).to_f32()
+        small: std.num.clamp(13.0 * zoom, 12.0, 16.0).to_f32()
+    }
+}
+
+priv fn typeface(color: ui.Color, size: f32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(color), font: ui.Font.sized(size, face) }
+}
+
+priv fn fill(color: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(color), corners: .Sharp }
+}

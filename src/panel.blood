@@ -1,0 +1,160 @@
+namespace xcast.ui
+
+priv struct ResultLine {
+    title: str
+    detail: str
+    icon: ui.ImageId
+    selected: bool
+}
+
+priv struct Panel {
+    colors: Palette
+    logo: ui.ImageId
+    width: f32 = 768.0
+    row_height: f32 = 44.0
+    lines: Vec<ResultLine> = []
+    editor: ui.TextField = ui.TextField {}
+    hint: str = ""
+    secret: bool = false
+    status: Status
+    prompt: Vec<str> = []
+    offset: u64 = 0
+    visible_lines: u64 = 9
+    progress: f32 = 0.0
+    event: u64 = 0
+}
+
+priv enum Message { Press { key: u64 }, Edit { change: ui.FieldChange } }
+
+priv fn control(mut v: ui.View<Message>, p: Palette, key: str, label: str, code: u64, primary: bool) {
+    let style = ui.Style {
+        bg: .Some(if primary { p.accent } else { p.bg })
+        hover_bg: .Some(if primary { p.accent.mix_srgb(p.fg, 0.16) } else { p.edge })
+        color: .Some(if primary { p.bg } else { p.fg })
+        font: ui.Font.sized(p.small, 17), corners: .Sharp
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 5.0, bottom: 5.0 }
+        border_w: if primary { 0.0 } else { 1.0 }, border: .Some(p.edge)
+    }
+    v.button_styled(key, label, v.style(style), .Press { key: code })
+}
+
+priv fn header(s: Panel, mut v: ui.View<Message>) {
+    let p = s.colors
+    let padding = ui.Insets { left: 20.0, right: 20.0 }
+    v.row("head", ui.Box { h: .Fixed { pt: 68.0 }, align: .Center, gap: 10.0, pad: padding }) { mut v =>
+        if !s.logo.is_none() { v.image("logo", ui.Size { w: 24.0, h: 24.0 }, s.logo) }
+        if s.width >= 440.0 {
+            v.text("word", "X-CAST", v.style(typeface(p.fg, 24.0, 18)))
+            v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 26.0 }, style: v.style(fill(p.edge)) })
+        }
+        let field = ui.Style { font: ui.Font.sized(p.body * 1.15, 16), color: .Some(p.fg), ..fill(p.bg) }
+        if s.secret || !s.status.confirmation.is_empty() {
+            let masked = ""
+            if s.secret { for _ in s.editor.value.chars() { masked.push("•") } }
+            v.text_box("protected", if masked.is_empty() { s.hint } else { masked }, .Fill, .Hug, v.style(field))
+        } else {
+            v.stack("query", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
+                v.text_field("input", s.hint, s.editor, ui.FieldSpec { style: v.style(field), h: .Fill },
+                    |move change| .Edit { change: move change })
+                if s.editor.value.is_empty() && s.editor.marked_line.is_empty() {
+                    v.text("hint", s.hint, v.style(typeface(p.fg.with_alpha(0.58), p.body * 1.15, 16)))
+                }
+            }
+        }
+        control(mut v, p, "escape", "Esc", 65307, false)
+    }
+}
+
+priv fn results(s: Panel, mut v: ui.View<Message>) {
+    let p = s.colors
+    let normal = v.style(ui.Style { hover_bg: .Some(p.fg.with_alpha(0.07)), ..fill(p.bg) })
+    let selected = v.style(fill(p.selected))
+    let title = v.style(typeface(p.fg, p.body, 16))
+    let detail = v.style(typeface(p.fg.with_alpha(0.68), p.small, 16))
+    for i in 0..s.lines.len() {
+        let line = s.lines[i]
+        let chosen = line.selected
+        v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, align: .Center, gap: 12.0,
+            pad: ui.Insets { right: 20.0 }, style: if chosen { selected } else { normal } }) { mut v =>
+            v.rect("mark", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
+                style: if chosen { v.style(fill(p.accent)) } else { ui.StyleId.none() } })
+            let number = ui.Style { font: ui.Font.aligned(p.small, 17, .Center),
+                color: .Some(if chosen { p.bg } else { p.fg.with_alpha(0.55) }) }
+            v.row("slot", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 }, align: .Center,
+                style: if chosen { v.style(fill(p.accent)) } else { ui.StyleId.none() } }) { mut v =>
+                v.text_box("n", "0${i + 1}", .Fill, .Hug, v.style(number))
+            }
+            if s.status.root { v.image("icon", ui.Size { w: 24.0, h: 24.0 }, line.icon) }
+            v.text_box("name", line.title, .Fill, .Hug, title)
+            if !line.detail.is_empty() {
+                let width = std.num.min(202.0, s.width / 3.0)
+                v.text_box("detail", line.detail, .Fixed { pt: width }, .Hug, detail)
+            }
+        }
+        v.on_click(.Press { key: 1000100 + i })
+    }
+}
+
+priv fn footer(s: Panel, mut v: ui.View<Message>) {
+    let p = s.colors
+    let info = s.status
+    let pad = ui.Insets { left: 16.0, right: 16.0 }
+    if !info.notice.title.is_empty() {
+        let ink = if info.notice.success { p.fg } else { p.error }
+        let label = if info.notice.success { "Done" } else { "Error" }
+        v.row("notice", ui.Box { h: .Fixed { pt: 34.0 }, pad, align: .Center }) { mut v =>
+            v.text_box("label", "$label  ${info.notice.title}", .Fill, .Hug, v.style(typeface(ink, p.small, 17)))
+        }
+    }
+    v.row("track", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(fill(p.edge)) }) { mut v =>
+        if s.progress > 0.0 {
+            v.rect("value", ui.Box { w: .Fixed { pt: s.width * s.progress }, h: .Fill, style: v.style(fill(p.accent)) })
+        }
+    }
+    v.row("bar", ui.Box { h: .Fixed { pt: 56.0 }, pad, gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("info", info.message, .Fill, .Hug, v.style(typeface(p.fg.with_alpha(0.78), p.small, 17)))
+        if info.root {
+            let full = s.width > 710.0 && p.small <= 14.0
+            if s.width >= 520.0 { control(mut v, p, "settings", if full { "Settings  Ctrl+," } else { "Settings" }, 44, false) }
+            if s.width >= 430.0 { control(mut v, p, "filters", if full { "Filter  Ctrl+P" } else { "Filter" }, 112, false) }
+            if !s.lines.is_empty() {
+                let label = if !full { "Actions" } else if info.vim { "Actions  Ctrl+⇧+K" } else { "Actions  Ctrl+K" }
+                control(mut v, p, "actions", label, 75, false)
+            }
+        }
+        if !info.action.is_empty() { control(mut v, p, "accept", "${info.action}  ↵", 65293, true) }
+    }
+}
+
+impl ui.App<Message> for Panel {
+    fn draw(s: Panel, mut v: ui.View<Message>) {
+        let p = s.colors
+        v.col("panel", ui.Box { h: .Fill, style: v.style(fill(p.bg)) }) { mut v =>
+            header(s, mut v)
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(fill(p.edge)) })
+            v.col("content", ui.Box { h: .Fill, justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                if !s.prompt.is_empty() {
+                    for i in s.offset..std.num.min(s.prompt.len(), s.offset + s.visible_lines) {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, pad: ui.Insets { left: 20.0, right: 20.0 }, align: .Center }) { mut v =>
+                            v.text("line", s.prompt[i], v.style(typeface(p.fg, p.body, 16)))
+                        }
+                    }
+                } else if !s.lines.is_empty() { results(s, mut v) }
+                else if s.status.show_empty {
+                    v.col("empty", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("title", "No matches", v.style(typeface(p.fg, 18.0, 17)))
+                        v.text("hint", "Try a shorter search or clear the query.", v.style(typeface(p.fg.with_alpha(0.66), p.small, 16)))
+                    }
+                }
+            }
+            footer(s, mut v)
+        }
+    }
+
+    fn on(mut s: Panel, msg: Message, mut _cmds: ui.Cmds<Message>) {
+        match msg {
+            .Press { key } => s.event = key
+            .Edit { change } => { let _ = s.editor.apply_change(change) }
+        }
+    }
+}

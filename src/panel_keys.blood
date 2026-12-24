@@ -1,0 +1,35 @@
+namespace xcast.ui
+
+// Translate native chords once at the boundary. The command router and user
+// keymap use X keysyms with Shift, Control and Mod1 in the high word.
+priv fn shortcut(key: ui.KeyIn, mods: ui.Mods) -> u64 {
+    let ctrl = mods.cmd || mods.ctrl
+    let bits: u64 = (if ctrl { 4 } else { 0 }) + (if mods.shift { 1 } else { 0 }) + (if mods.opt { 8 } else { 0 })
+    let code: u64 = match key {
+        .Escape => 65307
+        .Enter => 65293
+        .Tab => if mods.shift { 65056 } else { 65289 }
+        .Up => 65362
+        .Down => 65364
+        .PageUp => 65365
+        .PageDown => 65366
+        .Char { ch } => {
+            let c = ch.to_u64()
+            let lower = if c >= 65 && c <= 90 { c + 32 } else { c }
+            if bits == 9 && lower == 100 { 68 }
+            else if !ctrl { return 0 }
+            else if mods.shift && (lower == 107 || lower == 102) { lower - 32 }
+            else if (lower >= 49 && lower <= 57) || match lower { 104 | 106 | 107 | 108 | 110 | 112 | 44 => true, _ => false } { lower }
+            else { return 0 }
+        }
+        _ => return 0
+    }
+    bits * 65536 + code
+}
+
+test "native chords preserve filter, favorite, navigation and ordinary typing" {
+    assert shortcut(.Char { ch: 112 }, ui.Mods {}) == 0
+    assert shortcut(.Char { ch: 112 }, ui.Mods { cmd: true }) == 4 * 65536 + 112
+    assert shortcut(.Char { ch: 102 }, ui.Mods { ctrl: true, shift: true }) == 5 * 65536 + 70
+    assert shortcut(.Down, ui.Mods { cmd: true, opt: true }) == 12 * 65536 + 65364
+}
