@@ -42,9 +42,9 @@ test "PNG icons retain color and straight alpha with transparent letterboxing" {
 priv fn vector_icon(bytes: [u8], size: u64) -> Vec<u8> {
     let doc = std.text.from_utf8_slice(bytes) ?? return []
     if !doc.contains("<svg") { return [] }
-    for unsupported in ["<clipPath", "<mask", "<filter", "<radialGradient",
+    for unsupported in ["<clipPath", "<mask", "<filter",
         "<pattern", "<text", "<tspan", "<image", "<marker", "<foreignObject", "<animate",
-        "stroke-dash", "mix-blend-mode", "hsl(", "hsla(", "<!ENTITY", "<?xml-stylesheet"] {
+        "hsl(", "hsla(", "<!ENTITY", "<?xml-stylesheet"] {
         if doc.contains(unsupported) { return [] }
     }
     if doc.contains("<style") {

@@ -1,5 +1,5 @@
 # Blood 0.0.22 blocks the Linux UI host's inline assembly in external packages.
-# Build the unmodified release as workspace members at its original pkg/ paths.
+# Build the pinned packages as workspace members at their original pkg/ paths.
 BLOOD_REV := 0d07ddcf89721ce27cff19f8a346029fc0f28937
 BLOOD_SHA := ae8ab875f2de500625e6b6044fa964595e9bb3ab5b0b86fa485bccc4cb3d4e81
 WGPU := v29.0.1.1
@@ -7,7 +7,9 @@ WGPU_SHA := 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 NATIVE := .blood/native
 CC_WRAPPER := $(NATIVE)/wgpu-$(WGPU)/clang
 BASE := pkg/.xcast-$(BLOOD_REV)
-PACKAGES := $(BASE)-images
+SVG_PATCHES := patches/svg-radial.patch
+SVG_SOURCES := $(wildcard extensions/svg/*.blood)
+PACKAGES := $(BASE)-svg
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
@@ -26,6 +28,7 @@ check lint: $(PACKAGES)
 
 test: deps
 	BLOOD_CC="$(abspath $(CC_WRAPPER))" blood test src
+	blood test pkg/svg
 
 integration: build $(ICD)
 	cd integration && VK_DRIVER_FILES="$(abspath $(ICD))" blood run
@@ -42,9 +45,21 @@ $(BASE): | $(NATIVE)/blood.tar.gz
 	touch $@
 
 # Upgrade existing UI workspaces without replacing their package tree.
-$(PACKAGES): $(BASE) | $(NATIVE)/blood.tar.gz
+$(BASE)-images: $(BASE) | $(NATIVE)/blood.tar.gz
 	echo "$(BLOOD_SHA)  $(NATIVE)/blood.tar.gz" | sha256sum -c -
-	bsdtar -xzf $(NATIVE)/blood.tar.gz --strip-components 1 $(addprefix blood-$(BLOOD_REV)/pkg/,image svg color xml)
+	bsdtar -xzf $(NATIVE)/blood.tar.gz --strip-components 1 $(addprefix blood-$(BLOOD_REV)/pkg/,image color xml)
+	touch $@
+
+# Always apply local extensions to a pristine SVG tree. Leave the last
+# working package intact if a download, checksum or patch fails.
+$(PACKAGES): $(BASE)-images $(SVG_PATCHES) $(SVG_SOURCES) Makefile | $(NATIVE)/blood.tar.gz
+	echo "$(BLOOD_SHA)  $(NATIVE)/blood.tar.gz" | sha256sum -c -
+	@set -eu; stage=$$(mktemp -d $(NATIVE)/svg.XXXXXX); trap 'rm -rf "$$stage"' EXIT; \
+	    bsdtar -xzf $(NATIVE)/blood.tar.gz -C "$$stage" --strip-components 1 blood-$(BLOOD_REV)/pkg/svg; \
+	    for file in $(SVG_PATCHES); do patch --batch --fuzz=0 -s -p1 -d "$$stage" < "$$file"; done; \
+	    cp $(SVG_SOURCES) "$$stage/pkg/svg/"; \
+	    if test -d pkg/svg; then mv pkg/svg "$$stage/old"; fi; \
+	    mv "$$stage/pkg/svg" pkg/svg
 	touch $@
 
 # Keep the headers and shared library local to this checkout.

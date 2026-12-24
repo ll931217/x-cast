@@ -1,0 +1,31 @@
+namespace svg
+
+test "radial gradients fit non-square bounds and preserve the next linear fill" {
+    let art = b"<svg width='18' height='5'><defs><radialGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient><linearGradient id='l' href='#g'/></defs><rect width='9' height='5' fill='url(#g)'/><rect x='9' width='9' height='5' fill='url(#l)'/></svg>"
+    let c = render(art, 18, 5)?
+    let pixels = c.pixels.view_of()
+    assert pixels[(2 * 18 + 4) * 4] == 255
+    assert pixels[(2 * 18 + 4) * 4 + 2] == 0
+    assert pixels[3] == 255 && pixels[2] == 255
+    assert pixels[(2 * 18 + 8) * 4] == pixels[2 * 18 * 4]
+    assert pixels[9 * 4] > 230 && pixels[17 * 4] < 25
+}
+
+test "radial gradients inherit stops, units, transforms and displaced focal points" {
+    let art = b"<svg width='11' height='11'><defs><radialGradient id='g' href='#base' cx='50%'/><radialGradient id='base' gradientUnits='userSpaceOnUse' gradientTransform='translate(1 0)' r='4' fx='3.5'><stop stop-color='white'/><stop offset='1' stop-color='black'/></radialGradient></defs><rect width='11' height='11' fill='url(#g)'/></svg>"
+    let c = render(art, 11, 11)?
+    let peak = (5 * 11 + 4) * 4
+    assert c.pixels[peak] == 255
+    assert c.pixels[peak - 8] == 0
+    assert c.pixels[peak + 12] >= 126 && c.pixels[peak + 12] <= 129
+    assert c.pixels[peak + 24] == 0
+}
+
+test "radial gradients handle focal radius, repeat and zero radius" {
+    let art = b"<svg width='9' height='2'><defs><radialGradient id='g' gradientUnits='userSpaceOnUse' cx='.5' cy='.5' fr='1' r='3' spreadMethod='repeat'><stop stop-color='white'/><stop offset='1' stop-color='black'/></radialGradient><radialGradient id='z' href='#g' r='0'/></defs><rect width='9' height='1' fill='url(#g)'/><rect y='1' width='9' height='1' fill='url(#z)'/></svg>"
+    let c = render(art, 9, 2)?
+    assert c.pixels[0] == 255 && c.pixels[4] == 255
+    assert c.pixels[8] >= 126 && c.pixels[8] <= 129
+    assert c.pixels[8] == c.pixels[16] && c.pixels[12] == 255
+    assert c.pixels[36] == 0 && c.pixels[39] == 255
+}

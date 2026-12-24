@@ -1,0 +1,52 @@
+diff --git a/pkg/svg/gradient.blood b/pkg/svg/gradient.blood
+index d2135e6..d33d3f2 100644
+--- a/pkg/svg/gradient.blood
++++ b/pkg/svg/gradient.blood
+@@ -24,2 +24,3 @@ pub struct GradStop {
+ pub struct LinearGradient {
++    priv radial: Option<Radial> = .None,
+     pub id: Span,
+@@ -81,2 +82,3 @@ pub fn linear_gradient_new(id: Span) -> LinearGradient {
+ pub struct GradShader {
++    priv radial: Option<RadialShader> = .None,
+     priv gx: f64,
+@@ -247,2 +249,10 @@ priv fn prepare_grad_geom(grad: LinearGradient, ctm: Transform, bbox: BBox, last
+     }
++    shader.radial = .None
++    if grad.radial is .Some(coords) {
++        shader.radial = radial_shader(grad, coords, gtf)
++        shader.valid = shader.radial.is_some()
++        shader.spread = grad.spread
++        shader.degenerate_color = last_col
++        return true
++    }
+     let dx = grad.x2 - grad.x1
+diff --git a/pkg/svg/raster.blood b/pkg/svg/raster.blood
+index 2b5be92..c93d399 100644
+--- a/pkg/svg/raster.blood
++++ b/pkg/svg/raster.blood
+@@ -1153,2 +1153,6 @@ priv fn raster_fill_gradient_lut(
+     let delta = sc.delta.slice_mut(0, w + 1)
++    if shader.radial is .Some(radial) {
++        radial_rows(mut pixels, mut heads, mut edges, mut sc.active, mut delta, lut, sc.min_y, sc.max_y, w, rule is .EvenOdd, radial, shader.spread, all_opaque)
++        return
++    }
+     raster_fill_gradient_rows(mut pixels, mut heads, mut edges, mut sc.active, mut delta, lut[0..256], sc.min_y, sc.max_y, w, rule is .EvenOdd, shader.gx, shader.gy, shader.g0, shader.spread, all_opaque)
+diff --git a/pkg/svg/svg.blood b/pkg/svg/svg.blood
+index 06c39b6..91fcef4 100644
+--- a/pkg/svg/svg.blood
++++ b/pkg/svg/svg.blood
+@@ -651,4 +651,6 @@ priv fn index_definitions(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr]
+                 }
+-                if span_eq(data, ln, "linearGradient") {
++                let radial = span_eq(data, ln, "radialGradient")
++                if radial || span_eq(data, ln, "linearGradient") {
+                     let g = parse_grad_elem(data, attrs, vp, mut ctx.entity_buf)
++                    if radial { g.radial = .Some(radial_attrs(data, attrs)) }
+                     ctx.gradients.push(move g)
+@@ -818,2 +820,5 @@ priv fn resolve_gradient_hrefs(data: [u8], mut grads: Vec<LinearGradient>, grad_
+                 if !grads[c].has_spread && grads[ti].has_spread { grads[c].spread = grads[ti].spread; grads[c].has_spread = true }
++                if grads[c].radial is .Some(child) {
++                    if grads[ti].radial is .Some(parent) { grads[c].radial = .Some(inherit_radial(child, parent)) }
++                }
+                 if !grads[c].has_x1 && grads[ti].has_x1 { grads[c].x1 = grads[ti].x1; grads[c].has_x1 = true }

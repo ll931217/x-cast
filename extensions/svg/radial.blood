@@ -1,0 +1,126 @@
+namespace svg
+
+// Keep percentages relative until href inheritance resolves gradientUnits.
+@derive(Copy)
+priv struct RadialLength {
+    value: f64,
+    percent: bool,
+}
+
+priv struct Radial {
+    cx: Option<RadialLength>,
+    cy: Option<RadialLength>,
+    r: Option<RadialLength>,
+    fx: Option<RadialLength>,
+    fy: Option<RadialLength>,
+    fr: Option<RadialLength>,
+}
+
+priv fn radial_length(data: [u8], attrs: [XmlAttr], name: str) -> Option<RadialLength> {
+    let span = trim_span(data, find_attr(data, attrs, name) ?? return .None)
+    let value = parse_grad_coord(data, span, .ObjectBoundingBox, 1.0, std.f64.NAN)
+    if !value.is_finite() || span.is_empty() { return .None }
+    .Some(RadialLength { value, percent: data[span.end - 1] == '%' })
+}
+
+priv fn radial_attrs(data: [u8], attrs: [XmlAttr]) -> Radial {
+    Radial {
+        cx: radial_length(data, attrs, "cx"), cy: radial_length(data, attrs, "cy"),
+        r: radial_length(data, attrs, "r"), fr: radial_length(data, attrs, "fr"),
+        fx: radial_length(data, attrs, "fx"), fy: radial_length(data, attrs, "fy"),
+    }
+}
+
+priv fn inherit_radial(child: Radial, parent: Radial) -> Radial {
+    let result = child.clone()
+    if child.cx.is_none() { result.cx = parent.cx }
+    if child.cy.is_none() { result.cy = parent.cy }
+    if child.r.is_none() { result.r = parent.r }
+    if child.fx.is_none() { result.fx = parent.fx }
+    if child.fy.is_none() { result.fy = parent.fy }
+    if child.fr.is_none() { result.fr = parent.fr }
+    result
+}
+
+priv fn radial_value(raw: Option<RadialLength>, reference: f64, fallback: f64) -> f64 {
+    let v = raw ?? return fallback
+    if v.percent { v.value * reference } else { v.value }
+}
+
+priv struct RadialShader {
+    to_center: Transform,
+    fx: f64,
+    fy: f64,
+    fr: f64,
+    dr: f64,
+    a: f64,
+}
+
+priv fn radial_shader(g: LinearGradient, coords: Radial, transform: Transform) -> Option<RadialShader> {
+    let user = g.units is .UserSpaceOnUse
+    let w = if user { g.ref_w } else { 1.0 }
+    let h = if user { g.ref_h } else { 1.0 }
+    let diag = safe_diag(w, h)
+    let cx = radial_value(coords.cx, w, w * 0.5)
+    let cy = radial_value(coords.cy, h, h * 0.5)
+    let r = radial_value(coords.r, diag, diag * 0.5)
+    if !r.is_finite() || r <= 0.0 || r > 1e75 { return .None }
+    let fr = std.f64.max(0.0, radial_value(coords.fr, diag, 0.0))
+    if fr >= r { return .None }
+    let fx = (radial_value(coords.fx, w, cx) - cx)
+    let fy = (radial_value(coords.fy, h, cy) - cy)
+    let length = std.f64.sqrt(fx * fx + fy * fy)
+    if !length.is_finite() { return .None }
+    // SVG 1.1 clamps exterior focal points just inside the final circle.
+    let dr = r - fr
+    if length >= dr {
+        let scale = (dr * 0.999999) / length
+        fx *= scale
+        fy *= scale
+    }
+    let inv = transform.invert() ?? return .None
+    let to_center = tf_mul(tf_translate(-cx, -cy), inv)
+    if !to_center.is_finite() { return .None }
+    let a = dr * dr - fx * fx - fy * fy
+    if a <= 0.0 { return .None }
+    .Some(RadialShader { to_center, fx, fy, fr, dr, a })
+}
+
+@inline
+priv fn radial_t(s: RadialShader, x: u64, y: u64) -> f64 {
+    let p = s.to_center.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let dx = p.x - s.fx
+    let dy = p.y - s.fy
+    let c = dx * dx + dy * dy - s.fr * s.fr
+    if !c.is_finite() { return 1.0 }
+    if c <= 0.0 { return 0.0 }
+    // Solve |P - (1-t)F| = fr + t(r-fr), choosing the positive root.
+    // Rationalize when b is negative to avoid cancellation near the focus.
+    let b = dx * s.fx + dy * s.fy - s.fr * s.dr
+    let root = std.f64.sqrt(b * b + s.a * c)
+    if b < 0.0 { c / (root - b) } else { (root + b) / s.a }
+}
+
+@overflow(wrap)
+priv fn radial_rows(
+    mut pixels: [u8], mut heads: [u32], mut edges: [Edge], mut active: Vec<u32>, mut delta: [i32],
+    lut: [u32], min_y: u64, max_y: u64, w: u64, even_odd: bool,
+    shader: RadialShader, spread: SpreadMethod, opaque: bool,
+) {
+    for y in min_y..max_y {
+        let (wind, start, end) = step_scanline_edges_fast(mut heads, mut edges, mut active, mut delta, y, w, w.to_f32())
+        let acc = wind
+        let x = if wind == 0 { start } else { 0u64 }
+        while x < w && (x < end || acc != 0) {
+            acc += delta[x]
+            delta[x] = 0
+            let coverage = coverage_u32(acc, even_odd)
+            if coverage != 0 {
+                let color = lut[grad_lut_index(spread, radial_t(shader, x, y))]
+                write_grad_px(mut pixels, (y * w + x) * 4, color, coverage, opaque)
+            }
+            x += 1
+        }
+        delta[w] = 0
+    }
+}
