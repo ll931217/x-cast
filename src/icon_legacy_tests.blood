@@ -1,0 +1,48 @@
+namespace xcast.ui
+
+test "legacy XPM palette spaces and transparency survive decoding" {
+    let xpm = r##"/* XPM */ static char *icon[] = {"2 2 2 2", "   c None", "aa c #ff8123", "aa  ", "  aa"};"##
+    let pixels = legacy_icon(xpm, ".xpm", 2)
+    assert pixels == [255, 129, 35, 255, 0, 0, 0, 0, 0, 0, 0, 0, 255, 129, 35, 255]
+    assert legacy_icon("! XPM2\n1 1 1 1\n. c Light Blue\n.\n", ".xpm", 1) == [173, 216, 230, 255]
+    assert legacy_icon(xpm.replace("  aa", "  ab"), ".xpm", 2).is_empty()
+}
+
+priv fn wrap_ico(frame: [u8]) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    file.push_bytes([0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 32, 0])
+    file.push_u32_le(frame.len().to_u32())
+    file.push_u32_le(22)
+    file.push_bytes(frame)
+    std.bytes.Bytes.into_vec(move file)
+}
+
+test "ICO handles embedded PNG, bottom-up BGRA and legacy AND masks" {
+    let dib = Vec.zeroed_u8(64)
+    dib[0] = 40
+    dib[4] = 2
+    dib[8] = 4
+    dib[12] = 1
+    dib[14] = 32
+    dib[48] = 9
+    dib[50] = 37
+    dib[53] = 255
+    dib[60] = 64
+    let masked = legacy_icon(wrap_ico(dib), ".ico", 2)
+    assert masked[0] == 37 && masked[2] == 9 && masked[3] == 255 && masked[7] == 0
+    dib[51] = 128
+    dib[55] = 255
+    let alpha = legacy_icon(wrap_ico(dib), ".ico", 2)
+    assert alpha[3] == 128 && alpha[7] == 255 && alpha[11] == 0
+    let png = image.png_encode(image.Image { w: 2, h: 2, pixels: alpha.clone() })?
+    let file = wrap_ico(png)
+    assert legacy_icon(file, ".ico", 2) == alpha
+    assert legacy_icon(file[0..file.len() - 1], ".ico", 2).is_empty()
+}
+
+test "SVGZ decompresses into the same bounded vector renderer" {
+    let art = r#"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#
+    let compressed = std.compress.gzip.compress(art)
+    assert legacy_icon(compressed, ".svgz", 1) == [255, 0, 0, 255]
+    assert legacy_icon(compressed[0..compressed.len() - 1], ".svgz", 1).is_empty()
+}

@@ -65,7 +65,11 @@ priv fn compatibility_icon(path: str, size: u64) -> Vec<u8> needs { Desktop, std
 
 priv fn icon_pixels(path: str, size: u64, symbolic: bool) -> Vec<u8> needs { std.sys.Fs, Desktop, std.mem.Arena } {
     let bytes = std.sys.Fs.read_regular_bounded(path, 8 * 1024 * 1024) ?? return []
-    let pixels = if path.lower().ends_with(".svg") { vector_icon(bytes.view_of(), size) }
+    let lower = path.lower()
+    let pixels = if lower.ends_with(".svg") { vector_icon(bytes.view_of(), size) }
+        else if lower.ends_with(".svgz") { legacy_icon(bytes.view_of(), ".svgz", size) }
+        else if lower.ends_with(".ico") { legacy_icon(bytes.view_of(), ".ico", size) }
+        else if lower.ends_with(".xpm") { legacy_icon(bytes.view_of(), ".xpm", size) }
         else { raster_icon(bytes.view_of(), size) }
     if pixels.is_empty() { pixels = compatibility_icon(path, size) }
     if pixels.is_empty() { return [] }
