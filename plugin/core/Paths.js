@@ -1,51 +1,21 @@
-// XDG locations for the clone (SPEC §6.3), from an environment lookup
-// function so QML (Quickshell.env) and tests (a plain object) share it.
-
-var APP = "x-cast"
-
-function xdg(env, name, homeFallback) {
-  var value = String(env(name) || "")
-  // The XDG spec says relative paths are invalid and must be ignored.
-  if (value.charAt(0) === "/") return value.replace(/\/+$/, "")
-  return homeFallback
+// QML exposes environment values through a lookup rather than an object.
+function request(op, arg) {
+  var body = JSON.stringify({ op: op, args: [arg] })
+  var result = JSON.parse(typeof module === "undefined"
+    ? Quickshell.core("paths", body) : require("../../tests/native.js")("paths", body))
+  if (result.exception) throw new Error(result.exception)
+  return result
 }
 
 function resolve(env) {
-  var home = String(env("HOME") || "").replace(/\/+$/, "")
-  if (!home) throw new Error("HOME is not set")
-  var uid = String(env("UID") || "")
-  var runtimeBase = xdg(env, "XDG_RUNTIME_DIR", uid ? "/run/user/" + uid : "/tmp")
-
-  var config = xdg(env, "XDG_CONFIG_HOME", home + "/.config") + "/" + APP
-  var data = xdg(env, "XDG_DATA_HOME", home + "/.local/share") + "/" + APP
-  var cache = xdg(env, "XDG_CACHE_HOME", home + "/.cache") + "/" + APP
-  var state = xdg(env, "XDG_STATE_HOME", home + "/.local/state") + "/" + APP
-
-  return {
-    home: home,
-    config: config,
-    configFile: config + "/config.yaml",
-    themeFile: config + "/theme.yaml",
-    scriptCommands: config + "/script-commands",
-    data: data,
-    db: data + "/db",
-    extensions: data + "/extensions",
-    extensionSupport: data + "/extension-support",
-    clipboard: data + "/clipboard",
-    notesAttachments: data + "/notes/attachments",
-    cache: cache,
-    state: state,
-    logs: state + "/logs",
-    backups: state + "/backups",
-    runtime: runtimeBase + "/" + APP
-  }
+  var values = {}
+  var names = ["HOME", "UID", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]
+  names.forEach(function(name) { values[name] = String(env(name) || "") })
+  return request("resolve", values)
 }
 
-// Directories created at startup. Runtime is per-boot; the rest persist.
-function directoriesToCreate(paths) {
-  return [paths.config, paths.db, paths.cache, paths.logs, paths.backups, paths.runtime]
-}
+function directoriesToCreate(paths) { return request("directoriesToCreate", paths) }
 
 if (typeof module !== "undefined") {
-  module.exports = { APP: APP, resolve: resolve, directoriesToCreate: directoriesToCreate }
+  module.exports = { APP: request("APP"), resolve: resolve, directoriesToCreate: directoriesToCreate }
 }

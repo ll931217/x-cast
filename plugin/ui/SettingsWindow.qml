@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import QtQuick.Window
 import OmaHost
 import qs.Commons

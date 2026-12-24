@@ -1,29 +1,23 @@
-// Log levels and line formatting (reference/05 §3.1 levels). The lines go
-// to the shell's own log via console.*; `qs log` / the journal keep them.
-
-var LEVELS = ["trace", "debug", "info", "warning", "error", "fatal"]
-
-function levelIndex(level) {
-  var i = LEVELS.indexOf(String(level || "").toLowerCase())
-  return i < 0 ? LEVELS.indexOf("info") : i
+function request(op, args) {
+  var body = JSON.stringify({ op: op, args: args })
+  return JSON.parse(typeof module === "undefined"
+    ? Quickshell.core("log", body) : require("../../tests/native.js")("log", body))
 }
 
-function shouldLog(level, threshold) {
-  return levelIndex(level) >= levelIndex(threshold)
-}
+function levelIndex(level) { return request("levelIndex", [level]) }
+function shouldLog(level, threshold) { return request("shouldLog", [level, threshold]) }
 
-// "[x-cast] [info] [system] message {json}". Metadata is optional and
-// serialized on one line so a log stays grep-able.
 function format(level, category, message, metadata) {
-  var line = "[x-cast] [" + LEVELS[levelIndex(level)] + "]"
-  if (category) line += " [" + category + "]"
-  line += " " + String(message)
-  if (metadata !== undefined && metadata !== null) {
-    try { line += " " + JSON.stringify(metadata) } catch (e) { line += " {unserializable}" }
+  var args = [level, category, String(message)]
+  try {
+    return request("format", args.concat([metadata]))
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    // A circular metadata object cannot cross the JSON bridge.
+    return request("format", args) + " {unserializable}"
   }
-  return line
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { LEVELS: LEVELS, levelIndex: levelIndex, shouldLog: shouldLog, format: format }
+  module.exports = { LEVELS: request("LEVELS", []), levelIndex: levelIndex, shouldLog: shouldLog, format: format }
 }
