@@ -49,7 +49,8 @@ Ordinary window rules may have no effect on a layer surface.
 - The i3 window provider skips discovery when `XDG_SESSION_TYPE=wayland`.
   Configure shortcuts in your compositor instead of running `setup i3` or
   `setup hotkeys`.
-- Install `wl-clipboard` for `wl-copy` and `wl-paste`. Automatic
+- Blood UI handles focused clipboard actions. Install `wl-clipboard` for
+  background copies and reads when the panel lacks focus. Automatic
   [clipboard history](clipboard.md) watches X11 selections only.
 - Check focus, remapping and cross-application paste in the target session.
   A successful ping only verifies communication with the host.

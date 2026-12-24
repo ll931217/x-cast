@@ -9,7 +9,7 @@ verify the source language or sandbox the executable. Installation builds the pa
 ## Try the example
 
 Build the launcher with `make build` from the checkout root. The example
-uses the separate SDK workspace. On X11, the copy action requires `xclip`.
+uses the separate SDK workspace. The host handles [clipboard access](clipboard.md).
 Then run
 
 ```sh

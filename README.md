@@ -14,12 +14,15 @@ The build targets x86-64 Linux. Use Blood 0.0.22, GNU Make, Clang 19 or
 newer, `curl`, `sha256sum`, `bsdtar` and a working Vulkan driver.
 
 - Install development libraries for Wayland, X11, XRandR, XCB (including
-  RandR and XFixes), xkbcommon, FreeType, HarfBuzz and Fontconfig. Icon
-  decoding uses GLib, GObject and standalone GdkPixbuf. Include an SVG loader.
+  RandR and XFixes), xkbcommon, FreeType, HarfBuzz, Fontconfig, GLib and
+  GObject. Blood decodes raster icons and renders supported SVGs. Install
+  standalone GdkPixbuf with an SVG loader for complex SVGs and legacy formats.
   Install Pango, Cairo and a color emoji font for emoji textures. Noto Sans
   CJK TC supplies Chinese, Japanese and Korean text when installed.
 - On X11, `xdotool` sets the window class to `x-cast` when the host starts.
-  Clipboard actions use `xclip` on X11 and `wl-clipboard` on Wayland.
+  Blood UI handles text copies and snippet reads. Install `wl-clipboard`
+  for [background actions on Wayland](docs/clipboard.md). Only the X11
+  integration tests need `xclip`.
   Opt-in history watches X11 selections via XCB and XFixes. On Wayland,
   history depends on XWayland and the compositor’s clipboard bridge.
 - For desktop entries, install `gio` from GLib. If unavailable, x-cast

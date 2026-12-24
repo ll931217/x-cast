@@ -4,10 +4,16 @@ Copy actions put text on the regular clipboard. Paste it in the destination
 application yourself. A snippet containing `{clipboard}` reads the clipboard
 when you run it. Both actions work with history disabled.
 
-If the host has a nonempty `WAYLAND_DISPLAY`, copy and snippet expansion use
-`wl-copy` and `wl-paste` from `wl-clipboard`. This applies even if the window
-falls back to X11. Otherwise, install `xclip` on the host's `PATH`. See
-[Wayland setup](wayland.md) for choosing the display.
+On X11, the resident Blood window serves copied text even while hidden.
+Quitting the host can discard that text unless a clipboard manager saves it.
+Blood UI supports up to 4 MiB of UTF-8 text per native transfer. The history
+limits below apply separately.
+
+On Wayland, Blood UI handles focused copies and reads available clipboard
+offers. A background action may lack an input event or access to the offer.
+Install `wl-clipboard` for background copies and as a fallback for unfocused
+snippet reads. The actual window backend determines which path runs, including
+when [Wayland falls back to X11](wayland.md).
 
 ## Enable history
 
