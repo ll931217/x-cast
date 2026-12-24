@@ -46,7 +46,6 @@ priv fn row(list: u64, slot: u64) -> Row needs { Gtk } {
     let title = label(line, c"command", 1)
     let detail = label(line, c"detail", 0)
     Gtk.align(detail, 1.0)
-    Gtk.size(detail, 186, -1)
     Row { box, title, detail, icon }
 }
 
@@ -248,7 +247,9 @@ pub fn Window.render(w: Window, items: Vec<std.json.Value>, index: u64, status: 
             Gtk.text(line.detail, std.ffi.CStr.from_str(tag) ?? c"")
             Gtk.show(line.box)
             if !status.root { Gtk.hide(line.icon) }
-            if width.value < 560 && shortcut.is_empty() { Gtk.hide(line.detail) }
+            // A preference's value is essential even when result metadata is hidden.
+            Gtk.size(line.detail, std.num.min(186, width.value.to_i32() / 3), -1)
+            if status.root && width.value < 560 && shortcut.is_empty() { Gtk.hide(line.detail) }
             if start + i == index {
                 Gtk.select(w.list, line.box)
                 let rect = Area {}
