@@ -14,13 +14,21 @@ PACKAGES := $(BASE)-svg
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
-.PHONY: build deps check lint test integration
+.PHONY: build bundle deps check lint test integration
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
 build: deps
 	BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/xcast
 	mv -f $(NATIVE)/xcast xcast
+
+# Keep installed launchers independent of the temporary build directory.
+bundle: deps
+	mkdir -p $(NATIVE)/bundle/lib $(NATIVE)/bundle/sdk
+	XCAST_WGPU_RPATH='$$ORIGIN/lib' BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/bundle/xcast
+	cp $(NATIVE)/wgpu-$(WGPU)/lib/libwgpu_native.so $(NATIVE)/bundle/lib/
+	cp -R assets $(NATIVE)/bundle/
+	cp -R sdk/lib $(NATIVE)/bundle/sdk/
 
 deps: $(PACKAGES) $(CC_WRAPPER)
 
@@ -71,7 +79,7 @@ $(CC_WRAPPER): Makefile
 	echo "$(WGPU_SHA)  $(@D)/wgpu.zip" | sha256sum -c -
 	bsdtar -xf $(@D)/wgpu.zip -C $(@D) include lib/libwgpu_native.so
 	printf '%s\n' '#!/bin/sh' 'prefix="$$(dirname "$$0")"' \
-	    'exec clang -DUI_LINUX_HAS_WGPU=1 -I"$$prefix/include" -L"$$prefix/lib" -Wl,-rpath,"$$prefix/lib" "$$@"' > $@
+	    'exec clang -DUI_LINUX_HAS_WGPU=1 -I"$$prefix/include" -L"$$prefix/lib" -Wl,-rpath,"$${XCAST_WGPU_RPATH:-$$prefix/lib}" "$$@"' > $@
 	chmod +x $@
 
 # Xvfb needs a software Vulkan driver. On Arch, unpack the package matched
