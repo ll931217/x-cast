@@ -5,4 +5,5 @@ Package {
     toolchain: "0.0.22"
     entry: "xcast.main"
     ffi: Ffi { symbols: ["execve"] }
+    deps: [Dep { name: "yaml", source: .Blood }]
 }

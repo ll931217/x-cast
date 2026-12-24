@@ -376,6 +376,7 @@ priv fn dispatch(p: Paths, args: Vec<str>) -> u8
     let action = args.get_cloned(0) ?? ""
     let arg = args.get_cloned(1) ?? ""
     let output = match action {
+        "core" => return core()?
         "doctor" => return doctor(p)?
         "host" => {
             execute(p.python, ["${p.repo}/host/main.py"])?

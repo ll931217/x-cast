@@ -1,0 +1,25 @@
+namespace xcast
+
+// One request and one JSON reply per line. The host owns the pipe, so no
+// additional public socket or user credentials are needed.
+priv fn answer(line: str) -> str fails { std.json.Bad } {
+    let parts = std.text.split_once(line, " ") ?? return "null"
+    let json = parts.after
+    match parts.before {
+        "history" => xcast.history.request(json)?
+        _ => r#"{"error":"unknown core method"}"#
+    }
+}
+
+priv fn core() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Problem } {
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 67108864 })
+    loop {
+        let line = reader.next_line() catch {
+            std.io.TooLong { .. } => fail Problem { message: "request exceeds 64 MiB" }
+            e => fail e
+        }
+        let .Some(request) = line else { return 0 }
+        let reply = answer(request) ?? r#"{"error":"invalid core request"}"#
+        std.sys.Stdio.write_out("$reply\n")?
+    }
+}

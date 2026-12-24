@@ -1,0 +1,71 @@
+namespace xcast.history
+
+// Anchor timestamps are in seconds. Persisted visits and learned terms use ms.
+priv const DECAY: f64 = 0.06931471805599453 / 86400.0
+priv const LIMIT: u64 = 20
+
+pub fn score(anchor: f64, now: f64) -> f64 {
+    if !anchor.is_finite() || !now.is_finite() || anchor <= now { return 1.0 }
+    std.f64.exp(std.num.min(709.78, (anchor - now) * DECAY))
+}
+
+priv fn visit(anchor: f64, now: f64) -> f64 {
+    now + std.f64.ln(score(anchor, now) + 100.0) / DECAY
+}
+
+@derive(std.Json)
+priv struct Term { term: str, at: u64 }
+
+@derive(std.Json)
+priv struct Visit { anchor: f64, openedAt: u64, searchTerms: Vec<Term> }
+
+priv fn record(prior: std.json.Cursor, now: u64, query: str) -> Visit {
+    let seconds = now.to_f64() / 1000.0
+    let anchor = prior.f64_or("anchor", seconds) ?? seconds
+    let term = std.text.lower(query.trim())
+    let old = prior.field("searchTerms") ?? std.json.Cursor.new("[]")
+    let terms = old.decode<Vec<Term>>() ?? []
+    if !term.is_empty() {
+        terms = terms.filter { item => item.term != term }
+        terms.push(Term { term, at: now })
+        if terms.len() > LIMIT { terms = terms.slice(terms.len() - LIMIT, terms.len()) }
+    }
+    Visit { anchor: visit(anchor, seconds), openedAt: now, searchTerms: terms }
+}
+
+pub fn request(json: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let time = c.field("now")?
+    let entry = c.field("entry") ?? std.json.Cursor.new("null")
+    match c.field("op")?.as_str()? {
+        "recordVisit" => std.json.encode(record(entry, time.as_u64()?, c.str_or("query", "")?))
+        "score" => std.json.encode(score(c.f64_or("anchor", 0.0) ?? 0.0, time.as_f64()?))
+        "visit" => std.json.encode(visit(c.f64_or("anchor", 0.0) ?? 0.0, time.as_f64()?))
+        _ => "null"
+    }
+}
+
+test "each visit adds 100 with ten-day half-life and score floor" {
+    let t = 1800000000.0
+    let a = visit(0.0, t)
+    assert score(0.0, t) == 1.0
+    assert std.f64.abs(score(a, t) - 101.0) < 0.000001
+    assert std.f64.abs(score(a, t + 864000.0) - 50.5) < 0.000001
+    assert std.f64.abs(score(a, t + 1728000.0) - 25.25) < 0.000001
+    let b = visit(a, t + 864000.0)
+    assert std.f64.abs(score(visit(b, t + 864000.0), t + 864000.0) - 250.5) < 0.000001
+    assert score(1e25, t).is_finite()
+}
+
+test "learned queries are normalized, deduplicated and capped" {
+    let prior = r#"{"searchTerms":[{"term":"ff","at":1},{"term":"fir","at":2}]}"#
+    let row = record(std.json.Cursor.new(prior), 3000, " FF ")
+    assert row.searchTerms[0].term == "fir"
+    assert row.searchTerms[1].at == 3000
+    for i in 0..30 {
+        let text = std.json.encode(row)
+        row = record(std.json.Cursor.new(text), 4000 + i, "q$i")
+    }
+    assert row.searchTerms.len() == LIMIT
+    assert row.searchTerms[19].term == "q29"
+}
