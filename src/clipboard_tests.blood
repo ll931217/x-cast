@@ -1,0 +1,56 @@
+namespace xcast.clipboard
+
+test "explicit boolean opt-in and valid integer limits are required" {
+    assert !configure(.Null).active
+    for payload in [
+        r#"{"capture":"true"}"#,
+        r#"{"capture":true,"enabled":false}"#,
+        r#"{"capture":true,"max_items":true}"#,
+        r#"{"capture":true,"max_item_bytes":0}"#,
+        r#"{"capture":true,"max_bytes":8388609}"#,
+        r#"{"capture":true,"retention_days":7.0}"#,
+        r#"{"capture":true,"excluded_patterns":[null]}"#
+    ] { assert !configure(std.json.Value.parse(payload)?).active }
+    let settings = configure(std.json.Value.parse(r#"{"capture":true}"#)?)
+    assert settings.active && !settings.selection && !settings.persist
+    assert settings.max_items == 100 && settings.max_bytes == 1048576
+    assert settings.max_item_bytes == 65536 && settings.retention_days == 7
+}
+
+test "private labels and unrequested selection prevent a read" {
+    assert request(r#"{"op":"allowed","formats":["x-kde-passwordManagerHint"]}"#) == "false"
+    assert request(r#"{"op":"allowed","formats":["Text/Concealed"]}"#) == "false"
+    assert request(r#"{"op":"allowed","formats":["plain","SENSITIVE"]}"#) == "false"
+    assert request(r#"{"op":"allowed","primary":true,"formats":["text/plain"]}"#) == "false"
+    assert request(r#"{"op":"allowed","primary":true,"selection":true,"formats":["text/plain"]}"#) == "true"
+}
+
+test "bounded metadata keeps newest valid rows within byte and item limits" {
+    let policy = configure(std.json.Value.parse(r#"{"capture":true,"max_items":2,"max_bytes":6,"max_item_bytes":4,"retention_days":1}"#)?)
+    let indices = bounded(policy, [
+        Metadata { key: 0, size: 1, time: 0.0 },
+        Metadata { key: 1, size: 1, time: 86402.0 },
+        Metadata { key: 2, size: 5, time: 86401.0 },
+        Metadata { key: 0, size: 4, time: 1.0 },
+        Metadata { key: 0, size: 4, time: 86401.0 },
+        Metadata { key: 1, size: 3, time: 86401.0 },
+        Metadata { key: 3, size: 1, time: 86401.0 },
+        Metadata { key: 4, size: 1, time: 86401.0 }
+    ], 86401.0)
+    assert std.json.encode(indices) == "[3,6]"
+}
+
+test "destructive actions require confirmation and target exact IDs" {
+    let payload = r#"{"op":"perform","active":true,"action":"delete","id":"a","ids":["b","a","c"],"confirmed":false}"#
+    assert request(payload).contains("confirmation")
+    let result = request(payload.replace("false", "true"))
+    assert result.contains(r#""keep":[0,2]"#)
+    assert request(payload.replace("false", "true").replace("delete", "clear")).contains(r#""keep":[]"#)
+}
+
+test "stale copy actions never select another item" {
+    let payload = r#"{"op":"perform","active":true,"available":true,"action":"copy","id":"a","ids":["b"]}"#
+    assert request(payload).contains("no longer available")
+    assert request(payload.replace(r#""a""#, r#""b""#)).contains(r#""copy":0"#)
+    assert request(payload.replace("true", "false")).contains("disabled")
+}

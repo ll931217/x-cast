@@ -24,6 +24,7 @@ priv fn answer(line: str) -> str fails { std.json.Bad } {
         "schema" => xcast.schema.request(json)?
         "migrate" => xcast.migrate.request(json)?
         "files" => xcast.files.request(json)
+        "clipboard" => xcast.clipboard.request(json)
         _ => r#"{"error":"unknown core method"}"#
     }
 }

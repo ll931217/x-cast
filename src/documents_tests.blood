@@ -1,0 +1,155 @@
+namespace xcast.documents
+
+test "paths derive XDG defaults and ignore relative overrides" {
+    let paths = xcast.paths.request(r#"{"op":"resolve","args":[{"HOME":"/home/u//","UID":"42","XDG_DATA_HOME":"relative/path","XDG_CONFIG_HOME":"/cfg/","XDG_STATE_HOME":"/st"}]}"#)?
+    let p = std.json.Cursor.new(paths)
+    assert p.field("home")?.as_str()? == "/home/u"
+    assert p.field("configFile")?.as_str()? == "/cfg/x-cast/config.yaml"
+    assert p.field("scriptCommands")?.as_str()? == "/cfg/x-cast/script-commands"
+    assert p.field("extensions")?.as_str()? == "/home/u/.local/share/x-cast/extensions"
+    assert p.field("runtime")?.as_str()? == "/run/user/42/x-cast"
+    let dirs = xcast.paths.request("{\"op\":\"directoriesToCreate\",\"args\":[$paths]}")?
+    assert dirs == r#"["/cfg/x-cast","/home/u/.local/share/x-cast/db","/home/u/.cache/x-cast","/st/x-cast/logs","/st/x-cast/backups","/run/user/42/x-cast"]"#
+    assert xcast.paths.request(r#"{"op":"resolve","args":[{}]}"#)?.contains("HOME is not set")
+}
+
+test "runtime locations use the supplied absolute XDG directory or temporary storage" {
+    let defaults = xcast.paths.request(r#"{"op":"resolve","args":[{"HOME":"/h"}]}"#)?
+    assert defaults.contains("/tmp/x-cast")
+    assert defaults.contains("/h/.config/x-cast")
+    let explicit = xcast.paths.request(r#"{"op":"resolve","args":[{"HOME":"/h","XDG_RUNTIME_DIR":"/r"}]}"#)?
+    assert explicit.contains("/r/x-cast")
+}
+
+test "log filtering falls back to info and ignores case" {
+    assert xcast.log.request(r#"{"op":"shouldLog","args":["error","info"]}"#)? == "true"
+    assert xcast.log.request(r#"{"op":"shouldLog","args":["DEBUG","info"]}"#)? == "false"
+    assert xcast.log.request(r#"{"op":"shouldLog","args":["bogus","info"]}"#)? == "true"
+    assert xcast.log.request(r#"{"op":"shouldLog","args":["bogus","warning"]}"#)? == "false"
+    assert xcast.log.request(r#"{"op":"levelIndex","args":["FATAL"]}"#)? == "5"
+}
+
+test "log formatting emits single line metadata and optional categories" {
+    let line = xcast.log.request(r#"{"op":"format","args":["warning","store","slow",{"ms":3}]}"#)?
+    assert std.json.decode<str>(line)? == r#"[x-cast] [warning] [store] slow {"ms":3}"#
+    assert xcast.log.request(r#"{"op":"format","args":["info","","hi"]}"#)? == r#""[x-cast] [info] hi""#
+}
+
+test "configuration defaults, booleans and enums are type checked" {
+    let defaults = xcast.schema.request(r#"{"op":"configDefaults"}"#)?
+    assert defaults == r#"{"logLevel":"info","keepVisibleOnFocusLoss":false,"general":{},"fallbacks":null}"#
+    assert xcast.schema.request(r#"{"op":"withConfigDefaults","args":[null]}"#)? == defaults
+    let result = xcast.schema.request(r#"{"op":"withConfigDefaults","args":[{"logLevel":"debug","keepVisibleOnFocusLoss":"yes","extra":1,"general":{"windowMode":"compact","uiZoom":1.25,"popToRootTimeout":"soon","escapeKeyBehavior":"explode","nonsense":1}}]}"#)?
+    assert result == r#"{"logLevel":"debug","keepVisibleOnFocusLoss":false,"general":{"windowMode":"compact","uiZoom":1.25},"fallbacks":null}"#
+}
+
+test "fallbacks preserve order and only number valid entries" {
+    let list = xcast.schema.request(r#"{"op":"validFallbacks","args":[[{"title":"Bad","url":"none"},{"title":"Kagi","url":"https://kagi.com/search?q={query}"},{"url":"x{query}"}]]}"#)?
+    assert list == r#"[{"id":"fallback:0","title":"Kagi","icon":"","url":"https://kagi.com/search?q={query}"}]"#
+    assert xcast.schema.request(r#"{"op":"validFallbacks","args":[[]]}"#)? == "null"
+}
+
+test "search history trims and promotes known entries and caps the list" {
+    let first = xcast.schema.request(r#"{"op":"pushSearchHistory","args":[["b","c","a"]," a "]}"#)?
+    assert first == r#"["a","b","c"]"#
+    let history: Vec<str> = []
+    for i in 0..26 { history.push("q$i") }
+    let text = xcast.schema.request("{\"op\":\"pushSearchHistory\",\"args\":[${std.json.encode(history)},\"first\"]}")?
+    let items = std.json.decode<Vec<str>>(text)?
+    assert items.len() == 20
+    assert items[19] == "q18"
+}
+
+priv const STEPS: str = r#"[{"version":1,"name":"init","up":{"items":[]}},{"version":2,"name":"add-flag","up":{"flag":true}}]"#
+
+priv fn apply(doc: str, migrations: str) -> std.json.Value fails { std.json.Bad } {
+    let result = xcast.migrate.request("{\"op\":\"migrate\",\"args\":[$doc,$migrations,1000]}")?
+    std.json.Value.parse(result)?
+}
+
+test "new documents run all steps once and record history" {
+    let result = apply("null", STEPS)?
+    assert result.get("from")?.as_u64() == .Some(0)
+    assert result.get("to")?.as_u64() == .Some(2)
+    assert result.get("applied")?.encode() == r#"["init","add-flag"]"#
+    let doc = result.get("doc")?
+    assert doc.encode() == r#"{"items":[],"flag":true,"schemaVersion":2,"schemaHistory":[{"version":1,"name":"init","appliedAt":1000},{"version":2,"name":"add-flag","appliedAt":1000}]}"#
+    let again = apply(doc.encode(), STEPS)?
+    assert again.get("changed")?.as_bool() == .Some(false)
+    assert again.get("doc")? == doc
+}
+
+test "migration preserves user data and earlier history" {
+    let original = r#"{"items":[1],"schemaVersion":1,"schemaHistory":[{"version":1,"name":"init","appliedAt":5}]}"#
+    let result = apply(original, STEPS)?
+    assert result.get("applied")?.encode() == r#"["add-flag"]"#
+    let doc = result.get("doc")?
+    assert doc.get("items")?.encode() == "[1]"
+    assert doc.get("schemaHistory")?.len() == 2
+    assert doc.get("schemaHistory")?.at(0)?.get("appliedAt")?.as_u64() == .Some(5)
+}
+
+test "custom callback results are preserved while Blood records their history" {
+    let reply = xcast.migrate.request(r#"{"op":"migrate","args":[null,[{"version":1,"name":"init","up":true}],9,{"field":"abc"}]}"#)?
+    let doc = std.json.Cursor.new(reply).field("doc")?
+    assert doc.field("field")?.as_str()? == "abc"
+    assert doc.field("schemaVersion")?.as_u64()? == 1
+}
+
+test "future and invalid schema versions remain read only" {
+    let original = r#"{"schemaVersion":7,"items":["x"]}"#
+    let future = apply(original, STEPS)?
+    assert future.get("doc")?.encode() == original
+    assert future.get("readOnly")?.as_bool() == .Some(true)
+    assert future.get("changed")?.as_bool() == .Some(false)
+    for bad in [r#""two""#, "-1", "1.5"] {
+        let broken = apply("{\"schemaVersion\":$bad}", STEPS)?
+        assert broken.get("readOnly")?.as_bool() == .Some(true)
+        assert broken.get("error")?.encode().contains("invalid schemaVersion")
+    }
+}
+
+test "migration steps need consecutive versions, names and instructions" {
+    assert apply("null", r#"[{"version":2,"name":"x","up":true}]"#)?.encode().contains("in order")
+    assert apply("null", r#"[{"version":1,"name":"Bad Name","up":true}]"#)?.encode().contains("kebab-case")
+    assert apply("null", r#"[{"version":1,"name":"x"}]"#)?.encode().contains("no up")
+}
+
+test "parse and serialization separate missing, valid and invalid documents" {
+    assert xcast.migrate.request(r#"{"op":"parse","args":[""]}"#)? == r#"{"doc":null,"error":""}"#
+    assert xcast.migrate.request(r#"{"op":"parse","args":["{oops"]}"#)?.contains("JSON")
+    assert xcast.migrate.request(r#"{"op":"parse","args":["[1]"]}"#)?.contains("not a JSON object")
+    let encoded = xcast.migrate.request(r#"{"op":"serialize","args":[{"a":1}]}"#)?
+    assert std.json.decode<str>(encoded)? == "{\n  \"a\": 1\n}\n"
+    let decoded = xcast.migrate.request("{\"op\":\"parse\",\"args\":[$encoded]}")?
+    assert decoded == r#"{"doc":{"a":1},"error":""}"#
+}
+
+test "shipped settings and frecency migrations agree with the field catalog" {
+    let docs = xcast.schema.request(r#"{"op":"documents"}"#)?
+    let schema = std.json.Value.parse(docs)?
+    let settings = apply("null", schema.get("settings")?.get("migrations")?.encode())?.get("doc")?
+    let general = settings.get("general")?
+    assert general.get("popToRootTimeout")?.as_u64() == .Some(90)
+    assert general.get("escapeKeyBehavior")?.as_str() == .Some("pop-back-or-close")
+    assert general.get("windowPresentationMode")?.as_str() == .Some("mouse-screen")
+    assert general.get("uiZoom")?.as_u64() == .Some(1)
+    assert settings.get("commands")?.encode() == "{}"
+    let fields = std.json.decode<Vec<std.json.Value>>(xcast.schema.request(r#"{"op":"generalFields"}"#)?)?
+    assert fields.len() == general.len()
+    for field in fields {
+        let key = field.get("key")?.as_str() ?? ""
+        let default_value = general.get(key)?
+        let choices = field.get("options")?
+        let found = false
+        for i in 0..choices.len() {
+            let option = choices.at(i)?
+            assert option.kind() == default_value.kind()
+            if option == default_value || (option.is_number() && option.as_f64() == default_value.as_f64()) { found = true }
+        }
+        assert found
+    }
+    let frequency = apply("null", schema.get("frecency")?.get("migrations")?.encode())?.get("doc")?
+    assert frequency.get("items")?.encode() == "{}"
+    assert frequency.get("searchHistory")?.encode() == "[]"
+}

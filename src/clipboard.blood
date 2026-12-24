@@ -1,0 +1,157 @@
+namespace xcast.clipboard
+
+// Clipboard text is local to Qt. The policy sees only lengths, timestamps,
+// opaque per-batch indices and action identifiers, including during reload.
+@derive(std.Json)
+priv struct Settings {
+    enabled: bool
+    capture: bool
+    persist: bool
+    selection: bool
+    max_items: u64
+    max_bytes: u64
+    max_item_bytes: u64
+    retention_days: u64
+    patterns: Vec<str>
+    active: bool
+    errors: Vec<str>
+}
+
+priv fn flag(raw: std.json.Value, name: str, fallback: bool) -> bool {
+    let .Some(v) = raw.get_view(name) else { return fallback }
+    v.as_bool() ?? false
+}
+
+priv fn limit(raw: std.json.Value, name: str, default_value: u64, max: u64, mut errors: Vec<str>) -> u64 {
+    let .Some(v) = raw.get_view(name) else { return default_value }
+    let value = v.as_u64() ?? 0
+    if value > 0 && value <= max { return value }
+    errors.push("Invalid $name; capture paused")
+    default_value
+}
+
+priv fn exclusions(raw: std.json.Value) -> Option<Vec<str>> {
+    let .Some(list) = raw.get_view("excluded_patterns") else { return .Some([]) }
+    if !list.is_array() || list.len() > 100 { return .None }
+    let patterns: Vec<str> = []
+    for i in 0..list.len() {
+        let pattern = list.at_view(i)?.as_str()?
+        if std.text.char_count(pattern) > 256 { return .None }
+        patterns.push(move pattern)
+    }
+    .Some(move patterns)
+}
+
+priv fn configure(raw: std.json.Value) -> Settings {
+    let enabled = flag(raw, "enabled", true)
+    let capture = flag(raw, "capture", false)
+    let errors: Vec<str> = []
+    let max_items = limit(raw, "max_items", 100, 1000, mut errors)
+    let max_bytes = limit(raw, "max_bytes", 1048576, 8388608, mut errors)
+    let max_item_bytes = limit(raw, "max_item_bytes", 65536, 1048576, mut errors)
+    let retention_days = limit(raw, "retention_days", 7, 365, mut errors)
+    let patterns = exclusions(raw)
+    if !errors.is_empty() || patterns.is_none() { errors.push("Invalid configuration; capture paused") }
+    Settings {
+        enabled, capture, max_items, max_bytes, max_item_bytes, retention_days
+        persist: flag(raw, "persist", false)
+        selection: flag(raw, "selection", false)
+        patterns: patterns ?? []
+        active: errors.is_empty() && enabled && capture
+        errors: move errors
+    }
+}
+
+// Validate MIME labels before the host reads text. Qt's PRIMARY buffer
+// requires separate opt-in even when regular clipboard monitoring is on.
+priv fn allowed(root: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if root.bool_or("primary", false)? && !root.bool_or("selection", false)? { return false }
+    let formats = root.field("formats")?.decode<Vec<str>>()?
+    for name in formats {
+        let lower = name.lower().replace("ı", "i").replace("ſ", "s")
+        if lower.contains("password") || lower.contains("concealed") || lower.contains("sensitive") {
+            return false
+        }
+    }
+    true
+}
+
+@derive(std.Json, Copy)
+priv struct Metadata {
+    key: u64
+    size: u64
+    time: f64
+}
+
+// Keep the first admissible occurrence. An oversized or expired item never
+// displaces a smaller valid sibling, even if it has the same contents.
+priv fn bounded(settings: Settings, rows: Vec<Metadata>, now: f64) -> Vec<u64> {
+    let seen = Set.new<u64>()
+    let kept: Vec<u64> = []
+    let bytes: u64 = 0
+    let earliest = now - settings.retention_days.to_f64() * 86400.0
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.time < earliest || row.time > now { continue }
+        if row.size == 0 || row.size > settings.max_item_bytes || row.size > settings.max_bytes - bytes { continue }
+        if !seen.insert(row.key) { continue }
+        kept.push(i)
+        bytes += row.size
+        if kept.len() >= settings.max_items { break }
+    }
+    kept
+}
+
+priv const CLEAR: str = r#"{"id":"clear","title":"Clear History"}"#
+priv const COPY_FAILED: str = r#"{"toast":{"style":"failure","title":"Could not copy clipboard item"}}"#
+priv const UNAVAILABLE: str = r#"{"toast":{"style":"failure","title":"Clipboard item is no longer available"}}"#
+priv const DISABLED: str = r#"{"toast":{"style":"failure","title":"Clipboard capture is disabled"}}"#
+
+priv fn perform(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !root.bool_or("active", false)? { return "{\"result\":$DISABLED}" }
+    let id = root.str_or("id", "")?
+    let action = root.str_or("action", "")?
+    let ids = root.field("ids")?.decode<Vec<str>>()?
+    if action == "delete" || action == "clear" {
+        if !root.bool_or("confirmed", false)? {
+            return r#"{"result":{"prompt":{"kind":"confirmation","title":"Delete clipboard history?"}}}"#
+        }
+        let keep: Vec<u64> = []
+        if action == "delete" {
+            for i in 0..ids.len() { if ids[i] != id { keep.push(i) } }
+        }
+        return "{\"keep\":${std.json.encode(keep)},\"result\":{\"toast\":{\"style\":\"success\",\"title\":\"History deleted\"}}}"
+    }
+    if action != "copy" { return "null" }
+    if root.bool_or("available", false)? {
+        for i in 0..ids.len() {
+            if ids[i] == id {
+                return "{\"copy\":$i,\"failure\":$COPY_FAILED,\"result\":{\"close\":true,\"hud\":\"Copied clipboard item\"}}"
+            }
+        }
+    }
+    "{\"result\":$UNAVAILABLE}"
+}
+
+priv fn dispatch(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    match root.field("op")?.as_str()? {
+        "settings" => std.json.encode(configure(root.field("raw")?.decode<std.json.Value>()?))
+        "allowed" => std.json.encode(allowed(root)?)
+        "bounded" => {
+            let settings = root.field("settings")?.decode<Settings>()?
+            let rows = root.field("rows")?.decode<Vec<Metadata>>()?
+            std.json.encode(bounded(settings, rows, root.field("now")?.as_f64()?))
+        }
+        "candidates" => r#"{"preview":160,"item":{"subtitle":"Clipboard History","type_label":"Clipboard","root":"searching"},"clear":{"id":"clear","title":"Clear Clipboard History"}}"#
+        "actions" => {
+            if root.str_or("id", "")? == "clear" { "[$CLEAR]" }
+            else { "[{\"id\":\"copy\",\"title\":\"Copy\"},{\"id\":\"delete\",\"title\":\"Delete\"},$CLEAR]" }
+        }
+        "perform" => perform(root)?
+        _ => "null"
+    }
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? r#"{"type":"ValueError","error":"Invalid clipboard request"}"#
+}

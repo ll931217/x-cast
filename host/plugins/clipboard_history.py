@@ -1,15 +1,19 @@
-"""Opt-in, text-only Qt clipboard history. No subprocesses or paste injection."""
+"""Opt-in, text-only Qt clipboard history. Only metadata crosses the policy bridge."""
 
 import json
 import math
 import os
-import re
 import tempfile
 import time
 import uuid
 
 from PySide6.QtCore import QFileSystemWatcher, QTimer
 from PySide6.QtGui import QClipboard, QGuiApplication
+
+try:
+    from native import invoke
+except ModuleNotFoundError:
+    from host.native import invoke
 
 
 class ClipboardHistory:
@@ -58,38 +62,16 @@ class ClipboardHistory:
             return
         raw = self.api.settings(self.id)
         raw = raw if isinstance(raw, dict) else {}
-        settings = {
-            key: raw.get(key) is True for key in ("capture", "persist", "selection")
-        }
-        settings["enabled"] = raw.get("enabled", True) is True
-        valid = True
-        for key, default, maximum in (
-            ("max_items", 100, 1000),
-            ("max_bytes", 1048576, 8388608),
-            ("max_item_bytes", 65536, 1048576),
-            ("retention_days", 7, 365),
-        ):
-            value = raw.get(key, default)
-            if type(value) is not int or not 1 <= value <= maximum:
-                self.error("Invalid " + key + "; capture paused")
-                valid = False
-                value = default
-            settings[key] = value
-        patterns = raw.get("excluded_patterns", [])
-        if (
-            not isinstance(patterns, list)
-            or len(patterns) > 100
-            or any(not isinstance(p, str) or len(p) > 256 for p in patterns)
-        ):
-            patterns, valid = [], False
         try:
-            # Literal substrings, not regex: avoids catastrophic backtracking on the UI thread.
-            settings["patterns"] = tuple(p.casefold() for p in patterns)
-        except (TypeError, AttributeError):
-            valid = False
-        if not valid:
+            settings = invoke("clipboard", {"op": "settings", "raw": raw})
+        except (OSError, TypeError, RuntimeError, ValueError):
+            self.stop()
+            self.settings = {"active": False, "persist": False}
             self.error("Invalid configuration; capture paused")
-        settings["active"] = valid and settings["enabled"] and settings["capture"]
+            return
+        for message in settings["errors"]:
+            self.error(message)
+        settings["patterns"] = [p.casefold() for p in settings["patterns"]]
         changed = settings != self.settings
         self.settings = settings
         config = self.api.config_dir() / "config.yaml"
@@ -117,39 +99,61 @@ class ClipboardHistory:
             self.expire()
 
     def bounded(self, rows):
-        out, seen, size = [], set(), 0
+        # Only Qt handles actual text. Use ephemeral equality keys for
+        # deduplication and Python's full Unicode casefold for exclusions.
+        settings = self.settings
+        if not settings["active"]:
+            return []
+        # A 64 MiB history file can contain millions of short or invalid
+        # rows. Compact each batch together with survivors of prior batches.
         now = time.time()
+        kept = []
+        for offset in range(0, len(rows), 4096):
+            kept = self._select(kept + rows[offset : offset + 4096], settings, now)
+            if len(kept) == settings["max_items"]:
+                break
+        return [
+            {"id": uuid.uuid4().hex, "text": row["text"], "time": row["time"]}
+            for row in kept
+        ]
+
+    @staticmethod
+    def _select(rows, settings, now):
+        keys, valid, metadata = {}, [], []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             text, stamp = row.get("text"), row.get("time")
             if not isinstance(text, str) or type(stamp) not in (int, float):
                 continue
-            if (
-                abs(stamp) > 1e15
-                or not math.isfinite(stamp)
-                or not now - self.settings["retention_days"] * 86400 <= stamp <= now
-            ):
+            if abs(stamp) > 1e15 or not math.isfinite(stamp):
                 continue
-            if len(text) > self.settings["max_item_bytes"]:
+            if len(text) > settings["max_item_bytes"] or not text.strip():
                 continue
-            count = len(text.encode("utf-8", errors="replace"))
-            folded = text.casefold()
-            if (
-                not text.strip()
-                or text in seen
-                or count > self.settings["max_item_bytes"]
-                or any(p in folded for p in self.settings["patterns"])
-            ):
-                continue
-            if size + count > self.settings["max_bytes"]:
-                continue
-            seen.add(text)
-            size += count
-            out.append({"id": uuid.uuid4().hex, "text": text, "time": stamp})
-            if len(out) >= self.settings["max_items"]:
-                break
-        return out
+            if settings["patterns"]:
+                folded = text.casefold()
+                if any(pattern in folded for pattern in settings["patterns"]):
+                    continue
+            valid.append(row)
+            metadata.append(
+                {
+                    "key": keys.setdefault(text, len(keys)),
+                    "size": len(text.encode("utf-8", errors="replace")),
+                    "time": stamp,
+                }
+            )
+        if not metadata:
+            return []
+        indices = invoke(
+            "clipboard",
+            {
+                "op": "bounded",
+                "settings": settings,
+                "rows": metadata,
+                "now": now,
+            },
+        )
+        return [valid[i] for i in indices]
 
     def expire(self):
         rows = self.bounded(self.rows)
@@ -174,13 +178,16 @@ class ClipboardHistory:
             return
         try:
             mime = self.clipboard.mimeData(mode)
-            if (
-                mime is None
-                or not mime.hasText()
-                or any(
-                    re.search("password|concealed|sensitive", name, re.IGNORECASE)
-                    for name in mime.formats()
-                )
+            if mime is None or not mime.hasText():
+                return
+            if not invoke(
+                "clipboard",
+                {
+                    "op": "allowed",
+                    "formats": mime.formats(),
+                    "primary": mode == QClipboard.Selection,
+                    "selection": self.settings["selection"],
+                },
             ):
                 return
             text = mime.text()
@@ -195,7 +202,7 @@ class ClipboardHistory:
             self.rows = rows
             self.save()
             self.api.changed()
-        except (RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             self.error("Could not read clipboard")
 
     def read(self):
@@ -271,73 +278,54 @@ class ClipboardHistory:
         self.refresh()
         if not self.settings["active"]:
             return []
+        template = invoke("clipboard", {"op": "candidates"})
         return [
             {
-                "id": r["id"],
-                "title": r["text"][:160],
-                "keywords": [r["text"]],
-                "subtitle": "Clipboard History",
-                "type_label": "Clipboard",
-                "root": "searching",
+                **template["item"],
+                "id": row["id"],
+                "title": row["text"][: template["preview"]],
+                "keywords": [row["text"]],
             }
-            for r in self.rows
-        ] + [{"id": "clear", "title": "Clear Clipboard History"}]
+            for row in self.rows
+        ] + [template["clear"]]
 
     def actions_for(self, candidate):
-        if candidate["id"] == "clear":
-            return [{"id": "clear", "title": "Clear History"}]
-        return [
-            {"id": "copy", "title": "Copy"},
-            {"id": "delete", "title": "Delete"},
-            {"id": "clear", "title": "Clear History"},
-        ]
+        return invoke("clipboard", {"op": "actions", "id": candidate["id"]})
 
     def perform(self, candidate, action, ctx):
         self.refresh()
-        if not self.settings["active"]:
-            return {
-                "toast": {"style": "failure", "title": "Clipboard capture is disabled"}
-            }
-        if action in ("delete", "clear"):
-            if ctx.get("confirmed") is not True:
-                return {
-                    "prompt": {
-                        "kind": "confirmation",
-                        "title": "Delete clipboard history?",
-                    }
-                }
+        reply = invoke(
+            "clipboard",
+            {
+                "op": "perform",
+                "active": self.settings["active"],
+                "action": action,
+                "id": candidate["id"],
+                "ids": [row["id"] for row in self.rows],
+                "confirmed": ctx.get("confirmed") is True,
+                "available": self.clipboard is not None,
+            },
+        )
+        if reply is None:
+            return None
+        if "keep" in reply:
             self.generation += 1
             self.load_failed = False
-            self.rows = (
-                []
-                if action == "clear"
-                else [r for r in self.rows if r["id"] != candidate["id"]]
-            )
+            self.rows = [self.rows[i] for i in reply["keep"]]
             self.save()
             self.api.changed()
-            return {"toast": {"style": "success", "title": "History deleted"}}
-        if action != "copy":
-            return None
-        row = next((r for r in self.rows if r["id"] == candidate["id"]), None)
-        if row is None or self.clipboard is None:
-            return {
-                "toast": {
-                    "style": "failure",
-                    "title": "Clipboard item is no longer available",
-                }
-            }
-        try:
-            # Signal may be delivered synchronously: disconnect to avoid recording our own copy.
-            self.clipboard.changed.disconnect(self.capture)
-            self.copying = row["text"]
-            self.clipboard.setText(row["text"], QClipboard.Clipboard)
-        except RuntimeError:
-            return {
-                "toast": {"style": "failure", "title": "Could not copy clipboard item"}
-            }
-        finally:
-            self.clipboard.changed.connect(self.capture)
-        return {"close": True, "hud": "Copied clipboard item"}
+        if "copy" in reply:
+            # A synchronous clipboard signal must not capture our own copy.
+            try:
+                self.clipboard.changed.disconnect(self.capture)
+                self.copying = self.rows[reply["copy"]]["text"]
+                self.clipboard.setText(self.copying, QClipboard.Clipboard)
+            except RuntimeError:
+                self.copying = None
+                return reply["failure"]
+            finally:
+                self.clipboard.changed.connect(self.capture)
+        return reply["result"]
 
 
 def register(api):
