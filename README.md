@@ -63,6 +63,19 @@ clipping, masks, filters and tiled fills. Simple ASCII labels use OpenMono.
 The renderer targets static icons. It skips artwork that requires external
 resources or animation. If an icon fails to load, x-cast uses a category icon.
 
+## Install an extension from GitHub
+
+Give x-cast the GitHub folder URL for a [supported Raycast or Vicinae
+extension](docs/plugins.md#install-from-github). For example, install Lichess
+and search for **Play Game**.
+
+```sh
+bin/x-cast plugin install https://github.com/raycast/extensions/tree/main/extensions/lichess-org
+```
+
+The installer converts the command to Blood, builds it and reloads the
+launcher. Use `bin/x-cast plugin remove lichess-org` to uninstall it.
+
 ## Upgrading from the earlier host
 
 Stop the previous host before starting the new binary. Existing settings and

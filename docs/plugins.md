@@ -24,12 +24,46 @@ clipboard. You can also search for **Copy Greeting**. To remove the example, run
 bin/x-cast plugin remove greeting
 ```
 
-The general form is `x-cast plugin install NAME DIRECTORY [ENTRY]`. The CLI runs
+For local packages, use `x-cast plugin install NAME DIRECTORY [ENTRY]`. The CLI runs
 `blood build` in `DIRECTORY` with the optional entry point, validates the command
 list and installs the executable as `~/.config/x-cast/native/NAME.blood-plugin`.
 Use the same name to replace an installed plugin. Reinstall after source edits.
 Installation and removal reload a running host. If the host is stopped, it
 reads the updated list on startup.
+
+## Install from GitHub
+
+Use the public GitHub folder containing the extension's `package.json` and
+`src/`. Install only extensions you trust. The [converter](#what-converts)
+supports a subset of Raycast and Vicinae commands.
+
+```sh
+url=https://github.com/raycast/extensions/tree/main/extensions/lichess-org
+bin/x-cast plugin install "$url"
+bin/x-cast run native-lichess-org:index
+```
+
+The general form is `x-cast plugin install [NAME] GITHUB_URL [--partial] [--replace]`.
+The default name comes from the last folder or repository name, lowercased
+with periods changed to hyphens. To choose a shorter name, run
+`bin/x-cast plugin install chess "$url"` and use `native-chess:index`.
+
+- Use `https://github.com/OWNER/REPO` for an extension at the repository root.
+  For a subdirectory, use `https://github.com/OWNER/REPO/tree/REF/FOLDER`.
+  The ref can be a branch or tag without slashes, or a full commit SHA.
+  Omit query strings and fragments. For reproducible installs, use a full SHA.
+- By default, an unsupported command stops installation. Add `--partial`
+  to accept a subset. Review the skipped commands in the report.
+- Add `--replace` to update an existing name. The previous executable stays
+  in place until the replacement builds and passes command validation.
+  Remove it with `bin/x-cast plugin remove lichess-org`.
+
+The installer uses `curl` and public GitHub endpoints. It resolves the ref
+once, prints the commit on success, and downloads the manifest and matching
+command files into a temporary directory. It runs the local Blood converter
+and compiler. It never runs npm, upstream scripts or downloaded Blood code.
+Only the generated plugin executable is installed. For an editable copy,
+use the local conversion workflow below.
 
 ## Convert a Raycast or Vicinae extension
 

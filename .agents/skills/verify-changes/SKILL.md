@@ -42,6 +42,12 @@ partial conversion, overwrite protection, standalone installation and
 clipboard actions. Check the [conversion guide](../../../docs/plugins.md#convert-a-raycast-or-vicinae-extension)
 for the supported subset. Keep upstream samples outside the repository.
 
+The integration suite simulates GitHub using a private `curl` on the
+installer's PATH. It checks revision pinning, host reload, name collisions
+and failed replacement. For a live download, isolate both `X_CAST_CONFIG_DIR`
+and `XDG_RUNTIME_DIR`. Check the installed plugin's protocol reply directly
+to avoid opening a browser or changing the user's profile.
+
 ## Desktop integration
 
 The isolated suite rebuilds the launcher and needs `xvfb-run`, `Xvfb`,
