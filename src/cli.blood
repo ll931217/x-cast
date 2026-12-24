@@ -309,6 +309,7 @@ priv fn usage(config: str) -> str {
           import <file>          Import general settings from a Raycast .rayconfig export
           plugin convert SOURCE --check          Assess a Raycast or Vicinae extension
           plugin convert SOURCE OUTPUT [--partial]  Generate a native Blood plugin
+          plugin install [NAME] GITHUB_URL [--partial] [--replace]  Convert and install an extension
           plugin install NAME DIRECTORY [ENTRY]   Build and install a trusted Blood plugin
           plugin remove NAME     Remove an installed Blood plugin
           reload | quit          Reload configuration or shut down the host

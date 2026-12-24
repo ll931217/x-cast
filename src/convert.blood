@@ -116,12 +116,18 @@ pub fn run(binary: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Proce
     let partial = args.len() == 5
     let check = output == "--check"
     if output.is_empty() || (!check && output.starts_with("-")) || (partial && (check || args[4] != "--partial")) { fail help }
-    let plan = analyze(args[2])?
+    let report = generate(binary, args[2], if check { "" } else { output }, partial)?
+    if check { return report }
+    "${report}Wrote checked Blood plugin to ${std.json.encode(output)}\n"
+}
+
+pub fn generate(binary: str, source: str, output: str, partial: bool) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Rejected, std.sys.IoError } {
+    let plan = analyze(source)?
     if plan.count == 0 { fail Rejected { message: "${plan.report}No commands can be converted." } }
     if plan.skipped != 0 && !partial {
-        fail Rejected { message: "${plan.report}No files written. Use OUTPUT --partial to keep only supported commands." }
+        fail Rejected { message: "${plan.report}No files written. Add --partial to keep only supported commands." }
     }
-    if check { return plan.report.clone() }
-    write_package(binary, output, plan)?
-    "${plan.report}Wrote checked Blood plugin to ${std.json.encode(output)}\n"
+    if !output.is_empty() { write_package(binary, output, plan)? }
+    plan.report
 }

@@ -20,7 +20,7 @@ priv fn github_segment(part: str) -> bool {
     true
 }
 
-priv fn remote_extension(url: str) -> RemoteExtension fails { Problem } {
+priv fn remote_extension(url: str, alias: str = "") -> RemoteExtension fails { Problem } {
     let invalid = Problem { message: "Expected https://github.com/OWNER/REPO or https://github.com/OWNER/REPO/tree/REF/FOLDER with a single-segment ref" }
     if url.len() > 2048 { fail invalid }
     let path = std.text.strip_prefix(url, "https://github.com/") ?? fail invalid
@@ -35,8 +35,8 @@ priv fn remote_extension(url: str) -> RemoteExtension fails { Problem } {
     if revision.ends_with(".lock") { fail invalid }
     let folder = if parts.len() > 4 { std.text.join(parts.slice(4, parts.len()), "/") } else { "" }
     let leaf = if folder.is_empty() { project.clone() } else { parts[parts.len() - 1].clone() }
-    let name = std.text.ascii_lower_str(leaf).replace(".", "-")
-    if !identifier(name) { fail Problem { message: "GitHub extension name exceeds 64 characters" } }
+    let name = if alias.is_empty() { std.text.ascii_lower_str(leaf).replace(".", "-") } else { alias.clone() }
+    if !identifier(name) { fail Problem { message: "Supply a plugin name of 1–64 lowercase letters, digits, underscores or hyphens before the URL" } }
     RemoteExtension { repo: "${parts[0]}/$project", revision, folder, name }
 }
 
@@ -54,6 +54,9 @@ test "GitHub extension URLs preserve case-sensitive paths and derive local plugi
     assert tag.revision == "v1.2.3" && tag.folder == "Tools/Foo_Bar" && tag.name == "foo_bar"
     let root = remote_extension("https://github.com/Owner/Repo/tree/develop")?
     assert root.revision == "develop" && root.folder.is_empty() && root.name == "repo"
+    let long = "https://github.com/a/b/tree/main/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+    assert remote_extension(long, "short")?.name == "short"
+    assert (try remote_extension(long, "../bad")).is_err()
 }
 
 test "GitHub installation rejects non-tree links and ambiguous or unsafe path components" {

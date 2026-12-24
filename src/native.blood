@@ -179,34 +179,52 @@ priv fn plugins(dir: str, mut items: Vec<std.json.Value>) needs { std.sys.Fs, st
 }
 
 priv fn manage(p: Paths, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    let usage = Problem { message: "usage: x-cast plugin install NAME DIRECTORY [ENTRY] | remove NAME" }
+    let usage = Problem { message: "usage: x-cast plugin install [NAME] GITHUB_URL [--partial] [--replace] | install NAME DIRECTORY [ENTRY] | remove NAME" }
     let name = args.get_cloned(2) ?? fail usage
+    if args[1] == "install" && name.contains("://") { return install_remote(p, args, 2)? }
     if !identifier(name) { fail Problem { message: "Use lowercase letters, numbers, underscores or hyphens" } }
     let dir = "${p.config}/native"
-    let path = "$dir/$name.blood-plugin"
     if args[1] == "remove" && args.len() == 3 {
-        std.sys.Fs.remove(path)?
+        std.sys.Fs.remove("$dir/$name.blood-plugin")?
         return "Removed $name\n"
     }
-    if args[1] != "install" || args.len() < 4 || args.len() > 5 { fail usage }
+    if args[1] != "install" || args.len() < 4 { fail usage }
+    if args[3].contains("://") { return install_remote(p, args, 3)? }
+    if args.len() > 5 || (args.len() == 5 && args[4].starts_with("-")) { fail usage }
+    build_plugin(p, name, args[3], PluginBuild { entry: args.get_cloned(4) ?? "", replace: true })?
+}
+
+priv struct PluginBuild {
+    entry: str = ""
+    replace: bool
+    timeout: u64 = 0
+}
+
+priv fn build_plugin(p: Paths, name: str, source: str, options: PluginBuild) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let dir = "${p.config}/native"
+    let path = "$dir/$name.blood-plugin"
     std.sys.Fs.make_dir_all(dir)?
     let (pid, nonce) = std.sys.Fs.temp_seed(path)
     let temp = "${std.sys.Fs.resolve(dir)?}/.$name-$pid-$nonce"
     defer { std.sys.Fs.remove(temp) ?? () }
     let cmd = std.sys.command("blood")
-    cmd.cwd = args[3].clone()
+    cmd.cwd = source.clone()
+    cmd.timeout_ns = options.timeout
     cmd.args = ["build"]
-    if args.len() == 5 {
-        if args[4].starts_with("-") { fail usage }
-        cmd.args.push(args[4].clone())
-    }
+    if !options.entry.is_empty() { cmd.args.push(options.entry.clone()) }
     cmd.args.push("-o")
     cmd.args.push(temp.clone())
     let result = std.sys.Process.run_status(cmd)?
     if result.status != .Code(0) { fail Problem { message: "Blood build failed: ${result.stderr}${result.stdout}" } }
     let list = describe(temp, name)?
-    std.sys.Fs.rename(temp, path)?
-    "Installed $name (${list.len()} commands)\n"
+    // Another installer may have finished while we were compiling.
+    std.sys.Fs.with_lock("$dir/.install.lock", .Exclusive) {
+        if !options.replace && std.sys.Fs.exists(path)? { fail existing_plugin(name) }
+        std.sys.Fs.rename(temp, path)?
+    }?
+    let unit = if list.len() == 1 { "command" } else { "commands" }
+    "Installed $name (${list.len()} $unit)\n"
 }
 
 priv fn native_action(dir: str, item: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {

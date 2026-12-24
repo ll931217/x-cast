@@ -1,0 +1,37 @@
+namespace xcast
+
+priv fn existing_plugin(name: str) -> Problem {
+    Problem { message: "Plugin $name already exists. Choose another name or add --replace to update it." }
+}
+
+priv fn install_remote(p: Paths, args: Vec<str>, at: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let remote = remote_extension(args[at], if at == 3 { args[2] } else { "" })?
+    let name = remote.name.clone()
+    let partial = false
+    let replace = false
+    for i in at+1..args.len() {
+        match args[i] {
+            "--partial" if !partial => partial = true
+            "--replace" if !replace => replace = true
+            _ => fail Problem { message: "usage: x-cast plugin install [NAME] GITHUB_URL [--partial] [--replace]" }
+        }
+    }
+    let dir = "${p.config}/native"
+    if !replace && std.sys.Fs.exists("$dir/$name.blood-plugin")? { fail existing_plugin(name) }
+
+    // Downloaded files and the generated workspace are siblings. The build
+    // reads only the generated Blood code and the launcher's own SDK.
+    let temp = std.r#test.TempDir.new_in("/tmp", "xcast-install")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let root = temp.path()
+    let sha = fetch_extension(remote, root)?
+    let input = "$root/input"
+    let output = "$root/generated"
+    let report = xcast.convert.generate(p.binary, input, output, partial) catch {
+        xcast.convert.Rejected { message } => fail Problem { message: message.replace(input, args[at]) }
+        e => fail e
+    }
+    let result = build_plugin(p, name, output, PluginBuild { replace, timeout: 120_000_000_000 })?
+    "Source ${remote.repo} at $sha\n${report.replace(input, args[at])}$result"
+}
