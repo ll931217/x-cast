@@ -27,18 +27,111 @@ priv fn identifier(s: str) -> bool {
     true
 }
 
-priv fn invoke(path: str, request: str) -> std.json.Value needs { std.sys.Process } fails { std.sys.IoError, Problem } {
-    let cmd = std.sys.command(path)
-    cmd.timeout_ns = 3_000_000_000
+priv const PLUGIN_LIMIT: u64 = 1_048_576
+priv const PLUGIN_TIMEOUT: u64 = 3_000_000_000
+
+// Launch through the inspected descriptor. Replacing the path between the
+// header check and exec cannot substitute another program.
+priv fn plugin_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    let header = std.bytes.Bytes.new()
+    if !(st.kind is .File) || (st.mode & 0o111) == 0 || st.len < 52 ||
+        std.sys.Fs.read_at(fd, 0, 18, mut header)? != 18 ||
+        !std.bytes.starts_with(header.view_of(), [127u8, 69, 76, 70]) ||
+        (header.byte(4) != 1 && header.byte(4) != 2) ||
+        header.byte(5) != 1 || header.byte(6) != 1 || header.byte(17) != 0 ||
+        (header.byte(16) != 2 && header.byte(16) != 3) {
+        fail Problem { message: "Expected an executable ELF plugin at $path" }
+    }
+    move fd
+}
+
+// The SDK consumes the request before replying. Avoid write_all, which may
+// buffer arbitrary early output while waiting for space in the stdin pipe.
+priv fn plugin_io(mut child: std.sys.IoChild, request: str) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let deadline = std.sys.Clock.now() + PLUGIN_TIMEOUT
+    let bytes = std.bytes.of_str("$request\n")
+    let sent = 0u64
+    while sent < bytes.len() {
+        if std.sys.Clock.now() >= deadline { fail Problem { message: "Plugin did not read its request" } }
+        sent += child.write_some(bytes[sent..bytes.len()]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+            e => fail e
+        }
+    }
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut output)? != 0 {
+        if output.len() > PLUGIN_LIMIT { fail Problem { message: "Plugin response exceeded 1 MiB" } }
+    }
+    std.bytes.Bytes.into_str(move output) ?? fail Problem { message: "Invalid plugin response encoding" }
+}
+
+priv fn invoke(path: str, request: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    if request.len() > PLUGIN_LIMIT { fail Problem { message: "Plugin request exceeded 1 MiB" } }
+    let fd = plugin_file(path)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let cmd = std.sys.command("/proc/self/fd/${fd.borrow().raw_fd()}")
+    cmd.timeout_ns = PLUGIN_TIMEOUT
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
     })?
-    child.write_all("$request\n") catch { e => { std.sys.IoChild.abort(move child); fail e } }
-    let reply = std.sys.IoChild.close(move child)?
-    if reply.status != .Code(0) || reply.stdout.len() > 1048576 { fail Problem { message: "Plugin failed or exceeded 1 MiB" } }
-    let value = json(reply.stdout)
+    let reply = plugin_io(mut child, request) catch {
+        e => { std.sys.IoChild.abort(move child); fail e }
+    }
+    if std.sys.IoChild.wait(move child)? != .Code(0) { fail Problem { message: "Plugin failed" } }
+    let value = json(reply)
     if field(value, "protocol").as_u64() != .Some(1) { fail Problem { message: "Invalid plugin response" } }
     value
+}
+
+// Validate the native contract before the generic provider normalizer can
+// truncate arguments or turn an unknown field type into plain text.
+priv fn valid_specs(row: std.json.Value) -> bool {
+    let .Some(specs) = row.get_view("arguments") else { return true }
+    if !specs.is_array() || specs.len() > 3 { return false }
+    let names = Set.new<str>()
+    for i in 0..specs.len() {
+        let spec = specs.at_view(i) ?? return false
+        let name = text(spec, "name").trim()
+        if name.is_empty() || !names.insert(name) { return false }
+        let kind = (spec.get("type") ?? .Str("text")).as_str() ?? return false
+        if kind != "text" && kind != "password" && kind != "dropdown" { return false }
+        let .Some(choices) = spec.get_view("data") else {
+            if kind == "dropdown" { return false }
+            continue
+        }
+        if !choices.is_array() || (kind == "dropdown") != (choices.len() > 0) { return false }
+        let unique = Set.new<str>()
+        for j in 0..choices.len() {
+            let option = choices.at_view(j) ?? return false
+            let choice = option.as_str() ?? return false
+            if choice.trim().is_empty() || !unique.insert(choice) { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_values(specs: std.json.Value, values: Vec<str>) -> bool {
+    if values.len() > specs.len() || xcast.arguments.missing_required(values, specs) >= 0 { return false }
+    for i in 0..values.len() {
+        let spec = specs.at_view(i) ?? return false
+        if text(spec, "type") != "dropdown" || values[i].is_empty() { continue }
+        let choices = field(spec, "data")
+        for j in 0..choices.len() {
+            let choice = choices.at_view(j) ?? return false
+            let option = choice.as_str() ?? return false
+            if option == values[i] { break }
+        } else { return false }
+    }
+    true
 }
 
 priv fn native_rows(name: str, reply: std.json.Value) -> Vec<std.json.Value> fails { Problem } {
@@ -50,11 +143,11 @@ priv fn native_rows(name: str, reply: std.json.Value) -> Vec<std.json.Value> fai
         let id = text(row, "id")
         if !identifier(id) || !ids.insert(id) || text(row, "title").trim().is_empty() { fail bad }
         let actions = rows(field(row, "actions"))
-        if actions.is_empty() { fail bad }
+        if actions.is_empty() || !valid_specs(row) { fail bad }
         let names = Set.new<str>()
         for action in actions {
             let key = text(action, "id")
-            if !identifier(key) || !names.insert(key.clone()) || text(action, "title").is_empty() || generic(key) { fail bad }
+            if !identifier(key) || !names.insert(key.clone()) || text(action, "title").trim().is_empty() || generic(key) { fail bad }
         }
         let indexed = put(row, "index", std.json.Value.from_u64(out.len()))
         let request = "{\"op\":\"candidates\",\"provider\":\"$provider\",\"rows\":[${indexed.encode()}]}"
@@ -70,11 +163,11 @@ priv fn generic(action: str) -> bool {
     actions.contains(action)
 }
 
-priv fn describe(path: str, name: str) -> Vec<std.json.Value> needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+priv fn describe(path: str, name: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
     native_rows(name, invoke(path, r#"{"protocol":1,"op":"commands"}"#)?)?
 }
 
-priv fn plugins(dir: str, mut items: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn plugins(dir: str, mut items: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     for entry in std.sys.Fs.list(dir) ?? [] {
         let name = std.text.strip_suffix(entry.name, ".blood-plugin") ?? continue
         if entry.kind != .File || !identifier(name) { continue }
@@ -85,7 +178,7 @@ priv fn plugins(dir: str, mut items: Vec<std.json.Value>) needs { std.sys.Fs, st
     }
 }
 
-priv fn manage(p: Paths, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+priv fn manage(p: Paths, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let usage = Problem { message: "usage: x-cast plugin install NAME DIRECTORY [ENTRY] | remove NAME" }
     let name = args.get_cloned(2) ?? fail usage
     if !identifier(name) { fail Problem { message: "Use lowercase letters, numbers, underscores or hyphens" } }
@@ -116,11 +209,11 @@ priv fn manage(p: Paths, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Proc
     "Installed $name (${list.len()} commands)\n"
 }
 
-priv fn native_action(dir: str, item: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool) -> std.json.Value needs { std.sys.Process } {
+priv fn native_action(dir: str, item: std.json.Value, action: str, args: Vec<str>, query: str, confirmed: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let provider = text(item, "provider")
     let name = std.text.strip_prefix(provider, "native-") ?? ""
     let id = std.text.strip_prefix(text(item, "id"), "$provider:") ?? ""
-    if !identifier(name) || !identifier(id) { return .Null }
+    if !identifier(name) || !identifier(id) || !valid_values(field(item, "arguments"), args) { return .Null }
     let request = "{\"protocol\":1,\"op\":\"perform\",\"id\":\"$id\",\"action\":${std.json.encode(action)},\"args\":${std.json.encode(args)},\"query\":${std.json.encode(query)},\"confirmed\":$confirmed}"
     let reply = invoke("$dir/$name.blood-plugin", request) ?? return .Null
     let result = field(reply, "result")
@@ -137,4 +230,54 @@ test "native commands cannot collide with host actions or escape their namespace
     assert text(native_rows("demo", row)?[0], "id") == "native-demo:copy"
     assert (try native_rows("demo", json(row.encode().replace("copy", "disable")))).is_err()
     assert !identifier("../demo")
+}
+
+test "native plugin discovery refuses ambiguous arguments before normalization" {
+    let row = json(r#"{"id":"copy","title":"Copy","actions":[{"id":"copy","title":"Copy"}]}"#)
+    for invalid in [
+        r#"[{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"}]"#,
+        r#"[{"name":"a"},{"name":"a"}]"#, r#"[{"name":" "}]"#,
+        r#"[{"name":"a","type":"unknown"}]"#, r#"[{"name":"a","type":"text","data":["x"]}]"#,
+        r#"[{"name":"a","type":"dropdown","data":[]}]"#,
+        r#"[{"name":"a","type":"dropdown","data":["x","x"]}]"#,
+        r#"[{"name":"a","type":"dropdown","data":[" "]}]"#
+    ] {
+        let item = put(row, "arguments", json(invalid))
+        let reply = json("{\"commands\":[${item.encode()}]}")
+        assert (try native_rows("test", reply)).is_err()
+    }
+    let reply = json(r#"{"commands":[{"id":"copy","title":"Copy","actions":[{"id":"copy","title":"Copy"}],"arguments":[{"name":"service"},{"name":"key","type":"password"},{"name":"region","type":"dropdown","data":["us","eu"],"optional":true}]}]}"#)
+    let specs = field(native_rows("test", reply)?[0], "arguments")
+    assert valid_values(specs, ["host", "secret"])
+    assert valid_values(specs, ["host", "secret", "eu"])
+    assert !valid_values(specs, ["host", "secret", "xyz"])
+    assert !valid_values(specs, ["host", "secret", "us", "extra"])
+}
+
+test "native execution requires a regular executable ELF and rejects symlink replacement" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "xcast-plugin")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("demo.blood-plugin")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o700)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/false\n${std.text.repeat(" ", 64)}"))?
+        }
+        let opened: Option<std.os.Fd> = try plugin_file(path)
+        if move opened is .Some(bad) {
+            std.sys.Fs.close_quiet(move bad)
+            fail Problem { message: "Accepted script as a native plugin" }
+        }
+        let binary = std.sys.Process.self_path()?
+        let valid = plugin_file(binary)?
+        std.sys.Fs.close_quiet(move valid)
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.symlink(binary, path)?
+        let opened: Option<std.os.Fd> = try plugin_file(path)
+        if move opened is .Some(bad) {
+            std.sys.Fs.close_quiet(move bad)
+            fail Problem { message: "Followed symlink to plugin" }
+        }
+    }
 }
