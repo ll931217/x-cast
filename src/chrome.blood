@@ -1,12 +1,14 @@
 namespace xcast.ui
 
+pub struct Notice { title: str = "", success: bool = false }
+
 pub struct Status {
     message: str
     confirmation: str
     action: str
     root: bool
     show_empty: bool
-    notice: str
+    notice: Notice
     vim: bool
 }
 
@@ -67,7 +69,8 @@ priv fn controls(parent: u64, queue: u64) -> Bar needs { Gtk } {
 }
 
 priv fn update_bar(bar: Bar, status: Status, has_rows: bool, width: u32) needs { Gtk } {
-    Gtk.reveal(bar.notice, if !status.notice.is_empty() { 1 } else { 0 })
+    Gtk.id(bar.notice, if status.notice.success { c"success" } else { c"notice" })
+    Gtk.reveal(bar.notice, if !status.notice.title.is_empty() { 1 } else { 0 })
     Gtk.reveal(bar.settings, if status.root && width >= 480 { 1 } else { 0 })
     Gtk.reveal(bar.filters, if status.root && width >= 400 { 1 } else { 0 })
     Gtk.reveal(bar.actions, if status.root && has_rows { 1 } else { 0 })
@@ -83,7 +86,8 @@ priv fn update_bar(bar: Bar, status: Status, has_rows: bool, width: u32) needs {
     }
     Gtk.reveal(bar.primary, if status.action.is_empty() { 0 } else { 1 })
     provide { std.mem.Arena } {
-        Gtk.text(bar.notice, std.ffi.CStr.from_str(status.notice) ?? c"")
+        let feedback = if status.notice.success { "✓  ${status.notice.title}" } else { status.notice.title.clone() }
+        Gtk.text(bar.notice, std.ffi.CStr.from_str(feedback) ?? c"")
         Gtk.text(bar.status, std.ffi.CStr.from_str(status.message) ?? c"")
         Gtk.caption(bar.primary, std.ffi.CStr.from_str("${status.action}  ↵") ?? c"")
     }

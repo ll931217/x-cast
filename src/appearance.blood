@@ -4,6 +4,11 @@ priv fn color(colors: std.json.Value, key: str, fallback: str) -> str {
     let s = (colors.get(key) ?? std.json.Value.Null).as_str() ?? ""
     if s.starts_with("#") && (s.len() == 4 || s.len() == 7 || s.len() == 9) {
         for i in 1..s.len() { if !std.text.is_ascii_hexdigit(s.byte(i)) { return fallback.clone() } }
+        // GTK 3 accepts RGB hex literals, but needs a separate alpha value.
+        if s.len() == 9 {
+            let opacity = std.num.parse_u64_radix(s[7..9], 16) ?? return fallback.clone()
+            return "alpha(${s[0..7]}, ${opacity.to_f64() / 255.0})"
+        }
         return s
     }
     fallback.clone()
@@ -37,6 +42,8 @@ pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
         entry, #hint { background: transparent; color: $fg; caret-color: $accent;
             font-size: 120%; padding: 0 4px; border: none; box-shadow: none; }
         #hint { color: alpha($fg, 0.60); }
+        #readonly { caret-color: transparent; }
+        #prompt { padding: 20px 24px; color: $fg; }
         entry selection { color: $bg; background: $accent; }
         list { padding: 8px 0; }
         row { min-height: 28px; padding: 8px 24px 8px 21px; border-left: 3px solid transparent;
@@ -44,7 +51,7 @@ pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
         row:hover { background-color: alpha($fg, 0.065); }
         row:selected { background-color: $selected; border-color: $ink; color: $fg; }
         #detail, #help { color: alpha($fg, 0.66); font-size: ${small}px; }
-        #slot, button, #status, #empty-title, #notice {
+        #slot, button, #status, #empty-title, #notice, #success {
             font-family: OpenMono, "JetBrains Mono", monospace;
             font-size: ${small}px; font-weight: bold; }
         #slot { color: alpha($fg, 0.52); min-width: 26px; padding: 2px 0; border-radius: 2px; }
@@ -55,6 +62,7 @@ pub fn Window.style(w: Window, theme: std.json.Value, zoom: f64) needs { Gtk } {
         progressbar progress { background: $ink; }
         #bar { padding: 12px 24px; }
         #status { color: alpha($fg, 0.78); }
+        #success { color: $fg; background: alpha($fg, 0.06); padding: 10px 24px; }
         #notice { color: $error; background: alpha($error, 0.06); padding: 10px 24px; }
         #empty { padding: 40px 24px; }
         #empty-title { font-size: 18px; }

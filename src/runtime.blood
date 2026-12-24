@@ -85,13 +85,13 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
     else if app.focused && !flag(app.state.options, "keepVisibleOnFocusLoss") { pause_view(mut app); return }
     let q = app.window.query()
     if app.input != q {
-        app.notice = ""
+        app.notice = xcast.ui.Notice {}
         app.input = q
         update(mut app)
     }
     if event != 0 {
         keypress(mut app, event) catch {
-            Problem { message } => { app.notice = message; paint(app) }
+            Problem { message } => { app.notice = xcast.ui.Notice { title: message }; paint(app) }
         }
     }
 }

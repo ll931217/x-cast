@@ -90,7 +90,7 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
 priv fn panel(mut app: Launcher, mode: str, input: str, hint: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Gtk } {
     app.input = input.clone()
     app.mode = mode.clone()
-    app.notice = ""
+    app.notice = xcast.ui.Notice {}
     app.window.input(input, hint, mode == "arguments" && text(argument(app), "type") == "password")
     update(mut app)
 }
@@ -151,7 +151,8 @@ priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Env, s
     }
     if flag(result, "close") { dismiss(mut app); return }
     root_panel(mut app)
-    app.notice = text(field(result, "toast"), "title")
+    let toast = field(result, "toast")
+    app.notice = xcast.ui.Notice { title: text(toast, "title"), success: text(toast, "style") == "success" }
     paint(app)
 }
 

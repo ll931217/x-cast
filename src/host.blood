@@ -27,7 +27,7 @@ priv struct Launcher {
     results: Vec<std.json.Value> = []
     target: Target = Target {}
     pending: Target = Target {}
-    notice: str = ""
+    notice: xcast.ui.Notice = xcast.ui.Notice {}
     focused: bool = false
     resume_until: u64 = 0
     prompt_title: str = ""
