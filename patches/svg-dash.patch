@@ -1,0 +1,47 @@
+diff --git a/pkg/svg/svg.blood b/pkg/svg/svg.blood
+index c461e99..eb21cf0 100644
+--- a/pkg/svg/svg.blood
++++ b/pkg/svg/svg.blood
+@@ -31,2 +31,4 @@ pub struct RenderState {
+     pub stroke_miter: f64,
++    priv dash_array: Span = span_empty(),
++    priv dash_offset: f64 = 0.0,
+     pub fill_rule: FillRule,
+@@ -496,2 +498,5 @@ priv fn apply_prop(data: [u8], key: Span, val: Span, ref_w: f64, ref_h: f64, mut
+         },
++        16u64 => if span_eq(data, key, "stroke-dasharray") {
++            st.dash_array = if span_eq_ascii_lower(data, v, "none") { span_empty() } else { v }
++        },
+         17u64 => if span_eq(data, key, "stroke-miterlimit") {
+@@ -499,2 +504,4 @@ priv fn apply_prop(data: [u8], key: Span, val: Span, ref_w: f64, ref_h: f64, mut
+             if m >= 1.0 { st.stroke_miter = m }
++        } else if span_eq(data, key, "stroke-dashoffset") {
++            st.dash_offset = parse_length(data, v, safe_diag(ref_w, ref_h), st.dash_offset)
+         },
+@@ -1214,2 +1221,3 @@ priv fn render_subtree(
+                                 }
++                                prepare_dash(data, st, vp, mut ctx.stroke_sc.dash)
+                                 ctx.outline_commands += expand_stroke_in(ctx.path, ss, tol, st.transform, mut ctx.stroke_sc, mut ctx.stroke_path)
+diff --git a/pkg/svg/stroke.blood b/pkg/svg/stroke.blood
+index 8486c6d..3a3f573 100644
+--- a/pkg/svg/stroke.blood
++++ b/pkg/svg/stroke.blood
+@@ -33,2 +33,3 @@ pub struct StrokeScratch {
+     priv curve_stack: Vec<f64>,
++    priv dash: Dash = Dash {},
+ }
+@@ -456,3 +457,3 @@ priv fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform,
+                 if has_sub && has_seg {
+-                    emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
++                    emit_styled_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+                 }
+@@ -492,3 +493,3 @@ priv fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform,
+                 if has_sub {
+-                    emit_subpath_stroke(mut sc, true, st, tol, eps, tf, mut emitted, mut out)
++                    emit_styled_stroke(mut sc, true, st, tol, eps, tf, mut emitted, mut out)
+                     sc.pts.clear()
+@@ -503,3 +504,3 @@ priv fn expand_stroke_in(src: PathBuf, st: StrokeStyle, tol: f64, tf: Transform,
+     if has_sub && has_seg {
+-        emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
++        emit_styled_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+     }

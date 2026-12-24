@@ -1,0 +1,33 @@
+diff --git a/pkg/svg/svg.blood b/pkg/svg/svg.blood
+index c461e99..ee484cc 100644
+--- a/pkg/svg/svg.blood
++++ b/pkg/svg/svg.blood
+@@ -38,2 +38,3 @@ pub struct RenderState {
+     priv effects: Effects = Effects {},
++    priv blend: BlendMode = .Normal,
+     priv clipping: bool = false,
+@@ -486,2 +487,4 @@ priv fn apply_prop(data: [u8], key: Span, val: Span, ref_w: f64, ref_h: f64, mut
+             st.stroke_opacity = clamp_f64(parse_f64_span(data, v, st.stroke_opacity), 0.0, 1.0)
++        } else if span_eq(data, key, "mix-blend-mode") {
++            st.blend = blend_mode(data, v)
+         } else if span_eq(data, key, "stroke-linecap") {
+@@ -1148,2 +1151,3 @@ priv fn render_subtree(
+                 st.effects = Effects {}
++                st.blend = .Normal
+                 st.group_opacity = 1.0
+@@ -1167,2 +1171,3 @@ priv fn render_subtree(
+                 }
++                begin_blend(mut st, mut canvas, mut ctx)
+                 begin_effects(mut st, mut canvas, mut ctx)
+@@ -1254,2 +1259,3 @@ priv fn render_subtree(
+                     if st.effects.active { finish_effects(data, events, event_attrs, vp, use_depth, st.effects, mut canvas, mut ctx) }
++                    if st.blend != .Normal { finish_blend(st.blend, mut canvas, mut ctx) }
+                     if single_element && rel_depth == 0 { break }
+@@ -1264,2 +1270,3 @@ priv fn render_subtree(
+                 let effects = ctx.state_stack[top_idx].effects.clone()
++                let blend = ctx.state_stack[top_idx].blend
+                 ctx.state_stack.truncate(top_idx)
+@@ -1272,2 +1279,3 @@ priv fn render_subtree(
+                 if effects.active { finish_effects(data, events, event_attrs, vp, use_depth, effects, mut canvas, mut ctx) }
++                if blend != .Normal { finish_blend(blend, mut canvas, mut ctx) }
+                 if single_element && rel_depth == 0 { break }

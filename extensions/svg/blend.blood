@@ -1,0 +1,85 @@
+namespace svg
+
+@derive(Copy, Eq)
+priv enum BlendMode { Normal, Lighten, Darken, Multiply, Screen }
+
+priv fn blend_mode(data: [u8], v: Span) -> BlendMode {
+    if span_eq_ascii_lower(data, v, "lighten") { return .Lighten }
+    if span_eq_ascii_lower(data, v, "darken") { return .Darken }
+    if span_eq_ascii_lower(data, v, "multiply") { return .Multiply }
+    if span_eq_ascii_lower(data, v, "screen") { return .Screen }
+    .Normal
+}
+
+// Isolate before filters and clips. A group blends once after its children
+// have painted, and an aborted render discards the unfinished layer.
+priv fn begin_blend(mut st: RenderState, mut canvas: Canvas, mut ctx: Context) {
+    if st.blend == .Normal { return }
+    if st.in_defs || st.display_none || st.clipping { st.blend = .Normal; return }
+    if !push_composite_layer_mode(0.0, true, mut canvas, mut ctx) {
+        st.blend = .Normal
+        st.display_none = true
+    }
+}
+
+// In premultiplied space only the overlap needs a blend function. Factoring
+// both alphas into it avoids unpremultiplying near-transparent edge pixels.
+@inline
+priv fn blend_channel(mode: BlendMode, s: u32, d: u32, sa: u32, da: u32) -> u8 {
+    let overlap = match mode {
+        .Lighten => std.num.max(s * da, d * sa),
+        .Darken => std.num.min(s * da, d * sa),
+        .Multiply => s * d,
+        .Screen => s * da + d * sa - s * d,
+        .Normal => s * da,
+    }
+    div255(s * (255 - da) + d * (255 - sa) + overlap).to_u8()
+}
+
+priv fn finish_blend(mode: BlendMode, mut canvas: Canvas, mut ctx: Context) {
+    let last = ctx.layers.len() - 1
+    for p in ctx.dirty_min * canvas.width..ctx.dirty_max * canvas.width {
+        let i = 4 * p
+        let sa = canvas.pixels[i+3].to_u32()
+        if sa == 0 { continue }
+        let da = ctx.layers[last].pixels[i+3].to_u32()
+        for c in i..i+3 {
+            let s = canvas.pixels[c].to_u32()
+            let d = ctx.layers[last].pixels[c].to_u32()
+            ctx.layers[last].pixels[c] = blend_channel(mode, s, d, sa, da)
+        }
+        ctx.layers[last].pixels[i+3] = (sa + div255(da * (255 - sa))).to_u8()
+    }
+    // Zero layer opacity restores the updated backdrop without painting twice.
+    pop_composite_layer(mut canvas, mut ctx)
+}
+
+test "blend modes combine channels on both strokes and fills" {
+    let s = render(r##"<svg width="5" height="1">
+      <rect width="5" height="1" fill="#804000"/>
+      <path style="mix-blend-mode:lighten;stroke:#4080ff" d="M0 .5H1"/>
+      <path style="mix-blend-mode:darken;stroke:#4080ff" d="M1 .5H2"/>
+      <rect x="2" width="1" height="1" fill="#4080ff" style="mix-blend-mode:multiply"/>
+      <rect x="3" width="1" height="1" fill="#4080ff" style="mix-blend-mode:screen"/>
+      <rect x="4" width="1" height="1" fill="#4080ff" style="mix-blend-mode:normal"/>
+    </svg>"##, 0, 0)?
+    assert s.pixels[0] == 128 && s.pixels[1] == 128 && s.pixels[2] == 255
+    assert s.pixels[4] == 64 && s.pixels[5] == 64 && s.pixels[6] == 0
+    assert s.pixels[8] == 32 && s.pixels[9] == 32 && s.pixels[10] == 0
+    assert s.pixels[12] == 160 && s.pixels[13] == 160 && s.pixels[14] == 255
+    assert s.pixels[16] == 64 && s.pixels[17] == 128 && s.pixels[18] == 255
+}
+
+test "a clipped group blends its final colors with a translucent backdrop" {
+    let s = render(r##"<svg width="3" height="1">
+      <clipPath id="c"><rect width="2" height="1"/></clipPath>
+      <rect width="1" height="1" fill="red" fill-opacity=".5"/>
+      <g style="mix-blend-mode:lighten" clip-path="url(#c)" opacity=".5">
+        <rect width="3" height="1" fill="white"/>
+        <rect width="3" height="1" fill="blue"/>
+      </g>
+    </svg>"##, 0, 0)?
+    assert s.pixels[0] == 170 && s.pixels[1] == 0 && s.pixels[2] == 170 && s.pixels[3] == 192
+    assert s.pixels[4] == 0 && s.pixels[6] == 255 && s.pixels[7] == 128
+    assert s.pixels[11] == 0
+}

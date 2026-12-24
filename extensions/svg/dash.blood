@@ -1,0 +1,131 @@
+/// SVG dash lengths are measured along the flattened path in user space.
+namespace svg
+
+priv struct Dash {
+    lengths: Vec<f64> = Vec.with_capacity<f64>(0)
+    index: u64 = 0
+    remaining: f64 = 0.0
+}
+
+priv fn prepare_dash(data: [u8], st: RenderState, vp: Viewport, mut dash: Dash) {
+    dash.lengths.clear()
+    let raw = st.dash_array
+    if raw.is_empty() || raw.len() > 1024 { return }
+    let diag = safe_diag(vp.ref_w, vp.ref_h)
+    let pos = raw.start
+    let period = 0.0
+    while pos < raw.end {
+        let start = pos
+        while pos < raw.end && !is_xml_ws(data[pos]) && data[pos] != ',' { pos += 1 }
+        let length = parse_length(data, Span { start, end: pos }, diag, -1.0)
+        if length < 0.0 || dash.lengths.len() >= 64 {
+            dash.lengths.clear()
+            return
+        }
+        period += length
+        dash.lengths.push(length)
+        pos = skip_ws_comma(data, pos, raw.end)
+    }
+    let n = dash.lengths.len()
+    if n % 2 == 1 {
+        for i in 0..n {
+            let length = dash.lengths[i]
+            dash.lengths.push(length)
+        }
+        period *= 2.0
+    }
+    if !period.is_finite() || period <= 1e-9 {
+        dash.lengths.clear()
+        return
+    }
+    let offset = st.dash_offset - std.f64.floor(st.dash_offset / period) * period
+    if !offset.is_finite() || offset < 0.0 || offset >= period { offset = 0.0 }
+    dash.index = 0
+    while offset > 0.0 && offset >= dash.lengths[dash.index] && dash.index + 1 < dash.lengths.len() {
+        offset -= dash.lengths[dash.index]
+        dash.index += 1
+    }
+    dash.remaining = std.f64.max(0.0, dash.lengths[dash.index] - offset)
+}
+
+priv fn emit_styled_stroke(mut sc: StrokeScratch, closed: bool, st: StrokeStyle, tol: f64, eps: f64, tf: Transform, mut emitted: u64, mut out: PathBuf) {
+    let n = sc.pts.len()
+    if sc.dash.lengths.len() == 0 || n < 2 {
+        if sc.dash.lengths.len() == 0 || sc.dash.index % 2 == 0 {
+            emit_subpath_stroke(mut sc, closed, st, tol, eps, tf, mut emitted, mut out)
+        }
+        return
+    }
+    let points = std.mem.replace(mut sc.pts, Vec.with_capacity<Pt>(8))
+    let first = Vec.with_capacity<Pt>(0)
+    let index = sc.dash.index
+    let left = sc.dash.remaining
+    let at_start = closed && index % 2 == 0
+    let edges = if closed { n } else { n - 1 }
+    for i in 0..edges {
+        let a = points[i]
+        let b = points[(i + 1) % n]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let length = std.f64.sqrt(dx * dx + dy * dy)
+        if !length.is_finite() { break }
+        let dist = 0.0
+        while dist < length && emitted < MAX_STROKE_POINTS {
+            // Charge gaps and zero-length dashes too, even when no outline is emitted.
+            emitted += 1
+            let step = std.f64.min(left, length - dist)
+            if index % 2 == 0 {
+                if sc.pts.len() == 0 {
+                    push_unique_pt(mut sc.pts, a.x + dx * (dist / length), a.y + dy * (dist / length), eps)
+                }
+                let t = (dist + step) / length
+                push_unique_pt(mut sc.pts, a.x + dx * t, a.y + dy * t, eps)
+            }
+            dist += step
+            left -= step
+            if left <= 0.0 {
+                if at_start {
+                    // The last dash of a closed path may join this one at the seam.
+                    first = std.mem.replace(mut sc.pts, Vec.with_capacity<Pt>(8))
+                    at_start = false
+                } else if index % 2 == 0 {
+                    emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+                    sc.pts.clear()
+                }
+                index = (index + 1) % sc.dash.lengths.len()
+                left = sc.dash.lengths[index]
+            }
+        }
+        if emitted >= MAX_STROKE_POINTS { break }
+    }
+    for p in first { push_unique_pt(mut sc.pts, p.x, p.y, eps) }
+    emit_subpath_stroke(mut sc, at_start, st, tol, eps, tf, mut emitted, mut out)
+    sc.pts = move points
+}
+
+test "SVG dashes inherit style, restart for each subpath and accept signed offsets" {
+    let doc = "<svg width='12' height='6'><g style='stroke:red;stroke-width:2;stroke-dasharray:3, 2;stroke-dashoffset:1'><path d='M0 1H12M0 3H12'/><path stroke-dashoffset='-1' d='M0 5H12'/></g></svg>"
+    let img = render(doc, 12, 6)?
+    for x in 0u64..12u64 {
+        let on = (x + 1) % 5 < 3
+        assert (img.pixels[x * 4 + 3] > 200) == on
+        assert (img.pixels[(24 + x) * 4 + 3] > 200) == on
+        assert (img.pixels[(48 + x) * 4 + 3] > 200) == ((x + 4) % 5 < 3)
+    }
+}
+
+test "SVG odd dash lists repeat in user space and zero dashes retain round caps" {
+    let doc = "<svg width='16' height='6'><g stroke='red' stroke-width='2'><path transform='scale(2 1)' stroke-dasharray='2' d='M0 1H8'/><path stroke-linecap='round' stroke-dasharray='0 4' d='M2 4H16'/></g></svg>"
+    let img = render(doc, 16, 6)?
+    for x in 0u64..16u64 { assert (img.pixels[x * 4 + 3] > 200) == (x % 8 < 4) }
+    assert img.pixels[(64 + 2) * 4 + 3] > 100
+    assert img.pixels[(64 + 4) * 4 + 3] == 0
+}
+
+test "SVG closed dashes join across the seam and reset before solid strokes" {
+    let doc = "<svg width='12' height='14'><g stroke='red' stroke-width='2' fill='none' stroke-dasharray='6 6'><path d='M3 3H10V10H3Z'/><path d='M0 13H12' stroke-dasharray='none'/></g></svg>"
+    let img = render(doc, 12, 14)?
+    assert img.pixels[(2 * 12 + 2) * 4 + 3] > 200
+    assert img.pixels[(5 * 12 + 10) * 4 + 3] == 0
+    assert img.pixels[(12 * 12 + 9) * 4 + 3] > 200
+}
