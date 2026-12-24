@@ -1,0 +1,29 @@
+namespace xcast.keys
+
+priv fn resolve(mode: str, mods: std.json.Cursor, key: str, dropdown: bool) -> str fails { std.json.Bad } {
+    if !mods.bool_or("ctrl", false)? || mods.bool_or("alt", false)? { return "" }
+    if mods.bool_or("shift", false)? { return if key == "k" { "actions" } else { "" } }
+    let vim = mode == "vim-motions"
+    match key {
+        "n" => "down"
+        "p" => if dropdown { "dropdown" } else { "up" }
+        "t" => "toast"
+        "k" => if vim { "up" } else { "actions" }
+        "j" if vim => "down"
+        "h" if vim => "back"
+        "l" if vim => "open"
+        _ => ""
+    }
+}
+
+priv fn dispatch(input: std.json.Cursor) -> str fails { std.json.Bad } {
+    if input.field("op")?.as_str()? != "resolve" { return "null" }
+    let args = input.field("args")?
+    let mode = args.index(0)?.as_str() ?? ""
+    let dropdown = try { args.index(3)?.as_bool()? } catch { std.json.Bad { .. } => false }
+    std.json.encode(resolve(mode, args.index(1)?, args.index(2)?.as_str()?, dropdown)?)
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? "null"
+}

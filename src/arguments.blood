@@ -1,0 +1,121 @@
+namespace xcast.arguments
+
+@derive(std.Json)
+priv struct Display {
+    text: str
+    empty: bool
+}
+
+priv fn display(spec: std.json.Cursor, value: str) -> Display fails { std.json.Bad } {
+    if value.is_empty() {
+        return Display { text: spec.str_or("placeholder", "")?, empty: true }
+    }
+    // QML counts UTF-16 code units, including both halves of a surrogate pair.
+    let text = if spec.str_or("type", "")? == "password" {
+        std.text.repeat("•", std.utf16.utf8_to_utf16(value).len())
+    } else { value.clone() }
+    Display { text, empty: false }
+}
+
+pub fn missing_required(values: Vec<str>, specs: std.json.Value) -> i64 {
+    for i in 0..specs.len() {
+        let .Some(spec) = specs.at_view(i) else { break }
+        let optional = spec.get("optional") ?? .Null
+        if !(optional.as_bool() ?? false) && (i >= values.len() || values[i].is_empty()) {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+priv fn step_focus(focus: i64, count: i64, direction: i64) -> i64 {
+    if count <= 0 { return -1 }
+    let next = std.i64.saturating_add(focus, direction)
+    if next >= count { return -1 }
+    if next < -1 { return count - 1 }
+    next
+}
+
+priv fn cycle(value: str, spec: std.json.Cursor, direction: i64) -> str fails { std.json.Bad } {
+    let options: Vec<str> = match spec.opt_field("data")? {
+        .Some(data) => data.decode()?
+        .None => []
+    }
+    if spec.bool_or("optional", false)? { options.insert(0, "") ?? () }
+    if options.is_empty() { return value.clone() }
+    let count = options.len().to_i64()
+    let at = match try options.index_of(value) {
+        .Ok(index) => index.to_i64()
+        .Err(_) => -1
+    }
+    options[((at + direction % count + count) % count).to_u64()].clone()
+}
+
+// JavaScript slice(0, -1) can leave a lone high surrogate. Keep it escaped
+// in the JSON response because a Blood str must contain valid UTF-8.
+priv fn backspace(mut values: Vec<str>, index: u64) -> str fails { NotFound } {
+    let value = values.get(index)?
+    if value.is_empty() { return std.json.encode(values) }
+    let end = value.floor_char_boundary(value.len() - 1)
+    values.set(index, value[0..end].clone())?
+    if value.len() - end < 4 { return std.json.encode(values) }
+    let high = std.utf16.utf8_to_utf16(value[end..value.len()])[0]
+    let parts: Vec<str> = []
+    for i in 0..values.len() {
+        let encoded = std.json.encode(values[i])
+        if i == index {
+            let prefix = encoded[0..encoded.len() - 1]
+            parts.push("$prefix\\u${std.text.fmt_hex_u64(high.to_u64(), 4)}\"")
+        } else { parts.push(encoded) }
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn edit(op: str, args: std.json.Cursor) -> str fails { std.json.Bad, NotFound } {
+    let values = args.index(0)?.decode<Vec<str>>()?
+    let position = args.index(1)?.as_i64()?
+    if position < 0 { return std.json.encode(values) }
+    let index = position.to_u64()
+    if op == "setValue" && index == values.len() {
+        values.push(args.index(2)?.as_str()?)
+        return std.json.encode(values)
+    }
+    if index >= values.len() { return std.json.encode(values) }
+    if op == "backspace" { return backspace(mut values, index)? }
+    if op == "setValue" {
+        values.set(index, args.index(2)?.as_str()?)?
+    } else {
+        let specs = args.index(2)?
+        let spec = specs.index(index) catch { std.json.Bad { .. } => return std.json.encode(values) }
+        let dropdown = spec.str_or("type", "")? == "dropdown"
+        if op == "cycle" && dropdown {
+            let next = cycle(values[index], spec, args.index(3)?.as_i64()?)?
+            values.set(index, move next)?
+        } else if op == "typeText" && !dropdown {
+            let next = "${values[index]}${args.index(3)?.as_str()?}"
+            values.set(index, move next)?
+        }
+    }
+    std.json.encode(values)
+}
+
+priv fn dispatch(input: std.json.Cursor) -> str fails { std.json.Bad, NotFound } {
+    let op = input.field("op")?.as_str()?
+    let args = input.field("args")?
+    match op {
+        "initialValues" => {
+            let specs = args.index(0) catch { std.json.Bad { .. } => return "[]" }
+            let count = specs.decode<std.json.Value>()?.len()
+            std.json.encode(Vec.filled<str>(count, ""))
+        }
+        "display" => std.json.encode(display(args.index(0)?, args.index(1)?.as_str()?)?)
+        "missingRequired" => std.json.encode(missing_required(args.index(0)?.decode()?, args.index(1)?.decode()?))
+        "stepFocus" => std.json.encode(step_focus(args.index(0)?.as_i64()?, args.index(1)?.as_i64()?, args.index(2)?.as_i64()?))
+        "setValue" | "typeText" | "backspace" | "cycle" => edit(op, args)?
+        _ => "null"
+    }
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? "null"
+}

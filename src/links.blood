@@ -1,0 +1,148 @@
+namespace xcast.links
+
+@derive(std.Json)
+priv struct Link {
+    command: str
+    extension: str
+    arguments: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Hit {
+    candidate: std.json.Value
+    arguments: Vec<str>
+    missingArguments: bool
+}
+
+priv fn slug(text: str) -> str {
+    let lower = std.text.lower(text.replace("İ", "i̇"))
+    let name = std.text.strip_suffix(lower, ".desktop") ?? lower
+    let result = ""
+    let separator = false
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if byte < 128 && std.text.is_ascii_alnum(byte) {
+            if separator { result.push("-") }
+            std.text.push_ascii(mut result, byte)
+            separator = false
+        } else {
+            separator = !result.is_empty()
+        }
+    }
+    result
+}
+
+// As in decodeURIComponent, '+' stays literal and a bad escape keeps the whole input.
+priv fn decode(part: str) -> str {
+    let text = ""
+    std.enc.push_percent_decode(mut text, part) catch { std.Malformed { .. } => return part.clone() }
+    text
+}
+
+priv fn parse_arguments(raw: str) -> std.json.Value {
+    let value = std.json.Value.parse(decode(raw)) ?? .Null
+    if value.is_array() || value.is_object() { value } else { .Null }
+}
+
+priv fn parse(url: str) -> str {
+    let rest = std.text.strip_prefix(url, "raycast://") catch { NotFound { .. } => return "null" }
+    let content = std.text.splitn(rest, "#", 2)
+    let sections = std.text.splitn(content[0], "?", 2)
+    let parts: Vec<str> = []
+    for part in sections[0].split("/") {
+        if !part.is_empty() { parts.push(decode(part)) }
+    }
+    let raw = ""
+    if sections.len() == 2 {
+        for pair in sections[1].split("&") {
+            if pair.starts_with("arguments=") { raw = pair["arguments=".len()..pair.len()].clone() }
+        }
+    }
+    if parts.len() >= 4 && parts[0] == "extensions" {
+        return std.json.encode(Link {
+            command: slug(parts[3]), extension: slug(parts[2]), arguments: parse_arguments(raw)
+        })
+    }
+    if parts.len() >= 2 && parts[0] == "script-commands" {
+        return std.json.encode(Link {
+            command: slug(parts[1]), extension: "", arguments: parse_arguments(raw)
+        })
+    }
+    "null"
+}
+
+// Link arguments are JSON, while pills always contain text.
+priv fn as_text(value: std.json.Value) -> str {
+    if value.is_null() { return "" }
+    if value.is_object() { return "[object Object]" }
+    if value.is_array() {
+        let items: Vec<str> = []
+        for i in 0..value.len() {
+            if value.at_view(i) is .Some(item) { items.push(as_text(item)) }
+        }
+        return std.text.join(items, ",")
+    }
+    value.as_str() ?? value.encode()
+}
+
+priv fn argument_values(specs: std.json.Value, given: std.json.Value) -> Vec<str> {
+    let values: Vec<str> = []
+    for i in 0..specs.len() {
+        let .Some(spec) = specs.at_view(i) else { break }
+        let value = if given.is_array() {
+            given.at(i) ?? .Null
+        } else {
+            let name = spec.get("name") ?? .Null
+            given.get(name.as_str() ?? "undefined") ?? .Null
+        }
+        values.push(as_text(value))
+    }
+    values
+}
+
+priv fn resolve(pool: std.json.Cursor, link: std.json.Cursor) -> str fails { std.json.Bad } {
+    let command = link.field("command")?.as_str()?
+    let extension = link.str_or("extension", "")?
+    let candidates = pool
+    let best: std.json.Value = .Null
+    while candidates.next_elem()? is .Some(candidate) {
+        if slug(candidate.str_or("title", "")?) != command { continue }
+        if extension.is_empty() || slug(candidate.str_or("subtitle", "")?) == extension {
+            best = candidate.decode()?
+            break
+        }
+        if best.is_null() { best = candidate.decode()? }
+    }
+    if best.is_null() { return "null" }
+    let specs = best.get("arguments") ?? .Null
+    let given: std.json.Value = match link.opt_field("arguments")? {
+        .Some(args) => args.decode<std.json.Value>()?
+        .None => .Null
+    }
+    let values = argument_values(specs, given)
+    let missing = xcast.arguments.missing_required(values, specs) >= 0
+    std.json.encode(Hit { candidate: best, arguments: values, missingArguments: missing })
+}
+
+priv fn dispatch(input: std.json.Cursor) -> str fails { std.json.Bad } {
+    let op = input.field("op")?.as_str()?
+    let args = input.field("args")?
+    let first = args.index(0)?
+    match op {
+        "slug" => {
+            let value = first.decode<std.json.Value>()?
+            let empty = value.as_bool() == .Some(false) || value.as_f64() == .Some(0.0)
+            std.json.encode(if empty { "" } else { slug(as_text(value)) })
+        }
+        "parse" => parse(first.as_str() ?? "")
+        "decode" => std.json.encode(decode(first.as_str()?))
+        "parseArguments" => parse_arguments(first.as_str() ?? "").encode()
+        "argumentValues" => std.json.encode(argument_values(first.decode()?, args.index(1)?.decode()?))
+        "resolve" => resolve(first, args.index(1)?)?
+        _ => "null"
+    }
+}
+
+pub fn request(json: str) -> str {
+    dispatch(std.json.Cursor.new(json)) ?? "null"
+}
