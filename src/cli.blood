@@ -321,7 +321,7 @@ priv fn help(arg: str) -> bool {
 }
 
 priv fn dispatch(p: Paths, args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, xcast.ui.Gtk, xcast.clips.GtkClipboard }
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost, xcast.clips.GtkClipboard }
     fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
     let action = args.get_cloned(0) ?? ""
     let arg = args.get_cloned(1) ?? ""
@@ -377,7 +377,7 @@ priv fn error_status(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, xcast.ui.Gtk, xcast.clips.GtkClipboard } {
+    provide { std.sys.Host, std.os.Libc, xcast.ui.Gtk, xcast.ui.Desktop, ui.WindowHost, xcast.clips.GtkClipboard } {
         try { dispatch(paths()?, std.os.args())? } catch {
             Problem { message } => error_status(message)
             std.Malformed { .. } => error_status("invalid text in configuration")

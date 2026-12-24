@@ -1,0 +1,114 @@
+namespace xcast.ui
+
+// Follow the icon-theme search path even when a user provides just one
+// override in a local directory and the system supplies its index.theme.
+priv fn icon_config(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 1024 * 1024) ?? return ""
+    bytes.to_str() ?? ""
+}
+
+priv fn theme_name(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    for path in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini", "kdeglobals"] {
+        let active = false
+        for line in icon_config("$config/$path").lines() {
+            let key = line.trim()
+            if key.starts_with("[") { active = key == "[Settings]" || key == "[Icons]"; continue }
+            if !active { continue }
+            let pair = std.text.split_once(key, "=") ?? continue
+            if pair.before.trim() == "gtk-icon-theme-name" || pair.before.trim() == "Theme" {
+                return pair.after.trim()
+            }
+        }
+    }
+    "Adwaita"
+}
+
+priv struct IconDir {
+    path: str
+    pixels: u64 = 0
+    scale: u64 = 1
+    min: u64 = 0
+    max: u64 = 0
+    distance: u64 = 0
+}
+
+priv fn icon_dirs(index: str, size: u64, mut pending: Vec<str>) -> Vec<IconDir> {
+    let dirs: Vec<IconDir> = []
+    let dir = IconDir { path: "" }
+    for raw in index.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") && line.ends_with("]") {
+            if dir.pixels != 0 { dirs.push(dir.clone()) }
+            dir = IconDir { path: line[1..line.len() - 1].clone() }
+            continue
+        }
+        let pair = std.text.split_once(line, "=") ?? continue
+        let key = pair.before.trim()
+        if key == "Inherits" && dir.path == "Icon Theme" {
+            for next in pair.after.split(",") {
+                let name = next.trim()
+                if name != "hicolor" && pending.len() < 32 && !pending.contains(name) { pending.push(name) }
+            }
+        }
+        let n = std.num.parse_u64(pair.after.trim()) ?? continue
+        if n > 16384 { continue }
+        match key {
+            "Size" => dir.pixels = n
+            "Scale" => dir.scale = n
+            "MinSize" => dir.min = n
+            "MaxSize" => dir.max = n
+            _ => {}
+        }
+    }
+    if dir.pixels != 0 { dirs.push(dir) }
+    for d in mut dirs {
+        let low = (if d.min == 0 { d.pixels } else { d.min }) * d.scale
+        let high = (if d.max == 0 { d.pixels } else { d.max }) * d.scale
+        d.distance = if size < low { low - size } else if size > high { size - high } else { 0 }
+    }
+    dirs.sort_by { a, b => std.Ord.cmp(a.distance, b.distance) }
+    dirs
+}
+
+priv fn icon_paths(size: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let local = std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"
+    let roots: Vec<str> = ["$home/.icons", "$local/icons"]
+    let data = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+    for path in (if data.is_empty() { "/usr/local/share:/usr/share" } else { data }).split(":") {
+        if path.starts_with("/") && !roots.contains("$path/icons") { roots.push("$path/icons") }
+    }
+    let paths: Vec<str> = []
+    let pending: Vec<str> = [theme_name(home)]
+    let i: u64 = 0
+    while i < pending.len() {
+        let theme = pending[i].clone()
+        i += 1
+        if theme.is_empty() || theme.contains("/") || theme == ".." || theme == "." { continue }
+        let index = ""
+        for root in roots {
+            index = icon_config("$root/$theme/index.theme")
+            if !index.is_empty() { break }
+        }
+        let dirs = icon_dirs(index, size, mut pending)
+        for dir in dirs {
+            if dir.path.contains("..") || dir.path.starts_with("/") { continue }
+            for root in roots {
+                let path = "$root/$theme/${dir.path}"
+                if std.sys.Fs.exists(path) ?? false { paths.push(path) }
+            }
+        }
+        if i == pending.len() && !pending.contains("hicolor") { pending.push("hicolor") }
+    }
+    for path in roots { paths.push(path.clone()) }
+    paths.push("/usr/share/pixmaps")
+    paths
+}
+
+test "icon themes prefer the nearest physical size and bound cyclic inheritance" {
+    let pending: Vec<str> = ["A"]
+    let dirs = icon_dirs("[Icon Theme]\nInherits=B,A,hicolor\n[large]\nSize=64\n[small]\nSize=16\nScale=2", 32, mut pending)
+    assert dirs[0].path == "small"
+    assert pending.len() == 2 && pending[1] == "B"
+}
