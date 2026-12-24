@@ -1,0 +1,114 @@
+namespace xcast.plugin_api
+
+@derive(std.Json)
+priv struct Argument {
+    name: str = ""
+    placeholder: str = ""
+    r#type: str = "text"
+    optional: bool = false
+    data: Vec<str> = []
+}
+
+priv fn arguments(raw: Vec<Option<Argument>>) -> Vec<Argument> {
+    let result: Vec<Argument> = []
+    for i in 0..std.num.min(raw.len(), 3) {
+        let .Some(spec) = raw[i] else { continue }
+        let n = i + 1
+        let kind = match spec.r#type {
+            "password" => "password"
+            "dropdown" => "dropdown"
+            _ => "text"
+        }
+        let data: Vec<str> = if kind == "dropdown" { spec.data.clone() } else { [] }
+        result.push(Argument {
+            name: if spec.name.is_empty() { "argument$n" } else { spec.name.clone() }
+            placeholder: if !spec.placeholder.is_empty() { spec.placeholder.clone() }
+                else if !spec.name.is_empty() { spec.name.clone() }
+                else { "Argument $n" }
+            r#type: kind
+            optional: spec.optional
+            data
+        })
+    }
+    result
+}
+
+// Index from the provider's original list, including rejected entries.
+@derive(std.Json)
+priv struct Row {
+    index: u64
+    id: Option<str> = .None
+    title: str = ""
+    subtitle: Option<str> = .None
+    keywords: Vec<str> = []
+    type_label: str = ""
+    icon: str = ""
+    glyph: str = ""
+    arguments: Vec<Option<Argument>> = []
+    category: str = ""
+    section: str = ""
+    data: std.json.Value = .Null
+    root: std.json.Value = .Str("always")
+}
+
+@derive(std.Json)
+priv struct Visibility { when: std.json.Value }
+
+@derive(std.Json)
+priv struct Candidate {
+    id: str
+    r#type: str = "command"
+    title: str
+    subtitle: str
+    keywords: Vec<str>
+    typeLabel: str
+    iconName: str
+    glyph: str
+    arguments: Vec<Argument>
+    category: str
+    section: str
+    data: std.json.Value
+    rootSearch: Visibility
+}
+
+priv fn candidate(provider: str, fallback: bool, query: str, move row: Row) -> Candidate {
+    let prefix = if fallback { "fallback" } else { "answer" }
+    let index = row.index
+    let id = row.id ?? "$prefix-$index"
+    let subtitle = row.subtitle ?? (if fallback { query.clone() } else { "" })
+    let label = if !row.type_label.is_empty() { row.type_label.clone() }
+        else if fallback { "Fallback" } else { "Command" }
+    let when: std.json.Value = if fallback { .Str("searching") } else { row.root }
+    Candidate {
+        id: "$provider:$id"
+        title: if row.title.is_empty() { id } else { row.title }
+        subtitle
+        keywords: row.keywords
+        typeLabel: label
+        iconName: row.icon
+        glyph: row.glyph
+        arguments: arguments(row.arguments)
+        category: row.category
+        section: row.section
+        data: row.data
+        rootSearch: Visibility { when }
+    }
+}
+
+pub fn request(json: str) -> str fails { std.json.Bad } {
+    let input = std.json.Cursor.new(json)
+    let op = input.field("op")?.as_str()?
+    if op == "outcome" {
+        let value = input.field("value")?.decode<std.json.Value>()?
+        return std.json.encode(xcast.execution.valid_plugin_outcome(value))
+    }
+    let provider = input.field("provider")?.as_str()?
+    let query = input.str_or("query", "")?
+    let items = input.field("rows")?
+    let results: Vec<Candidate> = []
+    while items.next_elem()? is .Some(item) {
+        let row = item.decode<Row>()?
+        results.push(candidate(provider, op == "fallbacks", query, move row))
+    }
+    std.json.encode(results)
+}

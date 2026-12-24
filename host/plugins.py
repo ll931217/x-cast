@@ -27,61 +27,55 @@ from pathlib import Path
 from PySide6.QtCore import Property, QFileSystemWatcher, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
+if __package__:
+    from . import native
+else:
+    import native
+
 PROVIDER_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 PLUGIN_FILE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\.py$")
 MAX_ARGUMENTS = 3
+BATCH_BYTES = 8 << 20
+BATCH_ROWS = 8192
 MAX_PLUGIN_BYTES = 1 << 20
 DOWNLOAD_SECONDS = 15
 STATE_FILE = "plugin-state.json"
 
 
-def normalize_arguments(raw):
-    """At most three {name, placeholder, type, optional, data} argument specs."""
-    out = []
-    for i, arg in enumerate((raw or [])[:MAX_ARGUMENTS]):
-        if not isinstance(arg, dict):
-            continue
-        kind = (
-            arg.get("type")
-            if arg.get("type") in ("text", "password", "dropdown")
-            else "text"
-        )
-        out.append(
-            {
-                "name": str(arg.get("name") or f"argument{i + 1}"),
-                "placeholder": str(
-                    arg.get("placeholder") or arg.get("name") or f"Argument {i + 1}"
-                ),
-                "type": kind,
-                "optional": bool(arg.get("optional", False)),
-                "data": [str(d) for d in arg.get("data", [])]
-                if kind == "dropdown"
-                else [],
-            }
-        )
-    return out
-
-
-def normalize_candidate(provider_id, raw, searching_only=False):
-    """Fill in what root search needs. Ids are namespaced by provider so plugins cannot collide."""
-    local = str(raw["id"])
-    return {
-        "id": f"{provider_id}:{local}",
-        "type": "command",
-        "title": str(raw.get("title") or local),
-        "subtitle": str(raw.get("subtitle") or ""),
-        "keywords": [str(k) for k in raw.get("keywords", [])],
-        "typeLabel": str(raw.get("type_label") or "Command"),
-        "iconName": str(raw.get("icon") or ""),
-        "glyph": str(raw.get("glyph") or ""),
-        "arguments": normalize_arguments(raw.get("arguments")),
-        "category": str(raw.get("category") or ""),
-        "section": str(raw.get("section") or ""),
-        "data": raw.get("data"),
-        "rootSearch": {
-            "when": "searching" if searching_only else raw.get("root", "always")
-        },
+def _argument_input(arg):
+    """Coerce Python-only values before the Blood decoder sees this slot."""
+    if not isinstance(arg, dict):
+        return None
+    kind = arg.get("type")
+    spec = {
+        "name": str(arg.get("name") or ""),
+        "placeholder": str(arg.get("placeholder") or ""),
+        "type": kind if isinstance(kind, str) else "",
+        "optional": bool(arg.get("optional")),
     }
+    if kind == "dropdown":
+        spec["data"] = [str(item) for item in arg.get("data", [])]
+    return spec
+
+
+def _candidate_input(raw, index, operation):
+    # Never inspect unknown plugin fields or evaluate arguments beyond the cap.
+    row = {"index": index, "data": raw.get("data")}
+    if operation == "candidates" or "id" in raw:
+        row["id"] = str(raw["id"])
+    for key in ("title", "type_label", "icon", "glyph", "category", "section"):
+        if value := raw.get(key):
+            row[key] = str(value)
+    if "subtitle" in raw:
+        value = raw["subtitle"]
+        row["subtitle"] = str(value if operation == "fallbacks" else value or "")
+    if operation != "fallbacks" and "root" in raw:
+        row["root"] = raw["root"]
+    if "keywords" in raw:
+        row["keywords"] = [str(item) for item in raw["keywords"]]
+    if args := raw.get("arguments"):
+        row["arguments"] = [_argument_input(arg) for arg in args[:MAX_ARGUMENTS]]
+    return row
 
 
 class Api:
@@ -119,8 +113,8 @@ class Api:
 
     def present(self, outcome):
         """Deliver a validated asynchronous outcome to the native launcher."""
-        self._host._validate_outcome(outcome)
-        self._host.outcome.emit(json.dumps({"ok": True, "data": outcome}))
+        encoded = self._host._validate_outcome(outcome)
+        self._host.outcome.emit('{"ok":true,"data":' + encoded + "}")
 
     def copy(self, text):
         """Put text on the native Qt clipboard on the UI thread."""
@@ -269,7 +263,46 @@ class PluginHost(QObject):
         self._record(provider_id, during, text)
         return text
 
-    def _list(self, provider_id, during, invoke, normalize):
+    def _candidate_batches(self, provider_id, during, query, entries):
+        # Stay well below the transport limit even when defaults expand each row.
+        header = json.dumps({"op": during, "provider": provider_id, "query": query})
+        prefix = header[:-1] + ',"rows":['
+        chunks = []
+
+        def submit(batch):
+            payload = prefix + ",".join(row for _, row in batch) + "]}"
+            try:
+                reply = native.request("plugin_api", payload).rstrip()
+            except ValueError:  # Oversized entry.
+                reply = ""
+            if reply.startswith("[") and reply.endswith("]"):
+                chunks.append(reply[1:-1])
+                return
+            if reply and json.loads(reply).get("error") != "invalid core request":
+                raise RuntimeError("Plugin normalization unavailable")
+            if len(batch) == 1:
+                self._failure(provider_id, during, ValueError(), batch[0][0])
+            else:
+                # Isolate a decoder failure without calling the provider again.
+                middle = len(batch) // 2
+                submit(batch[:middle])
+                submit(batch[middle:])
+
+        batch = []
+        size = 0
+        for index, row in entries:
+            cost = len(row) + len(header)
+            if batch and (len(batch) == BATCH_ROWS or size + cost > BATCH_BYTES):
+                submit(batch)
+                batch = []
+                size = 0
+            batch.append((index, row))
+            size += cost
+        if batch:
+            submit(batch)
+        return "[" + ",".join(chunks) + "]"
+
+    def _list(self, provider_id, during, invoke, normalize=None, *, query=""):
         """Contain invocation, normalization and strict serialization at the slot seam."""
         try:
             rows = invoke(self._providers[provider_id])
@@ -280,9 +313,15 @@ class PluginHost(QObject):
                 try:
                     if not isinstance(raw, dict):
                         raise TypeError("expected object entry")
-                    out.append(json.dumps(normalize(raw, i), allow_nan=False))
+                    if normalize:
+                        out.append(json.dumps(normalize(raw, i), allow_nan=False))
+                    else:
+                        row = _candidate_input(raw, i, during)
+                        out.append((i, json.dumps(row, allow_nan=False)))
                 except Exception as error:  # noqa: BLE001 - contain malformed plugin entries
                     self._failure(provider_id, during, error, i)
+            if normalize is None:
+                return self._candidate_batches(provider_id, during, query, out)
             return "[" + ",".join(out) + "]"
         except Exception as error:  # noqa: BLE001 - contain provider invocation failures
             self._failure(provider_id, during, error)
@@ -507,14 +546,7 @@ class PluginHost(QObject):
 
     @Slot(str, str, result=str)
     def answers(self, provider_id, query):
-        return self._list(
-            provider_id,
-            "answers",
-            lambda p: p.answers(query),
-            lambda raw, i: normalize_candidate(
-                provider_id, {"id": f"answer-{i}", **raw}
-            ),
-        )
+        return self._list(provider_id, "answers", lambda p: p.answers(query))
 
     @Slot(str, result=bool)
     def copy(self, text):
@@ -542,25 +574,12 @@ class PluginHost(QObject):
 
     @Slot(str, result=str)
     def candidates(self, provider_id):
-        return self._list(
-            provider_id,
-            "candidates",
-            lambda p: p.candidates(),
-            lambda raw, i: normalize_candidate(provider_id, raw),
-        )
+        return self._list(provider_id, "candidates", lambda p: p.candidates())
 
     @Slot(str, str, result=str)
     def fallbacks(self, provider_id, query):
-        def normalize(raw, i):
-            candidate = normalize_candidate(
-                provider_id, {"id": f"fallback-{i}", **raw}, searching_only=True
-            )
-            candidate["subtitle"] = str(raw.get("subtitle", query))
-            candidate["typeLabel"] = str(raw.get("type_label") or "Fallback")
-            return candidate
-
         return self._list(
-            provider_id, "fallbacks", lambda p: p.fallbacks(query), normalize
+            provider_id, "fallbacks", lambda p: p.fallbacks(query), query=query
         )
 
     @Slot(str, str, result=str)
@@ -599,8 +618,7 @@ class PluginHost(QObject):
             perform = self._providers[provider_id].perform
             invoked = True
             outcome = perform(candidate, action, ctx)
-            self._validate_outcome(outcome)
-            return json.dumps(outcome, allow_nan=False)
+            return self._validate_outcome(outcome)
         except Exception as error:  # noqa: BLE001 - provider side effects must never be retried
             detail = self._failure(provider_id, "perform", error)
             message = f"{str(provider_id)[:120]} perform failed: {detail}"
@@ -626,49 +644,20 @@ class PluginHost(QObject):
 
     @staticmethod
     def _validate_outcome(outcome):
-        # Unknown fields are deliberately retained for forward-compatible wire JSON.
-        if outcome is None:
-            return
-        if not isinstance(outcome, dict):
-            raise TypeError("expected outcome object or None")
-        for key in ("close", "visit", "settings"):
-            if key in outcome and not isinstance(outcome[key], bool):
-                raise TypeError("expected outcome boolean")
-        if "hud" in outcome and not isinstance(outcome["hud"], str):
-            raise TypeError("expected HUD text")
-        if "push" in outcome and not isinstance(outcome["push"], dict):
-            raise TypeError("expected navigation object")
-        if "prompt" in outcome:
-            prompt = outcome["prompt"]
-            if (
-                not isinstance(prompt, dict)
-                or prompt.get("kind") not in ("arguments", "confirmation")
-                or ("title" in prompt and not isinstance(prompt["title"], str))
-                or "close" in outcome
-                or "visit" in outcome
-            ):
-                raise TypeError("invalid prompt outcome")
-        if "toast" in outcome:
-            toast = outcome["toast"]
-            if (
-                not isinstance(toast, dict)
-                or toast.get("style") not in ("success", "failure", "animated")
-                or not isinstance(toast.get("title"), str)
-            ):
-                raise TypeError("invalid toast")
-            actions = toast.get("actions", [])
-            if not isinstance(actions, list):
-                raise TypeError("expected toast actions list")
-            for action in actions:
-                if (
-                    not isinstance(action, dict)
-                    or not isinstance(action.get("title"), str)
-                    or not ("copy" in action or "open" in action)
-                ):
-                    raise TypeError("invalid toast action")
-                for key in ("copy", "open"):
-                    if key in action and not isinstance(action[key], str):
-                        raise TypeError("expected toast action text")
+        # Serialize once so validation and delivery see identical plugin data.
+        # JSON would otherwise silently convert a tuple of actions to a list.
+        toast = outcome.get("toast") if isinstance(outcome, dict) else None
+        if (
+            isinstance(toast, dict)
+            and "actions" in toast
+            and not isinstance(toast["actions"], list)
+        ):
+            raise TypeError("expected toast actions list")
+        encoded = json.dumps(outcome, allow_nan=False)
+        payload = '{"op":"outcome","value":' + encoded + "}"
+        if native.request("plugin_api", payload).rstrip() != "true":
+            raise TypeError("invalid plugin outcome")
+        return encoded
 
     @staticmethod
     def _local(provider_id, candidate):

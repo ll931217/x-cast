@@ -1,0 +1,46 @@
+namespace xcast.plugin_api
+
+test "namespaced provider rows preserve opaque data, visibility, and supplied IDs" {
+    let output = request(r#"{"op":"candidates","provider":"plugin","rows":[{"index":0,"id":"abc","root":"searching","data":{"secret":"payload"}},{"index":1,"id":"xyz","title":"Test"}]}"#)?
+    let rows = std.json.Cursor.new(output)
+    let row = rows.index(0)?
+    assert row.field("id")?.as_str()? == "plugin:abc"
+    assert row.field("title")?.as_str()? == "abc"
+    assert row.field("typeLabel")?.as_str()? == "Command"
+    assert row.field("rootSearch")?.field("when")?.as_str()? == "searching"
+    assert row.field("data")?.field("secret")?.as_str()? == "payload"
+    assert rows.index(1)?.field("rootSearch")?.field("when")?.as_str()? == "always"
+}
+
+test "candidate argument slots retain positions and only dropdowns keep data" {
+    let row = std.json.decode<Row>(r#"{"index":2,"arguments":[null,{"type":"unknown","data":["ignored"]},{"type":"dropdown","name":"Mood","data":["happy"],"optional":true},{}]}"#)?
+    let result = arguments(row.arguments)
+    assert result.len() == 2
+    assert result[0].name == "argument2"
+    assert result[0].placeholder == "Argument 2"
+    assert result[0].r#type == "text"
+    assert result[0].data.is_empty()
+    assert result[1].optional
+    assert result[1].placeholder == "Mood"
+    assert result[1].data == ["happy"]
+}
+
+test "virtual rows use the original index and fallback defaults" {
+    let raw = r#"{"op":"fallbacks","provider":"demo","query":"abc","rows":[{"index":8}]}"#
+    let output = request(raw)?
+    let first = std.json.Cursor.new(output).index(0)?
+    assert first.field("id")?.as_str()? == "demo:fallback-8"
+    assert first.field("subtitle")?.as_str()? == "abc"
+    assert first.field("typeLabel")?.as_str()? == "Fallback"
+    assert first.field("rootSearch")?.field("when")?.as_str()? == "searching"
+    let answer = request(raw.replace("fallbacks", "answers"))?
+    assert answer.contains("demo:answer-8")
+}
+
+test "only plugins accept animated notices and null outcomes" {
+    let input = r#"{"op":"outcome","value":{"toast":{"style":"animated","title":"Running"}}}"#
+    assert request(input)? == "true"
+    assert xcast.execution.request(input.replace("value", "outcome")).contains("Invalid toast")
+    assert request(r#"{"op":"outcome","value":null}"#)? == "true"
+    assert request(r#"{"op":"outcome","value":{"prompt":{"kind":"confirmation"},"visit":false}}"#)? == "false"
+}
