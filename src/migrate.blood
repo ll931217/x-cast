@@ -1,0 +1,157 @@
+namespace xcast.migrate
+
+@derive(std.Json)
+priv struct Parsed {
+    doc: std.json.Value = .Null
+    error: str = ""
+}
+
+priv fn parse(text: str) -> Parsed {
+    let raw = text.trim()
+    if raw.is_empty() { return Parsed {} }
+    let doc = std.json.Value.parse(raw) ?? return Parsed { error: "invalid JSON" }
+    if !doc.is_object() { return Parsed { error: "document is not a JSON object" } }
+    Parsed { doc }
+}
+
+priv fn valid_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if i > 0 && b == '-' { continue }
+        if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn exception(message: str) -> str {
+    "{\"exception\":${std.json.encode(message)}}"
+}
+
+// Built-in steps carry a patch. For custom callbacks the bridge passes true,
+// invokes the callbacks on a clone, then supplies the updated document.
+priv fn validate(steps: Vec<std.json.Value>) -> Option<str> {
+    for i in 0..steps.len() {
+        let version = i + 1
+        let up = steps[i].get("up") ?? .Null
+        if !up.is_object() && up.as_bool() != .Some(true) {
+            return .Some(exception("Migration $i has no up()"))
+        }
+        let actual = steps[i].get("version") ?? .Null
+        if actual.as_u64() != .Some(version) {
+            return .Some(exception("Migration versions must be 1..${steps.len()} in order; got $actual at $i"))
+        }
+        let name = steps[i].get("name") ?? .Null
+        if !valid_name(name.as_str_view() ?? "") {
+            return .Some(exception("Migration $version needs a kebab-case name"))
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct ResultDoc {
+    doc: std.json.Value
+    r#from: std.json.Value
+    to: std.json.Value
+    applied: Vec<str> = []
+    changed: bool = false
+    readOnly: bool = false
+    error: str = ""
+}
+
+priv fn version(field: std.json.Value) -> std.json.Value {
+    if field.is_null() { return .from_u64(0) }
+    if field.as_bool() is .Some(flag) { return .from_u64(if flag { 1 } else { 0 }) }
+    if field.as_str() is .Some(text) {
+        let raw = text.trim()
+        if raw.is_empty() { return .from_u64(0) }
+        return .from_f64(std.num.parse_f64(raw) ?? return .Null)
+    }
+    if field.is_number() { return field.clone() }
+    .Null
+}
+
+priv fn patch(mut doc: Map<str, std.json.Value>, fields: std.json.Value) {
+    if fields is .Object { keys, values } {
+        for i in 0..fields.len() { doc.insert(keys.get(i).clone(), values.get(i).clone()) }
+    }
+}
+
+priv fn migrate(args: std.json.Cursor, steps: Vec<std.json.Value>) -> str fails { std.json.Bad } {
+    let current = args.index(0)?.decode<std.json.Value>()?
+    let field = current.get("schemaVersion") ?? .Null
+    let number = version(field)
+    let first = number.as_f64() ?? -1.0
+    if first < 0.0 || std.f64.floor(first) != first {
+        let text = field.as_str() ?? field.encode()
+        return std.json.encode(ResultDoc {
+            doc: .Null, r#from: number.clone(), to: number, readOnly: true, error: "invalid schemaVersion $text"
+        })
+    }
+    if first > steps.len().to_f64() {
+        return std.json.encode(ResultDoc { doc: current, r#from: number.clone(), to: number, readOnly: true })
+    }
+
+    let doc: Map<str, std.json.Value> = Map.new()
+    let history: Vec<std.json.Value> = []
+    if current.get_view("schemaHistory") is .Some(prior) {
+        if prior is .List(items) {
+            for i in 0..items.len() { history.push(items.get(i).clone()) }
+        }
+    }
+    if (try args.index(3)) is .Ok(updated) {
+        patch(mut doc, updated.decode<std.json.Value>()?)
+    } else {
+        patch(mut doc, current)
+    }
+    let stamp = args.index(2)?.decode<std.json.Value>()?
+    let applied: Vec<str> = []
+    for i in first.to_u64()..steps.len() {
+        let step = steps[i]
+        let name = step.get("name") ?? .Null
+        let up = step.get("up") ?? .Null
+        if up.is_object() { patch(mut doc, up) }
+        let entry = std.json.object()
+        entry.push("version", .from_u64(i + 1))
+        entry.push("name", name)
+        entry.push("appliedAt", stamp)
+        history.push(std.json.ObjectBuilder.finish(move entry))
+        applied.push(name.as_str() ?? "")
+    }
+    let latest = std.json.Value.from_u64(steps.len())
+    doc.insert("schemaVersion", latest.clone())
+    let Vec { items } = move history
+    doc.insert("schemaHistory", .List { items })
+    let result = std.json.object()
+    doc.for_each { key, value => result.push(key, value) }
+    std.json.encode(ResultDoc {
+        doc: std.json.ObjectBuilder.finish(move result)
+        r#from: number
+        to: latest
+        changed: !applied.is_empty()
+        applied
+    })
+}
+
+pub fn request(json: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let op = c.field("op")?.as_str()?
+    let args = c.field("args")?
+    match op {
+        "parse" => {
+            let text = args.index(0) ?? std.json.Cursor.new("null")
+            std.json.encode(parse(text.as_str() ?? ""))
+        }
+        "serialize" => {
+            let text = std.json.encode_pretty(args.index(0)?.decode<std.json.Value>()?)
+            std.json.encode("$text\n")
+        }
+        "latestVersion" => std.json.encode(args.index(0)?.decode<std.json.Value>()?.len())
+        "validateMigrations" | "migrate" => {
+            let steps = args.index(if op == "migrate" { 1 } else { 0 })?.decode<Vec<std.json.Value>>()?
+            if validate(steps) is .Some(error) { return error }
+            if op == "migrate" { migrate(args, steps)? } else { "null" }
+        }
+        _ => "null"
+    }
+}

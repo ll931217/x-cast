@@ -1,0 +1,41 @@
+namespace xcast.log
+
+priv const LEVELS: [str; 6] = ["trace", "debug", "info", "warning", "error", "fatal"]
+
+priv fn index(name: str) -> u64 {
+    let lower = std.text.lower(name)
+    for i in 0..LEVELS.len() {
+        if LEVELS[i] == lower { return i }
+    }
+    2
+}
+
+pub fn request(json: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let args = c.field("args") ?? std.json.Cursor.new("[]")
+    let first = args.index(0) ?? std.json.Cursor.new("null")
+    let level = index(first.as_str() ?? "")
+    let arg = args.index(1) ?? std.json.Cursor.new("null")
+    let second = arg.as_str() ?? ""
+    match c.field("op")?.as_str()? {
+        "LEVELS" => {
+            let names: Vec<str> = []
+            for name in LEVELS { names.push(name.clone()) }
+            std.json.encode(names)
+        }
+        "levelIndex" => std.json.encode(level)
+        "shouldLog" => std.json.encode(level >= index(second))
+        "format" => {
+            let line = "[x-cast] [${LEVELS[level]}]"
+            if !second.is_empty() { line.push(" [$second]") }
+            let msg = args.index(2)?.decode<std.json.Value>() ?? .Null
+            let text = msg.as_str() ?? msg.encode()
+            line.push(" $text")
+            if (try args.index(3)) is .Ok(metadata) {
+                if metadata.kind()? != .Null { line.push(" ${metadata.decode<std.json.Value>()?.encode()}") }
+            }
+            std.json.encode(line)
+        }
+        _ => "null"
+    }
+}

@@ -1,0 +1,144 @@
+namespace xcast.schema
+
+priv const HISTORY_LIMIT: u64 = 20
+
+@derive(std.Json)
+priv struct Field {
+    key: str
+    title: str
+    options: Vec<std.json.Value>
+}
+
+priv fn choice(key: str, title: str, move options: Vec<str>) -> Field {
+    let choices: Vec<std.json.Value> = []
+    for item in options { choices.push(.Str(item.clone())) }
+    Field { key: key.clone(), title: title.clone(), options: choices }
+}
+
+priv fn fields() -> Vec<Field> {
+    let timeout: Vec<std.json.Value> = []
+    let seconds: [u64; 8] = [0, 5, 15, 30, 60, 90, 120, 180]
+    for t in seconds { timeout.push(std.json.Value.from_u64(t)) }
+    let zoom: Vec<std.json.Value> = []
+    let factors: [f64; 8] = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
+    for z in factors { zoom.push(std.json.Value.from_f64(z)) }
+    [
+        choice("windowMode", "Window mode", ["expanded", "compact"]),
+        Field { key: "showFavoritesInCompactMode", title: "Show favorites in compact mode", options: [.Bool(true), .Bool(false)] },
+        choice("windowPresentationMode", "Open on", ["mouse-screen", "active-screen", "primary-screen"]),
+        Field { key: "popToRootTimeout", title: "Return to root after (seconds)", options: timeout },
+        choice("escapeKeyBehavior", "Escape key", ["pop-back-or-close", "close-and-pop-to-root"]),
+        choice("navigationBindings", "Navigation keys", ["emacs", "vim-motions"]),
+        choice("rootSearchSensitivity", "Search sensitivity", ["low", "medium", "high"]),
+        Field { key: "uiZoom", title: "Interface zoom", options: zoom }
+    ]
+}
+
+priv fn general_types() -> Map<str, Vec<std.json.Value>> {
+    let types: Map<str, Vec<std.json.Value>> = Map.new()
+    for f in fields() {
+        if f.options[0].is_str() { types.insert(f.key.clone(), f.options.clone()) }
+    }
+    types
+}
+
+// These are versioned document patches. The wire format carries data only,
+// so startup migrations can run without invoking any JavaScript callback.
+priv const SETTINGS: str = r#"[{"version":1,"name":"general-settings","up":{"general":{"windowMode":"expanded","showFavoritesInCompactMode":true,"windowPresentationMode":"mouse-screen","popToRootTimeout":90,"escapeKeyBehavior":"pop-back-or-close","navigationBindings":"emacs","rootSearchSensitivity":"medium","uiZoom":1},"commands":{}}}]"#
+priv const FREQUENCY: str = r#"[{"version":1,"name":"frecency","up":{"items":{},"searchHistory":[]}}]"#
+
+priv fn valid_general(input: std.json.Value, defaults: std.json.Value) -> Map<str, std.json.Value> {
+    let result: Map<str, std.json.Value> = Map.new()
+    let types = general_types()
+    if input is .Object { keys, values } {
+        for i in 0..input.len() {
+            let key = keys.get(i)
+            let value = values.get(i)
+            let base = defaults.get_view(key) ?? continue
+            if value.kind() != base.kind() { continue }
+            if types.get_view(key) is .Some(options) {
+                if !options.contains(value) { continue }
+            }
+            result.insert(key.clone(), value.clone())
+        }
+    }
+    result
+}
+
+@derive(std.Json)
+priv struct Fallback { id: str, title: str, icon: str, url: str }
+
+priv fn fallbacks(input: std.json.Value) -> Option<Vec<Fallback>> {
+    let .List(items) = input else { return .None }
+    let result: Vec<Fallback> = []
+    for i in 0..items.len() {
+        let item = items.get(i)
+        let name = item.get_view("title") ?? continue
+        let title = name.as_str() ?? continue
+        let address = item.get_view("url") ?? continue
+        let url = address.as_str() ?? continue
+        if !url.contains("{query}") { continue }
+        let id = "fallback:${result.len()}"
+        result.push(Fallback { id, title, icon: "", url })
+    }
+    if result.is_empty() { .None } else { .Some(result) }
+}
+
+@derive(std.Json)
+priv struct Config {
+    logLevel: str
+    keepVisibleOnFocusLoss: bool
+    general: Map<str, std.json.Value>
+    fallbacks: Option<Vec<Fallback>>
+}
+
+priv fn config(input: std.json.Value) -> Config fails { std.json.Bad } {
+    let log = input.get("logLevel") ?? .Null
+    let keep = input.get("keepVisibleOnFocusLoss") ?? .Null
+    let defaults = std.json.Cursor.new(SETTINGS).index(0)?.field("up")?.field("general")?.decode<std.json.Value>()?
+    Config {
+        logLevel: log.as_str() ?? "info"
+        keepVisibleOnFocusLoss: keep.as_bool() ?? false
+        general: valid_general(input.get("general") ?? .Null, defaults)
+        fallbacks: fallbacks(input.get("fallbacks") ?? .Null)
+    }
+}
+
+priv fn push_history(history: std.json.Value, query: str) -> Vec<std.json.Value> {
+    let trimmed = query.trim()
+    let result: Vec<std.json.Value> = []
+    if !trimmed.is_empty() { result.push(.Str(trimmed.clone())) }
+    if history is .List(items) {
+        for i in 0..items.len() {
+            if !trimmed.is_empty() {
+                if result.len() >= HISTORY_LIMIT { break }
+                if items.get(i).as_str_view() == .Some(trimmed) { continue }
+            }
+            result.push(items.get(i).clone())
+        }
+    }
+    result
+}
+
+pub fn request(json: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let args = c.field("args") ?? std.json.Cursor.new("[]")
+    let arg = args.index(0) ?? std.json.Cursor.new("null")
+    match c.field("op")?.as_str()? {
+        "SEARCH_HISTORY_LIMIT" => std.json.encode(HISTORY_LIMIT)
+        "pushSearchHistory" => {
+            let query = args.index(1) ?? std.json.Cursor.new("null")
+            std.json.encode(push_history(arg.decode<std.json.Value>()?, query.as_str() ?? ""))
+        }
+        "settingsMigrations" => SETTINGS
+        "frecencyMigrations" => FREQUENCY
+        "documents" => "{\"settings\":{\"file\":\"settings.json\",\"migrations\":$SETTINGS},\"frecency\":{\"file\":\"frecency.json\",\"migrations\":$FREQUENCY}}"
+        "generalFields" => std.json.encode(fields())
+        "generalTypes" => std.json.encode(general_types())
+        "configDefaults" => std.json.encode(config(.Null)?)
+        "withConfigDefaults" => std.json.encode(config(arg.decode<std.json.Value>()?)?)
+        "validGeneral" => std.json.encode(valid_general(arg.decode<std.json.Value>()?, args.index(1)?.decode<std.json.Value>()?))
+        "validFallbacks" => std.json.encode(fallbacks(arg.decode<std.json.Value>()?))
+        _ => "null"
+    }
+}
