@@ -157,6 +157,43 @@ priv fn parse(text: str, unicode: bool) -> Vec<Row> {
     rows
 }
 
+priv fn load_rows() -> Vec<Row> needs { std.sys.Fs } {
+    for path in ["/usr/share/unicode/emoji/emoji-test.txt", "/usr/share/unicode/emoji-test.txt", "/usr/share/rofi-emoji/all_emojis.txt"] {
+        let bytes = std.sys.Fs.read_regular_bounded(path, 8 * 1024 * 1024) ?? continue
+        let contents = bytes.to_str() ?? continue
+        let data = parse(contents, path.ends_with("emoji-test.txt"))
+        if !data.is_empty() { return data }
+    }
+    parse(CURATED, false)
+}
+
+// The desktop catalog can contain thousands of rows. Build the same command
+// objects as the plugin adapter without encoding and reparsing each batch.
+pub fn append_catalog(mut out: Vec<std.json.Value>) needs { std.sys.Fs } {
+    for row in load_rows() {
+        let keywords: Vec<std.json.Value> = []
+        for word in row.keywords { keywords.push(.Str(word.clone())) }
+        let visibility = std.json.object()
+        visibility.push("when", .Str(row.root.clone()))
+        let item = std.json.object()
+        item.push("id", .Str("emoji-picker:${row.id}"))
+        item.push("type", .Str("command"))
+        item.push("title", .Str(row.title.clone()))
+        item.push("subtitle", .Str(row.subtitle.clone()))
+        item.push("keywords", .List(keywords.items))
+        item.push("typeLabel", .Str(row.type_label.clone()))
+        item.push("iconName", .Str(""))
+        item.push("glyph", .Str(""))
+        item.push("arguments", .List(std.buf.new<std.json.Value>()))
+        item.push("category", .Str(row.category.clone()))
+        item.push("section", .Str(""))
+        item.push("data", .Str(row.data.clone()))
+        item.push("rootSearch", visibility.finish())
+        item.push("provider", .Str("emoji-picker"))
+        out.push(item.finish())
+    }
+}
+
 @derive(std.Json)
 priv struct Filter { id: str, title: str }
 

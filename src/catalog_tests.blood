@@ -44,3 +44,24 @@ test "calculator only remembers copied answers and suppresses duplicate history"
         assert answers("terminal", .Null).is_empty()
     }
 }
+
+test "desktop emoji rows match the plugin adapter for fallback and on-disk catalogs" {
+    provide { std.sys.MemFs } {
+        let expected: Vec<std.json.Value> = []
+        plugin(mut expected, "emoji-picker", rows(xcast.emoji.request(r#"{"op":"fallback"}"#)))
+        let actual: Vec<std.json.Value> = []
+        xcast.emoji.append_catalog(mut actual)
+        assert !actual.is_empty() && actual == expected
+
+        std.sys.Fs.make_dir_all("/usr/share/unicode/emoji")?
+        std.sys.write_text("/usr/share/unicode/emoji/emoji-test.txt", "invalid")?
+        std.sys.Fs.make_dir_all("/usr/share/rofi-emoji")?
+        let tsv = "🚀\tTravel\t\trocket\tlaunch | ship\n🚀\tTravel\t\tduplicate"
+        std.sys.write_text("/usr/share/rofi-emoji/all_emojis.txt", tsv)?
+        actual.clear()
+        expected.clear()
+        xcast.emoji.append_catalog(mut actual)
+        plugin(mut expected, "emoji-picker", rows(xcast.emoji.request("{\"op\":\"parse\",\"text\":${std.json.encode(tsv)}}")))
+        assert actual.len() == 1 && actual == expected
+    }
+}

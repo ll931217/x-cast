@@ -66,17 +66,6 @@ priv fn app_entries() -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
     field(parse(xcast.apps.request(input.finish().encode())), "entries")
 }
 
-priv fn emoji() -> Vec<std.json.Value> needs { std.sys.Fs } {
-    for path in ["/usr/share/unicode/emoji/emoji-test.txt", "/usr/share/unicode/emoji-test.txt", "/usr/share/rofi-emoji/all_emojis.txt"] {
-        let bytes = std.sys.Fs.read_regular_bounded(path, 8 * 1024 * 1024) ?? continue
-        let contents = bytes.to_str() ?? continue
-        let unicode = path.ends_with("emoji-test.txt")
-        let data = rows(xcast.emoji.request("{\"op\":\"parse\",\"text\":${std.json.encode(contents)},\"unicode\":$unicode}"))
-        if !data.is_empty() { return data }
-    }
-    rows(xcast.emoji.request(r#"{"op":"fallback"}"#))
-}
-
 pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let out: Vec<std.json.Value> = []
     if enabled(config, "script-commands") {
@@ -105,7 +94,7 @@ pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Desk
     }
     for row in refresh(config) { out.push(row.clone()) }
     index_files(mut out, settings(config, "file-search"))
-    if enabled(config, "emoji-picker") { plugin(mut out, "emoji-picker", emoji()) }
+    if enabled(config, "emoji-picker") { xcast.emoji.append_catalog(mut out) }
     out
 }
 
