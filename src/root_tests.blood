@@ -5,6 +5,29 @@ priv fn request(json: str) -> str {
     dispatch(json, mut catalog)
 }
 
+test "the search index preserves fuzzy matches, settings and unindexed desktop rows" {
+    let candidates = std.json.decode<Vec<std.json.Value>>(r#"[
+        {"id":"app","title":"LibreOffice","alternateTitles":["Calc"],"keywords":["Spreadsheet"]},
+        {"id":"web","title":"Café","subtitle":"Tea Shop"},
+        {"id":"other","title":"Hidden","alwaysMatching":true},
+        {"id":"emoji","title":"🚀  rocket","keywords":["shipit"]},
+        {"id":"disabled","title":"Office"}
+    ]"#)?
+    let keys = xcast.ranker.prepare(candidates)
+    candidates.push(std.json.Value.parse(r#"{"id":"window","title":"Terminal"}"#)?)
+    let commands = std.json.Value.parse(r#"{"web":{"alias":"zz"},"disabled":{"enabled":false}}"#)?
+    for sensitivity in ["low", "medium", "high"] {
+        for query in ["", "o", "i", "FF", "zz", "cf", "cafe", "ca", "shopc", "teash", "café tea", "spr", "shi", "🚀", "term", "none"] {
+            let input = std.json.object()
+            input.push("query", .Str(query.clone()))
+            input.push("commands", commands)
+            input.push("sensitivity", .Str(sensitivity.clone()))
+            let request = input.finish()
+            assert std.json.encode(search_indexed(request, candidates, keys)) == std.json.encode(search(request, candidates))
+        }
+    }
+}
+
 test "catalog refresh and process restart never serve stale rows" {
     let catalog = Catalog {}
     let query = r#"{"op":"search","revision":"1"}"#

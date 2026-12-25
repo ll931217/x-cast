@@ -15,6 +15,7 @@ priv struct Launcher {
     window: xcast.ui.Window
     state: xcast.store.State
     items: Vec<std.json.Value>
+    keys: Vec<xcast.ranker.SearchKey> = []
     dir: str
     started: u64
     sessions: Map<str, Map<str, Target>> = Map.new()
@@ -49,7 +50,7 @@ priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Secti
     input.push("nowMs", .from_u64((std.sys.Clock.wall().ns / 1000000).to_u64()))
     input.push("answers", .List(xcast.catalog.answers(query, app.state.config).items))
     input.push("fallbacks", .List(xcast.catalog.fallbacks(query, app.state.config).items))
-    xcast.root.search(input.finish(), app.items)
+    xcast.root.search_indexed(input.finish(), app.items, app.keys)
 }
 
 priv fn lookup(app: Launcher, data: std.json.Value) -> Target fails { Problem } {

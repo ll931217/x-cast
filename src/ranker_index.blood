@@ -1,0 +1,84 @@
+namespace xcast.ranker
+
+// A necessary condition for a fuzzy match on ASCII letters is an ordered
+// subsequence in one searchable field. Keep the original scorer authoritative
+// for ordering, thresholds, learned terms and all other query shapes.
+pub struct SearchKey {
+    priv fields: Vec<str> = []
+    priv letters: u64 = 0
+    priv initials: u64 = 0
+    priv always: bool = false
+}
+
+pub struct Needle {
+    priv value: str = ""
+    priv letters: u64 = 0
+    priv boundary: bool = false
+}
+
+priv fn bit(c: u8) -> u64 { 1u64 << (c - 'a').to_u64() }
+
+pub fn needle(query: str, sensitivity: str) -> Needle {
+    let lower = query.lower()
+    let letters = 0u64
+    for i in 0..lower.len() {
+        let c = lower.byte(i)
+        if !std.text.is_ascii_lower(c) { return Needle {} }
+        letters = letters | bit(c)
+    }
+    // A one-letter interior match scores 2. Only low sensitivity accepts it.
+    Needle { boundary: lower.len() == 1 && sensitivity != "low", letters, value: move lower }
+}
+
+priv fn include_field(mut key: SearchKey, text: str) {
+    if text.is_empty() { return }
+    let lower = text.lower()
+    for i in 0..lower.len() {
+        let c = lower.byte(i)
+        if !std.text.is_ascii_lower(c) { continue }
+        let flag = bit(c)
+        key.letters = key.letters | flag
+        // Treat every uppercase letter as a possible camel-case boundary.
+        // Length-changing folds cannot safely use the original byte offsets.
+        if i == 0 || lower.len() != text.len() || c != text.byte(i) || separator(lower.byte(i - 1).to_u16()) {
+            key.initials = key.initials | flag
+        }
+    }
+    key.fields.push(move lower)
+}
+
+pub fn prepare(candidates: Vec<std.json.Value>) -> Vec<SearchKey> {
+    let keys: Vec<SearchKey> = []
+    for item in candidates {
+        let key = SearchKey { always: flag(item, "alwaysMatching") }
+        let raw = string_field(item, "title")
+        let folded = transliterate(raw)
+        let subtitle = string_field(item, "subtitle")
+        include_field(mut key, folded)
+        if !subtitle.is_empty() {
+            // Cover the subtitle and both combined keyword orders.
+            include_field(mut key, "$raw $subtitle $raw")
+        }
+        for name in ["alternateTitles", "keywords"] {
+            for word in strings(item, name) { include_field(mut key, word) }
+        }
+        keys.push(move key)
+    }
+    keys
+}
+
+pub fn possible(key: SearchKey, q: Needle) -> bool {
+    if q.letters == 0 || key.always { return true }
+    if q.boundary { return (key.initials & q.letters) != 0 }
+    if (key.letters & q.letters) != q.letters { return false }
+    if q.value.len() == 1 { return true }
+    for word in key.fields {
+        let pos = 0u64
+        for i in 0..word.len() {
+            if word.byte(i) != q.value.byte(pos) { continue }
+            pos += 1
+            if pos == q.value.len() { return true }
+        }
+    }
+    false
+}

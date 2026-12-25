@@ -120,12 +120,17 @@ priv fn ranked(pool: Vec<std.json.Value>, query: str, options: std.json.Value, l
 }
 
 pub fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Section> {
+    search_indexed(input, candidates, [])
+}
+
+pub fn search_indexed(input: std.json.Value, candidates: Vec<std.json.Value>, keys: Vec<xcast.ranker.SearchKey>) -> Vec<Section> {
     let query = text(input, "query").trim()
     let filter = text(input, "filter")
     let commands = index_by_id(input, "commands")
     let history = index_by_id(input, "frecency")
     let now = field(input, "nowMs")
     let sensitivity = text(input, "sensitivity")
+    let needle = xcast.ranker.needle(query, sensitivity)
     let opts = std.json.object()
     opts.push("sensitivity", .Str(if sensitivity.is_empty() { "medium" } else { sensitivity }))
     opts.push("nowMs", now)
@@ -141,6 +146,8 @@ pub fn search(input: std.json.Value, candidates: Vec<std.json.Value>) -> Vec<Sec
         let id = text(candidate, "id")
         let settings = commands.get(id) ?? std.json.Value.Null
         if field(settings, "enabled").as_bool() == .Some(false) { continue }
+        // Aliases are mutable settings and can match independently of catalog text.
+        if i < keys.len() && !xcast.ranker.possible(keys[i], needle) && text(settings, "alias").is_empty() { continue }
         let visibility = text(field(candidate, "rootSearch"), "when")
         if !query.is_empty() && visibility == "empty" { continue }
         // Only a favorite or a previous visit can surface a search-only row here.

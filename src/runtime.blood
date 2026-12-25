@@ -47,6 +47,9 @@ test "i3 window icons prefer StartupWMClass then desktop ID without changing foc
 priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } {
     app.items = xcast.catalog.load(app.state.config)
     plugins(app.dir, mut app.items)
+    // Only the stable prefix is indexed. Appended clipboard, script and
+    // window rows continue through the full matcher until the next reload.
+    app.keys = xcast.ranker.prepare(app.items)
     window_icons(mut app.items)
     sync_clips(mut app)
     app.sessions.clear()
@@ -63,6 +66,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
         let provider = text(app.items[i], "provider")
         if provider == "i3-windows" || provider == "script-commands" || provider == "clipboard-history" {
             let _ = app.items.try_remove(i)
+            if i < app.keys.len() { let _ = app.keys.try_remove(i) }
         }
     }
     for item in xcast.catalog.refresh(app.state.config) { app.items.push(item.clone()) }
