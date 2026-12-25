@@ -45,7 +45,9 @@ test "a fragmented request does not hold up another client and replies reach the
         let a = std.os.unix_connect_nonblocking(path)?
         defer std.os.close_quiet(move a)
         std.os.send_all(a, std.bytes.of_str("ca"))?
+        assert wait(host, 0)
         assert poll(mut host).is_none()
+        assert !wait(host, 0)
         let b = std.os.unix_connect_nonblocking(path)?
         defer std.os.close_quiet(move b)
         std.os.send_all(b, std.bytes.of_str("ping\n"))?
@@ -55,6 +57,7 @@ test "a fragmented request does not hold up another client and replies reach the
         assert data.read_from_fd_upto(b, 100)? == 3
         assert data.to_str()? == "ok\n"
         std.os.send_all(a, std.bytes.of_str("ll test\n"))?
+        assert wait(host, 0)
         assert poll(mut host) == .Some("call test")
         reply(mut host, "done")
         data.clear()

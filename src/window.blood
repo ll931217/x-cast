@@ -134,8 +134,11 @@ pub fn Window.next(mut w: Window) -> u64 needs { ui.WindowHost, Desktop } {
     // Consume a single event at a time so a command always sees the query
     // that preceded it, including during keyboard auto-repeat.
     let events: [ui.engine.HostEvent; 1] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }]
-    for _ in 0..48 {
-        if w.sh.poll_window(0, mut events, mut w.scene, ui.OutlineText {}) == 0 { break }
+    for i in 0..48 {
+        // While visible, wait for input before dispatch. Drain the rest of
+        // the batch immediately so the next frame can display this edit.
+        let wait_ms = if i == 0 && w.mapped { 6u64 } else { 0u64 }
+        if w.sh.poll_window(wait_ms, mut events, mut w.scene, ui.OutlineText {}) == 0 { break }
         if !w.mapped { continue }
         let key = route(mut w, events[0])
         if key != 0 { return key }

@@ -121,6 +121,25 @@ priv fn discard(move peer: Peer) needs { std.os.Libc } {
     std.os.close_quiet(move fd)
 }
 
+// The listener only needs a slot when another peer can be accepted.
+// At capacity, waiting on it would spin on queued connections.
+pub fn wait(server: Server, timeout_ms: u16) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let fds = std.os.poll_batch_fd(server.listener.borrow(), std.os.POLLIN)
+    let count = if server.peers.len() < MAX_CLIENTS { 1u64 } else { 0u64 }
+    for i in 0..server.peers.len() {
+        let events = if server.peers[i].writing { std.os.POLLOUT } else { std.os.POLLIN }
+        fds.items[count] = std.os.PollFd.new(server.peers[i].fd.borrow(), events)
+        count += 1
+    }
+    let n = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(count), timeout_ms.to_i32()) catch {
+        std.os.Errno { .. } => {
+            std.sys.Clock.sleep(std.time.millis(timeout_ms.to_i64()))
+            return false
+        }
+    }
+    n > 0
+}
+
 pub fn poll(mut server: Server) -> Option<str> needs { std.os.Libc, std.sys.Clock } {
     if server.current.is_some() { return .None }
     let now = std.sys.Clock.now()

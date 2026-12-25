@@ -169,8 +169,9 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
                 Problem { message } => "{\"ok\":false,\"error\":${std.json.encode(message)}}"
             }
             xcast.ipc.reply(mut server, reply)
-        } else {
-            std.sys.Clock.sleep(std.time.millis(if app.window.shown() { 6 } else { 16 }))
+        } else if !app.window.shown() {
+            // Wake immediately on a shortcut, bounding the wait for clipboard polling.
+            let _ = xcast.ipc.wait(server, 16)
         }
     }
 }
