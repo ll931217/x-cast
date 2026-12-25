@@ -4,6 +4,14 @@ priv fn match_query(text: str, q: str) -> Hit {
     fuzzy(normalize(text), std.utf16.utf8_to_utf16(q.lower()), false)
 }
 
+test "the first keystroke scores exactly like the full UTF-16 matcher" {
+    for word in ["", "F", "Firefox", "LibreOffice", "FIREFOX", "dog food", "x3File", "gif-file", "🐱  fluffy", "Café", "☀️ sun"] {
+        for q in ["f", "o", "X", "i", "s", "c", "a"] {
+            assert test_field(word, make_query(q, .Null)) == match_query(word, q)
+        }
+    }
+}
+
 test "normalize lowercases and marks camelCase boundaries" {
     let n = normalize("LibreOffice")
     assert n.units == std.utf16.utf8_to_utf16("libreoffice")

@@ -117,7 +117,12 @@ priv fn priority(kind: str) -> u64 {
     }
 }
 
+priv fn single_letter(q: Query) -> bool {
+    q.lower.len() == 1 && std.text.is_ascii_lower(q.lower.byte(0))
+}
+
 priv fn test_field(text: str, q: Query) -> Hit {
+    if single_letter(q) { return letter_hit(text, text.lower(), q) }
     fuzzy(normalize(text), q.units, q.dots)
 }
 
@@ -148,15 +153,18 @@ priv fn record(c: std.json.Value, q: Query, index: u64) -> Record {
     for term in strings(c, "boostedTerms") {
         if term.lower() == q.lower { r.boosted = true; break }
     }
-    let normalized = normalize(title)
-    let hit = fuzzy(normalized, q.folded, q.dots)
-    r.title_score = hit.score
+    let hit = if single_letter(q) { letter_hit(title, r.title, q) } else {
+        let normalized = normalize(title)
+        let result = fuzzy(normalized, q.folded, q.dots)
+        if q.boost && result.score != MAX_SCORE && whole_word(normalized, q.folded) {
+            r.title_score = 2.5 + 2.0 * n.to_f64()
+        }
+        result
+    }
+    r.title_score = std.num.max(r.title_score, hit.score)
     r.matched = r.alias != .None || passes(hit, n, q.sensitivity)
     if hit.score == MAX_SCORE { r.title_kind = .Exact }
     else if title.lower().starts_with(q.lower) { r.title_kind = .Prefix }
-    if q.boost && hit.score != MAX_SCORE && whole_word(normalized, q.folded) {
-        r.title_score = std.num.max(r.title_score, 2.5 + 2.0 * n.to_f64())
-    }
 
     let alt_best = -MAX_SCORE
     for alt in strings(c, "alternateTitles") {

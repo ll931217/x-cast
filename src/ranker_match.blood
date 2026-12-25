@@ -45,6 +45,25 @@ priv struct Hit {
     skipped: u64 = 0
 }
 
+// For an ASCII letter only the best position matters. Avoid UTF-16 buffers
+// and both dynamic-programming rows on the first keystroke.
+priv fn letter_hit(text: str, lower: str, q: Query) -> Hit {
+    if lower.len() != text.len() { return fuzzy(normalize(text), q.units, q.dots) }
+    let letter = q.lower.byte(0)
+    let best = Hit {}
+    for i in 0..lower.len() {
+        if lower.byte(i) != letter { continue }
+        if i == 0 { return Hit { score: if lower.len() == 1 { MAX_SCORE } else { 4.0 } } }
+        let prev = text.byte(i - 1)
+        if separator(prev.to_u16()) || (std.text.is_ascii_upper(text.byte(i)) &&
+            (std.text.is_ascii_lower(prev) || std.text.is_ascii_digit(prev))) {
+            return Hit { score: 3.0 }
+        }
+        best.score = 2.0
+    }
+    best
+}
+
 priv fn passes(hit: Hit, length: u64, sensitivity: str) -> bool {
     if hit.score == MAX_SCORE { return true }
     if hit.score == -MAX_SCORE { return false }
