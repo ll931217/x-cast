@@ -68,8 +68,11 @@ priv fn start(p: Paths) needs { std.os.Libc, std.sys.Process, std.sys.Clock } fa
             fail error
         }
     }
-    for _ in 0..50 {
-        std.sys.Clock.sleep(std.time.millis(100))
+    // Detect the listener promptly on a normal cold start. Back off when
+    // display initialization is slow, retaining the five-second timeout.
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 5_000_000_000 {
+        std.sys.Clock.sleep(std.time.millis(if std.sys.Clock.now() - started < 300_000_000 { 5 } else { 50 }))
         if xcast.ipc.ready(p.socket) { return }
     }
     fail Problem { message: "the host did not start; run 'x-cast host' to see why" }

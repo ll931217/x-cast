@@ -207,7 +207,7 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
         "system.healthPing" => .Null
         "system.info" => {
             let ms = (std.sys.Clock.now() - app.started) / 1000000
-            json("{\"ready\":true,\"version\":\"0.1.0\",\"desktop\":\"blood\",\"appLibrary\":true,\"uptimeMs\":$ms,\"candidates\":${app.items.len()}}")
+            json("{\"ready\":true,\"version\":\"0.1.1\",\"desktop\":\"blood\",\"appLibrary\":true,\"uptimeMs\":$ms,\"candidates\":${app.items.len()}}")
         }
         "system.copyText" => {
             // An empty string clears the native selection. Require an explicit string.
