@@ -304,6 +304,7 @@ priv fn usage(config: str) -> str {
 
           toggle | show | hide   Show or hide the launcher
           settings               Open the settings window
+          power                  Toggle the i3 power menu
           run <commandId>        Open a command directly, e.g. app:firefox
           call <method> [json]   Call a backend method, e.g. x-cast call system.info
           host                   Run the host in the foreground (logs on the terminal)
@@ -374,6 +375,11 @@ priv fn dispatch(p: Paths, args: Vec<str>) -> u8
         "ping" => ipc(p, "ping")?
         "search" => {
             let _ = ipc(p, "search $arg")?
+            ""
+        }
+        "power" => {
+            if args.len() != 1 { fail Problem { message: "usage: x-cast power" } }
+            if ipc(p, action)?.trim() != "ok" { fail Problem { message: "Power menu unavailable. Restart the x-cast host." } }
             ""
         }
         "settings" | "show" | "hide" | "toggle" => {

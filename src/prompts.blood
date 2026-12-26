@@ -26,6 +26,8 @@ priv fn primary(app: Launcher) -> str {
     }
     let item = app.results.get_cloned(app.selected) ?? return ""
     match app.mode {
+        "power" => if text(item, "id") == "lock" { "Lock" } else { "Select" }
+        "power-confirm" => if text(item, "id") == "cancel" { "Cancel" } else { "Confirm" }
         "commands" => if text(item, "subtitle") == "Enabled" { "Disable" } else { "Enable" }
         "settings" => if text(item, "id") == "commands" { "Open" } else { "Change" }
         "filters" => "Apply"

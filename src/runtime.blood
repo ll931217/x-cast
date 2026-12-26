@@ -85,6 +85,17 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     }
     if line == "hide" || (line == "toggle" && app.window.shown()) { pause_view(mut app); return "ok" }
     if line == "settings" { settings_panel(mut app); return "ok" }
+    if line == "power" {
+        if app.window.shown() && (app.mode == "power" || app.mode == "power-confirm") {
+            dismiss(mut app)
+        } else {
+            app.resume_until = 0
+            app.prepared = false
+            app.window.show(text(app.state.general, "windowPresentationMode"))
+            power_panel(mut app)
+        }
+        return "ok"
+    }
     if line == "show" || line == "toggle" || line.starts_with("search ") || line == "search" {
         let opening = !app.window.shown()
         let toggle = line == "show" || line == "toggle"

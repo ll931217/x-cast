@@ -1,0 +1,70 @@
+namespace xcast
+
+// Power actions belong only to this panel. They are never catalog targets
+// that plugins, deep links or a "run" request can execute.
+priv fn power_choices() -> Vec<std.json.Value> {
+    rows(json(r#"[
+        {"id":"lock","title":"Lock","subtitle":"Lock screen"},
+        {"id":"suspend","title":"Suspend","subtitle":"Lock and sleep"},
+        {"id":"logout","title":"Logout","subtitle":"End i3 session"},
+        {"id":"reboot","title":"Reboot","subtitle":"Restart computer"},
+        {"id":"poweroff","title":"Shutdown","subtitle":"Power off"}
+    ]"#))
+}
+
+priv fn power_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+    app.target = Target {}
+    panel(mut app, "power", "", "Search power actions…")
+}
+
+priv fn power_confirmation(item: std.json.Value) -> Vec<std.json.Value> {
+    [json(r#"{"id":"cancel","title":"Cancel","subtitle":"Back to power menu"}"#), item.clone()]
+}
+
+// i3lock forks once the screen is locked. Keep its child's streams separate
+// so the launcher doesn't wait for the user to unlock before suspending.
+priv fn lock_screen() -> bool needs { std.sys.Process } {
+    let cmd = command("i3lock", ["-c", "0f0f0f"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true
+    }) ?? return false
+    defer std.sys.IoChild.abort(move child)
+    (child.wait_within(5_000_000_000) ?? return false) == .Some(.Code(0))
+}
+
+priv fn activate_power(mut app: Launcher, row: std.json.Value)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+    let id = text(row, "id")
+    let title = text(row, "title")
+    if app.mode == "power" && id != "lock" {
+        app.target = Target { item: row.clone() }
+        panel(mut app, "power-confirm", "", "Confirm $title?")
+        return
+    }
+    if app.mode == "power-confirm" && (id == "cancel" || row != app.target.item) {
+        power_panel(mut app)
+        return
+    }
+    if (id == "lock" || id == "suspend") && !lock_screen() {
+        fail Problem { message: "Could not lock the screen with i3lock" }
+    }
+    let ok = match id {
+        "lock" => true
+        "logout" => succeeds("i3-msg", ["exit"])
+        "suspend" | "reboot" | "poweroff" => succeeds("systemctl", ["--no-block", id.clone()])
+        _ => false
+    }
+    if !ok { fail Problem { message: "$title failed" } }
+    dismiss(mut app)
+}
+
+test "power menu keeps cancel first and preserves each selected action" {
+    let choices = power_choices()
+    assert choices.len() == 5
+    assert text(choices[0], "id") == "lock"
+    for i in 1..choices.len() {
+        let options = power_confirmation(choices[i])
+        assert text(options[0], "id") == "cancel"
+        assert options[1] == choices[i]
+    }
+}

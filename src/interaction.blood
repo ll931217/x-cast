@@ -10,6 +10,8 @@ priv fn paint(mut app: Launcher) needs { std.sys.Fs, xcast.ui.Desktop, ui.Window
             "${argument_label(spec)}  ·  $required  ·  ${text(app.target.item, "title")}"
         } else if app.mode == "confirmation" || app.mode == "actions" { text(app.target.item, "title") }
         else if app.mode == "alias" { "Edit alias" }
+        else if app.mode == "power" { "Power menu  ·  Esc to close" }
+        else if app.mode == "power-confirm" { "Esc to go back" }
         else if root && !app.filter.is_empty() { "$count  ${app.filter}" }
         else { count }
     let free_text = app.mode == "alias" || (app.mode == "arguments" && text(argument(app), "type") != "dropdown")
@@ -60,6 +62,8 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
         app.results = result
     } else {
         let list: Vec<std.json.Value> = match app.mode {
+            "power" => power_choices()
+            "power-confirm" => power_confirmation(app.target.item)
             "actions" => menu(app.target.item)
             "filters" => rows(filters(app))
             "settings" => preferences(mut app)
@@ -81,7 +85,7 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
             }
             _ => []
         }
-        let needle = app.input.lower()
+        let needle = if app.mode == "power-confirm" { "" } else { app.input.lower() }
         app.results = list.filter { row => needle.is_empty() || text(row, "title").lower().contains(needle) }
     }
     paint(mut app)
@@ -187,6 +191,7 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
     let row = app.results.get_cloned(app.selected) ?? std.json.Value.Null
     if row.is_null() && app.mode != "arguments" && app.mode != "alias" && app.mode != "confirmation" { return }
     match app.mode {
+        "power" | "power-confirm" => { activate_power(mut app, row)?; return }
         "settings" | "commands" => { save_preference(mut app, row)?; return }
         "filters" => { app.filter = text(row, "id"); root_panel(mut app); return }
         "alias" => {
@@ -232,7 +237,8 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
     let n = app.results.len()
     if key == 0 { return }
     if key == 65307 {
-        if app.mode == "root" || text(app.state.general, "escapeKeyBehavior") == "close-and-pop-to-root" { dismiss(mut app) }
+        if app.mode == "root" || app.mode == "power" || text(app.state.general, "escapeKeyBehavior") == "close-and-pop-to-root" { dismiss(mut app) }
+        else if app.mode == "power-confirm" { power_panel(mut app) }
         else if app.mode == "commands" { settings_panel(mut app) }
         else { root_panel(mut app) }
         return
