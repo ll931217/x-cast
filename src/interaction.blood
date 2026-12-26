@@ -102,6 +102,9 @@ priv fn root_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.C
 }
 
 priv fn dismiss(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
+    // A toggle can arrive in the same tick as expiry, before the host has
+    // prepared the replacement root view.
+    app.prepared = false
     app.resume_until = 0
     app.window.hide()
     app.window.input("", "", false)
