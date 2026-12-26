@@ -126,7 +126,7 @@ pub fn Window.next(mut w: Window) -> u64 needs { ui.WindowHost, Desktop } {
     let _ = Desktop.dispatch(0, 0)
     if w.mapped {
         w.draw_frame()
-        if w.refocus && !w.panel.secret && w.panel.status.confirmation.is_empty() {
+        if w.refocus && !w.panel.secret && !w.panel.status.read_only {
             w.scene.input(mut w.panel, .Focus { id: ui.key("panel").child("head").child("query").child("input") })
             w.refocus = false
         }

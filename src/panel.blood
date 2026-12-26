@@ -59,7 +59,7 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
             v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 26.0 }, style: v.style(fill(p.edge)) })
         }
         let field = ui.Style { font: ui.Font.sized(p.body * 1.15, body_face(s.editor.value)), color: .Some(p.fg), ..fill(p.bg) }
-        if s.secret || !s.status.confirmation.is_empty() {
+        if s.secret || s.status.read_only {
             let masked = ""
             if s.secret { for _ in s.editor.value.chars() { masked.push("•") } }
             v.text_box("protected", if masked.is_empty() { s.hint } else { masked }, .Fill, .Hug, v.style(field))

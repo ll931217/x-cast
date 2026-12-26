@@ -5,6 +5,7 @@ pub struct Notice { title: str = "", success: bool = false }
 pub struct Status {
     message: str
     confirmation: str
+    read_only: bool = false
     action: str
     root: bool
     show_empty: bool

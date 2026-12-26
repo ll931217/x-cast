@@ -247,6 +247,7 @@ font:
 
 ```sh
 bin/x-cast toggle
+bin/x-cast power
 bin/x-cast settings
 bin/x-cast call system.info
 bin/x-cast call rootSearch.search '{"query":"term"}'
@@ -258,6 +259,21 @@ For per-command i3 shortcuts, add `hotkeys: {"app:firefox": "$mod+Shift+f"}`
 to `config.yaml` and run `bin/x-cast setup hotkeys`. This writes
 `i3-hotkeys.conf`, includes it from your i3 config and reloads i3.
 `bin/x-cast setup links` registers desktop link handlers via `xdg-mime`.
+
+### i3 power menu
+
+To open the power menu with Super+Shift+Q, add this binding to your i3
+config or replace the existing binding for that shortcut, then reload i3.
+
+```i3
+bindsym Mod4+Shift+q exec --no-startup-id $HOME/.local/bin/x-cast power
+```
+
+Type to filter the menu or use the arrow keys. Lock starts `i3lock`
+immediately. Suspend, Logout, Reboot and Shutdown open a confirmation
+with Cancel selected. Select the action and press Enter to proceed.
+Logout uses `i3-msg exit`. The other power operations use `systemctl`.
+Suspend requires a successful screen lock first.
 
 ## Develop
 

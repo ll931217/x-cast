@@ -11,13 +11,14 @@ priv fn paint(mut app: Launcher) needs { std.sys.Fs, xcast.ui.Desktop, ui.Window
         } else if app.mode == "confirmation" || app.mode == "actions" { text(app.target.item, "title") }
         else if app.mode == "alias" { "Edit alias" }
         else if app.mode == "power" { "Power menu  ·  Esc to close" }
-        else if app.mode == "power-confirm" { "Esc to go back" }
+        else if app.mode == "power-confirm" { "Power menu  ·  Esc to cancel" }
         else if root && !app.filter.is_empty() { "$count  ${app.filter}" }
         else { count }
     let free_text = app.mode == "alias" || (app.mode == "arguments" && text(argument(app), "type") != "dropdown")
     let status = xcast.ui.Status {
         message, action: primary(app), root, show_empty: !free_text && !app.input.is_empty()
         confirmation: if app.mode == "confirmation" { app.prompt_title.clone() } else { "" }
+        read_only: app.mode == "confirmation" || app.mode == "power-confirm"
         notice: app.notice.clone(), vim: text(app.state.general, "navigationBindings") == "vim-motions"
     }
     app.window.render(app.results, app.selected, status)
