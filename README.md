@@ -41,8 +41,8 @@ curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | b
   to switch to the installer. The checkout stays intact.
 
 Rerun the installer to update. It reuses unchanged releases, keeps previous
-versions under `~/.local/opt/x-cast/` and switches the link after the new
-executable passes a startup check. Run `~/.local/bin/x-cast quit` after an
+versions under `~/.local/opt/x-cast/` and switches the link after checking
+that the release executables start. Run `~/.local/bin/x-cast quit` after an
 update so the next launch starts the new version.
 
 ## Build and run
@@ -77,8 +77,13 @@ workspace and supplies its compiler wrapper. The build installs nothing
 system-wide. Keep `assets/` and `.blood/native/` in place and rebuild after
 moving the checkout.
 
-`bin/x-cast` points to the generated `xcast` executable. The CLI starts a
-resident host on demand. Run `bin/x-cast host` in a terminal to see startup
+`bin/x-cast` points to the generated `xcast` client. Keep it beside
+`xcast-host`, the resident process that loads the graphics libraries.
+The client starts the host on demand. Subsequent shortcuts contact it
+through a local socket. The host prepares the search panel when it hides
+and refreshes scripts and windows on reopen before handling input.
+
+Run `bin/x-cast host` in a terminal to see startup
 errors when no host is running. After rebuilding, run `bin/x-cast quit` and
 then `bin/x-cast ping` to start the new binary. Use `bin/x-cast doctor` to
 check the display, helper programs, config files and connection.
