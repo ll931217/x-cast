@@ -330,14 +330,23 @@ priv fn help(arg: str) -> bool {
 }
 
 priv fn dispatch(p: Paths, args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, xcast.ui.Desktop, ui.WindowHost, xcast.clips.Clipboard, std.Unsafe }
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.ProcSys }
     fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
     let action = args.get_cloned(0) ?? ""
     let arg = args.get_cloned(1) ?? ""
     let output = match action {
         "core" => return core()?
         "doctor" => return doctor(p)?
-        "host" => return host(p)?
+        "host" => {
+            // Replace the foreground process so the WM and supervisors keep
+            // the same PID. Only the resident executable links the UI stack.
+            let dir = std.path.parent(p.binary) ?? "."
+            let host = "$dir/xcast-host"
+            std.sys.exec_replace(host, [host.clone(), "host"], std.sys.Env.snapshot()) catch {
+                std.os.Errno { code } => fail Problem { message: "Cannot start $host (errno $code)" }
+            }
+            return 0
+        }
         "script-worker" => { xcast.catalog.worker(); return 0 }
         "plugin" if arg == "convert" => xcast.convert.run(p.binary, args) catch {
             xcast.convert.Rejected { message } => fail Problem { message }
@@ -389,12 +398,23 @@ priv fn error_status(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+pub fn cli_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock,
+    std.sys.Stdio, std.os.Libc, std.sys.ProcSys } {
+    try { dispatch(paths()?, std.os.args())? } catch {
+        Problem { message } => error_status(message)
+        std.Malformed { .. } => error_status("invalid text in configuration")
+        std.json.Bad { .. } => error_status("invalid JSON reply")
+        e => error_status("$e")
+    }
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, xcast.ui.Desktop, ui.WindowHost, xcast.clips.Clipboard, std.Unsafe } {
-        try { dispatch(paths()?, std.os.args())? } catch {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, xcast.ui.Desktop, ui.WindowHost, xcast.clips.Clipboard, std.Unsafe } {
+        // Keep the package entry usable for blood run and for detached
+        // script workers that re-exec the host via Process.self_path().
+        if std.sys.Env.arg(0) != .Some("host") { return cli_main() }
+        try { host(paths()?)? } catch {
             Problem { message } => error_status(message)
-            std.Malformed { .. } => error_status("invalid text in configuration")
-            std.json.Bad { .. } => error_status("invalid JSON reply")
             e => error_status("$e")
         }
     }

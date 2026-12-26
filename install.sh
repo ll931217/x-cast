@@ -65,6 +65,14 @@ install_compiler() {
     ln -sfnT -- "$compiler" "$release/lib/blood"
 }
 
+check_release() {
+    "$1/xcast" --help >/dev/null || die 'Cannot run x-cast. Check runtime libraries or try --deps.'
+    # Older releases include the UI in xcast itself.
+    if [[ -e $1/xcast-host ]]; then
+        "$1/xcast-host" --help >/dev/null || die 'Cannot run the x-cast host. Check runtime libraries or try --deps.'
+    fi
+}
+
 install_release() {
     local base=https://github.com/ll931217/x-cast/releases/latest/download
     local archive=x-cast-linux-x86_64.tar.gz digest filename
@@ -79,10 +87,11 @@ install_release() {
         (cd "$stage" && printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -)
         mkdir "$stage/app"
         tar -xzf "$stage/$archive" -C "$stage/app"
-        "$stage/app/xcast" --help >/dev/null || die 'Cannot run x-cast. Check runtime libraries or try --deps.'
+        check_release "$stage/app"
         mv -T "$stage/app" "$release"
+    else
+        check_release "$release"
     fi
-    "$release/xcast" --help >/dev/null
 }
 
 main() {

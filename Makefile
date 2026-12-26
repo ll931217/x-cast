@@ -20,14 +20,17 @@ ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 .DELETE_ON_ERROR:
 
 build: deps
-	BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/xcast
+	BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/xcast-host
+	BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.client.main -o $(NATIVE)/xcast
+	mv -f $(NATIVE)/xcast-host xcast-host
 	mv -f $(NATIVE)/xcast xcast
 
 # Keep installed launchers independent of the temporary build directory.
 bundle: deps
 	rm -rf $(NATIVE)/bundle
 	mkdir -p $(NATIVE)/bundle/lib $(NATIVE)/bundle/sdk
-	XCAST_WGPU_RPATH='$$ORIGIN/lib' BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/bundle/xcast
+	XCAST_WGPU_RPATH='$$ORIGIN/lib' BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.main -o $(NATIVE)/bundle/xcast-host
+	XCAST_WGPU_RPATH='$$ORIGIN/lib' BLOOD_CC="$(abspath $(CC_WRAPPER))" blood build xcast.client.main -o $(NATIVE)/bundle/xcast
 	cp $(NATIVE)/wgpu-$(WGPU)/lib/libwgpu_native.so $(NATIVE)/bundle/lib/
 	cp -R assets $(NATIVE)/bundle/
 	cp -R sdk/lib $(NATIVE)/bundle/sdk/
@@ -40,10 +43,11 @@ dist: bundle
 	    $(addprefix blood-$(BLOOD_REV)/,LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt)
 	curl -fsSL --retry 3 https://raw.githubusercontent.com/gfx-rs/wgpu-native/$(WGPU)/LICENSE.MIT -o $(NATIVE)/bundle/licenses/wgpu-native.MIT
 	echo "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4  $(NATIVE)/bundle/licenses/wgpu-native.MIT" | sha256sum -c -
-	cd $(NATIVE) && bsdtar -czf $(ARCHIVE) -C bundle xcast assets lib sdk licenses
+	cd $(NATIVE) && bsdtar -czf $(ARCHIVE) -C bundle xcast xcast-host assets lib sdk licenses
 	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
 	    bsdtar -xzf $(NATIVE)/$(ARCHIVE) -C "$$stage"; \
-	    "$$stage/xcast" --help >/dev/null
+	    "$$stage/xcast" --help >/dev/null; \
+	    "$$stage/xcast-host" --help >/dev/null
 	cd $(NATIVE) && sha256sum $(ARCHIVE) > $(ARCHIVE).sha256
 
 deps: $(PACKAGES) $(CC_WRAPPER)
@@ -95,7 +99,7 @@ $(CC_WRAPPER): Makefile
 	echo "$(WGPU_SHA)  $(@D)/wgpu.zip" | sha256sum -c -
 	bsdtar -xf $(@D)/wgpu.zip -C $(@D) include lib/libwgpu_native.so
 	printf '%s\n' '#!/bin/sh' 'prefix="$$(dirname "$$0")"' \
-	    'exec clang -DUI_LINUX_HAS_WGPU=1 -I"$$prefix/include" -L"$$prefix/lib" -Wl,-rpath,"$${XCAST_WGPU_RPATH:-$$prefix/lib}" "$$@"' > $@
+	    'exec clang -DUI_LINUX_HAS_WGPU=1 -I"$$prefix/include" -L"$$prefix/lib" -Wl,--as-needed,-rpath,"$${XCAST_WGPU_RPATH:-$$prefix/lib}" "$$@"' > $@
 	chmod +x $@
 
 # Xvfb needs a software Vulkan driver. On Arch, unpack the package matched
