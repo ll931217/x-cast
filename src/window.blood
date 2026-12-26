@@ -83,7 +83,7 @@ pub fn Window.input(mut w: Window, query: str, hint: str, secret: bool) {
     w.scene.invalidate()
 }
 
-priv fn draw_frame(mut w: Window) needs { ui.WindowHost } {
+pub fn Window.draw_frame(mut w: Window) needs { ui.WindowHost } {
     let kind = w.scene.step_host(w.panel, mut w.sh)
     if !(kind is .Idle) || w.sh.has_pending_submit() {
         let active = w.scene.wants_frame()
@@ -125,7 +125,7 @@ pub fn Window.next(mut w: Window) -> u64 needs { ui.WindowHost, Desktop } {
     // Detached launcher children use GLib child watches, independently of rendering.
     let _ = Desktop.dispatch(0, 0)
     if w.mapped {
-        draw_frame(mut w)
+        w.draw_frame()
         if w.refocus && !w.panel.secret && w.panel.status.confirmation.is_empty() {
             w.scene.input(mut w.panel, .Focus { id: ui.key("panel").child("head").child("query").child("input") })
             w.refocus = false

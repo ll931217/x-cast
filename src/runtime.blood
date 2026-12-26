@@ -77,6 +77,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
 priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
+        app.prepared = false
         app.state = xcast.store.load()
         xcast.clips.reconfigure(mut app.clips, app.state.config)
         refresh(mut app)
@@ -85,10 +86,20 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     if line == "hide" || (line == "toggle" && app.window.shown()) { pause_view(mut app); return "ok" }
     if line == "settings" { settings_panel(mut app); return "ok" }
     if line == "show" || line == "toggle" || line.starts_with("search ") || line == "search" {
-        if !app.window.shown() { refresh_desktop(mut app) }
-        let resume = (line == "show" || line == "toggle") && app.resume_until > std.sys.Clock.now()
+        let opening = !app.window.shown()
+        let toggle = line == "show" || line == "toggle"
+        let resume = toggle && app.resume_until > std.sys.Clock.now()
+        let ready = opening && toggle && app.prepared && (resume || app.resume_until == 0)
+        app.prepared = false
         app.resume_until = 0
+        if opening && !ready { refresh_desktop(mut app) }
         app.window.show(text(app.state.general, "windowPresentationMode"))
+        // Submit the retained view before scanning scripts and i3. Reconcile
+        // live targets below before processing any keyboard or IPC action.
+        if ready {
+            app.window.draw_frame()
+            refresh_desktop(mut app)
+        }
         if resume { update(mut app) } else {
             app.query = std.text.strip_prefix(line, "search ") ?? ""
             app.filter = ""
@@ -103,6 +114,8 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     let data = if !run_id.is_empty() { put(.Null, "id", .Str(run_id)) }
         else if payload.is_empty() { json("{}") }
         else { std.json.Value.parse(payload) ?? fail Problem { message: "Invalid JSON payload" } }
+    // RPCs can replace settings, favorites, or history while we are hidden.
+    app.prepared = false
     let result = service(mut app, method, data)?
     if method == "rootSearch.performAction" || method == "rootSearch.openLink" {
         if result.get_view("prompt").is_some() && (line.starts_with("run ") || method == "rootSearch.openLink") {
@@ -158,7 +171,10 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
     defer app.window.close()
     refresh(mut app)
     loop {
+        let visible = app.window.shown()
+        let paused = app.resume_until != 0
         if xcast.clips.poll(mut app.clips) {
+            app.prepared = false
             sync_clips(mut app)
             if app.window.shown() && app.mode == "root" { update(mut app) }
         }
@@ -169,7 +185,15 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
                 Problem { message } => "{\"ok\":false,\"error\":${std.json.encode(message)}}"
             }
             xcast.ipc.reply(mut server, reply)
-        } else if !app.window.shown() {
+        }
+        if !app.window.shown() {
+            // Prepare once on hide or expiry. A dismissed prompt must be
+            // replaced by the clean root view, never replayed on the next map.
+            if visible || (paused && app.resume_until == 0) {
+                if app.resume_until == 0 { root_panel(mut app) }
+                else if app.selected != 0 { update(mut app) }
+                app.prepared = app.mode == "root"
+            }
             // Wake immediately on a shortcut, bounding the wait for clipboard polling.
             let _ = xcast.ipc.wait(server, 16)
         }

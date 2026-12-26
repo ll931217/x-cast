@@ -32,6 +32,7 @@ priv struct Launcher {
     focused: bool = false
     blur_deadline: u64 = 0
     resume_until: u64 = 0
+    prepared: bool = false
     prompt_title: str = ""
 }
 
