@@ -6,7 +6,7 @@ Search desktop applications, switch i3 windows, open
 quicklinks, copy snippets or emoji, and run local commands. Ranking uses past
 launches and the queries that led to them.
 
-![x-cast showing numbered application results with Firefox selected](docs/screenshots/hero.png)
+![x-cast highlighting the term match in WezTerm above other results](docs/screenshots/hero.png)
 
 ## Install from GitHub
 
@@ -152,14 +152,81 @@ Script Commands remain ordinary executables and use their own interpreters.
 | Enter | Run the selected action, supply required arguments or accept a prompt |
 | Tab or Shift+Tab | Move to the next or previous result |
 | Ctrl+K | Open actions, including favorites and aliases (Ctrl+Shift+K with Vim navigation) |
-| Ctrl+P | Choose a search filter |
+| Ctrl+P or Ctrl+G | Choose or clear a search filter |
+| Ctrl+/ | Search keyboard shortcuts and prefixes |
+| Ctrl+O | Toggle the selected result’s preview |
+| Ctrl+Page Up or Ctrl+Page Down | Scroll the preview |
+| Ctrl+Z | Undo the last command disable or favorite removal |
 | Ctrl+1 through Ctrl+9 | Pick a visible result |
 | Ctrl+, | Open settings, including theme presets and Manage Commands |
 | Esc | Go back or hide the launcher |
 
 Press **Ctrl+K** on an application to set an alias, reorder favorites or copy its desktop ID.
+On i3, open windows appear in the action menu. Search **Running applications**
+in Settings to choose whether Enter launches an app or focuses its most recently
+focused matching window. See [window switching](docs/productivity.md).
 
-![Firefox actions with keyboard shortcuts for managing favorites](docs/screenshots/actions.png)
+![WezTerm actions with shortcuts for favorites and disabling a command](docs/screenshots/actions.png)
+
+### Search and previews
+
+Hold Ctrl to highlight the numbered results. Press **Ctrl+/** from search to
+find shortcuts by action or key. The help list also shows your configured
+search prefixes.
+
+| Example | Search |
+| --- | --- |
+| `@firefox` | Open i3 windows |
+| `/invoice` | Files in indexed directories |
+| `:rocket` | Emoji |
+| `=20% of 145` | Calculator |
+| `>deploy` | Script Commands |
+| `;hello` | Snippets |
+| `?docker` | Configured web engines |
+
+An exact alias takes priority over a prefix. Start with a backslash to
+search literally, for example `\?docker`. A Ctrl+P filter takes priority over
+prefixes. Click the filter by the search box or press **Ctrl+G** to clear
+it and keep the search text. Scoped searches exclude unrelated web results.
+
+Customize a prefix in `config.yaml` with one distinct ASCII punctuation
+character. An empty string disables it. Run `bin/x-cast reload` after changes.
+
+```yaml
+search_prefixes:
+  windows: "@"
+  files: "/"
+  emoji: ":"
+  calculator: "="
+  scripts: ">"
+  snippets: ";"
+  web: "?"
+```
+
+Press **Ctrl+O** to inspect the selected result. Use **Ctrl+Page Up/Down**
+to scroll the preview. On narrow displays the preview occupies the list
+area. Press Ctrl+O again to return to the list. Applications show matched
+windows and available actions. The calculator shows history and converts
+unsigned integers to hex and binary. Clipboard entries show the captured
+text and timestamp only when you have enabled history. File previews
+read up to 64 KiB from an indexed regular file. Template previews update
+as you enter arguments and leave private or generated values as placeholders.
+
+### Edit settings from the launcher
+
+Press **Ctrl+,** and search by name, category, description or current value.
+Highlight a theme to preview it, press Enter to apply it or Esc to leave it
+unchanged. Settings marked **YAML** are controlled by your configuration.
+
+Search for **Add Quicklink**, **Add Snippet** or **Add Hotkey** and follow the
+two prompts. Search for **Edit** to change an existing launcher-created
+entry. Clear its value and type `DELETE` at the confirmation to remove it.
+Find a command ID in its Ctrl+O preview. The editor excludes temporary
+clipboard entries and i3 targets. It saves entries in plaintext in
+`shortcuts.json` beside
+`config.yaml`. Keep secrets out of both files. YAML entries remain managed
+in YAML and take precedence. Links and snippets refresh immediately. To
+apply a hotkey to i3, run `bin/x-cast setup hotkeys` after saving.
 
 ## Configure
 
