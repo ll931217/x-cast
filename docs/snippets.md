@@ -47,5 +47,9 @@ can expose snippet templates through the local IPC API.
 The provider considers the first 500 entries and keeps the first valid entry
 for each ID. Both the template and the expanded text are limited to 262,144
 characters. Set `plugins.snippets.enabled: false` and reload to disable
-snippets. There is no automatic typing, nested expansion, custom date format
-or graphical snippet editor.
+snippets. Automatic typing, nested expansion and custom date formats are unavailable.
+
+Press Ctrl+, and search for **Add Snippet** to create an entry. Search for
+**Edit Snippet** to change an entry created in Settings. The launcher stores
+these in plaintext in `shortcuts.json` beside the YAML file. Ctrl+O previews
+the expansion with placeholders for clipboard contents and generated UUIDs.

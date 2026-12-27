@@ -51,4 +51,7 @@ destination application successfully opened the file.
 
 Search results expose file paths through the local IPC API. Visits, favorites
 and aliases can retain absolute paths in command IDs after the index is gone.
-There is no persistent content index, preview, trash action or app chooser.
+Use `/invoice` to search for a file and Ctrl+O to preview it. The preview
+shows its path, size and modification time, plus UTF-8 text for regular
+files up to 64 KiB. Ctrl+Page Up and Ctrl+Page Down scroll the preview.
+There is no persistent content index, trash action or app chooser.

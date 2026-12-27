@@ -1,6 +1,10 @@
 # Quicklinks
 
-Add named HTTP or HTTPS links to `~/.config/x-cast/config.yaml`. Run
+Press Ctrl+, and search for **Add Quicklink** to enter a name and a URL.
+Ctrl+O previews the encoded URL while you fill in arguments. Search for
+**Edit Quicklink** to change one you created in Settings.
+
+To manage links in YAML, add named HTTP or HTTPS links to `~/.config/x-cast/config.yaml`. Run
 `bin/x-cast reload` from the checkout after saving.
 
 ```yaml
@@ -37,5 +41,5 @@ without opening it, choose **Copy URL** with Ctrl+K.
 Use stable, unique IDs such as `github-search`. Its command ID is
 `quicklinks:github-search`. Invalid entries are skipped and the first valid
 entry for each ID wins. Set `plugins.quicklinks.enabled: false` and reload
-to disable all quicklinks. Edit the YAML to manage entries. The provider
+to disable all quicklinks. YAML entries take priority over editor entries with the same ID. The provider
 uses the system URL handler and has no per-link browser setting.

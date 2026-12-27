@@ -36,7 +36,8 @@ Use an X11 i3 session with `i3-msg` on `PATH` and an accessible i3 socket.
 Discovery is skipped when `XDG_SESSION_TYPE=wayland`. See
 [Wayland setup](wayland.md) for compositor shortcuts.
 
-Search by window title, application class or workspace name. Ctrl+P offers
+Search by window title, application class or workspace name. Type
+`@firefox` to limit the search to windows. Ctrl+P offers
 **Window** and **Workspace** when those results exist. Press Enter to switch.
 The launcher includes floating and tiled windows and skips its own windows.
 
@@ -49,5 +50,16 @@ Before switching, x-cast requests a fresh snapshot and checks that the chosen
 target still matches. Each `i3-msg` invocation has a two-second timeout.
 Workspace switching suppresses i3's automatic back-and-forth behavior. A
 workspace that vanishes between validation and the switch can still be
-recreated by i3. The launcher offers focus only, with no close, move or
-resize actions.
+recreated by i3.
+
+Applications show their matching window count. Ctrl+O lists the titles
+and workspaces. Use Ctrl+K to focus a particular window, or choose
+**New Window** if the desktop entry advertises a `new-window` action.
+For an individual window result, Ctrl+K → **Move Here** moves it to the
+current workspace.
+
+By default Enter launches the application. Search Settings for **Running
+applications** to prefer focusing an existing window. The launcher uses
+the order reported by i3 and falls back to launching if no window matches.
+To manage that preference in YAML, set `plugins.i3-windows.focus_running`
+to `true` or `false` and reload.
