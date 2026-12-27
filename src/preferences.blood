@@ -191,10 +191,23 @@ priv fn stable_hotkey(row: std.json.Value) -> bool {
         provider != "calculator" && provider != "web-search" && !text(row, "id").is_empty()
 }
 
+priv fn hotkey_target(items: Vec<std.json.Value>, name: str) -> bool {
+    for row in items {
+        if text(row, "id") == name { return stable_hotkey(row) }
+    }
+    false
+}
+
 test "saved hotkeys cannot resolve to recycled desktop or clipboard IDs" {
-    assert !stable_hotkey(json(r#"{"provider":"clipboard-history","id":"clipboard-history:1"}"#))
-    assert !stable_hotkey(json(r#"{"provider":"i3-windows","id":"i3-windows:window-1"}"#))
-    assert stable_hotkey(json(r#"{"provider":"apps","id":"app:firefox"}"#))
+    let items = rows(json(r#"[
+        {"provider":"clipboard-history","id":"clipboard-history:1"},
+        {"provider":"i3-windows","id":"i3-windows:window-1"},
+        {"provider":"apps","id":"app:firefox"}
+    ]"#))
+    assert !hotkey_target(items, "clipboard-history:1")
+    assert !hotkey_target(items, "i3-windows:window-1")
+    assert !hotkey_target(items, "app:unknown")
+    assert hotkey_target(items, "app:firefox")
 }
 
 priv fn submit_editor(mut app: Launcher) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
@@ -205,10 +218,7 @@ priv fn submit_editor(mut app: Launcher) needs { std.sys.Process, std.sys.Env, s
         let name = app.input.trim()
         if name.is_empty() { fail Problem { message: "A name or command ID is required" } }
         if kind == "hotkeys" {
-            let known = for row in app.items {
-                if text(row, "id") == name { break true }
-            } else { false }
-            if !known { fail Problem { message: "Unknown command ID" } }
+            if !hotkey_target(app.items, name) { fail Problem { message: "Unknown or temporary command ID" } }
             if xcast.store.managed(app.state, kind).get_view(name).is_some() {
                 fail Problem { message: "Already bound · Search Settings for Edit Hotkey" }
             }
