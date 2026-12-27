@@ -57,6 +57,19 @@ test "returning from a menu restores by identity even after a result disappears"
     assert locate(mark, []) == 0
 }
 
+priv fn apply_filter(mut app: Launcher, filter: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+    let scope = scoped_search(app, app.query, app.filter)
+    app.query = scope.query
+    // Clearing an explicit filter must not reinterpret literal punctuation.
+    if filter.is_empty() {
+        let raw = scoped_search(app, app.query, "")
+        if !raw.prefix.is_empty() || app.query.starts_with("\\") { app.query = "\\${app.query}" }
+    }
+    app.filter = filter.clone()
+    app.home = Bookmark {}
+    root_panel(mut app)
+}
+
 priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if event == 1000000 { dismiss(mut app); return }
     if event >= 1000100 {
@@ -105,7 +118,7 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
     if key == 103 {
         if app.mode == "root" {
             let scope = scoped_search(app, app.query, app.filter)
-            if !scope.filter.is_empty() { app.query = scope.query; app.filter = ""; root_panel(mut app) }
+            if !scope.filter.is_empty() { apply_filter(mut app, "") }
         }
         return
     }

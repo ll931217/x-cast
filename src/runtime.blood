@@ -112,6 +112,8 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
 priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
+        app.preview = false
+        app.undo = xcast.store.Undo {}
         app.prepared = false
         app.state = xcast.store.load()
         xcast.clips.reconfigure(mut app.clips, app.state.config)
@@ -146,7 +148,12 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
             app.window.draw_frame()
             refresh_desktop(mut app)
         }
-        if resume { update(mut app) } else {
+        if resume {
+            if app.mode == "root" { app.home = bookmark(app) }
+            update(mut app)
+        } else {
+            app.preview = false
+            app.home = Bookmark {}
             app.query = std.text.strip_prefix(line, "search ") ?? ""
             app.filter = ""
             root_panel(mut app)
@@ -171,7 +178,7 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     }
     if method.starts_with("settings.update") || method == "rootSearch.performAction" {
         style(mut app)
-        if app.window.shown() && app.mode == "root" { update(mut app) }
+        if app.window.shown() && app.mode == "root" { app.home = bookmark(app); update(mut app) }
     }
     "{\"ok\":true,\"data\":${result.encode()}}"
 }
@@ -222,7 +229,7 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
         if xcast.clips.poll(mut app.clips) {
             app.prepared = false
             sync_clips(mut app)
-            if app.window.shown() && app.mode == "root" { update(mut app) }
+            if app.window.shown() && app.mode == "root" { app.home = bookmark(app); update(mut app) }
         }
         tick(mut app)
         if xcast.ipc.poll(mut server) is .Some(line) {
@@ -237,7 +244,11 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
             // replaced by the clean root view, never replayed on the next map.
             if visible || (paused && app.resume_until == 0) {
                 if app.resume_until == 0 { root_panel(mut app) }
-                else if app.selected != 0 { update(mut app) }
+                else if app.preview {
+                    // Prepare a list without reading or retaining any detail on hide.
+                    app.preview = false
+                    paint(mut app)
+                }
                 app.prepared = app.mode == "root"
             }
             // Wake immediately on a shortcut, bounding the wait for clipboard polling.

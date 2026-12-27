@@ -211,7 +211,7 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
     match app.mode {
         "power" | "power-confirm" => { activate_power(mut app, row)?; return }
         "settings" | "commands" => { save_preference(mut app, row)?; return }
-        "filters" => { app.filter = text(row, "id"); app.home = Bookmark {}; root_panel(mut app); return }
+        "filters" => { apply_filter(mut app, text(row, "id")); return }
         "alias" => {
             let patch = put(put(.Null, "commandId", field(app.target.item, "id")), "alias", .Str(app.input.clone()))
             let _ = service(mut app, "settings.updateCommandSettings", patch)?

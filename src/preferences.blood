@@ -164,7 +164,7 @@ priv fn begin_editor(mut app: Launcher, row: std.json.Value) -> bool needs { std
         app.target.args.push(id)
         editor_value(mut app)
     } else {
-        let hint = match kind { "quicklinks" => "Quicklink name", "snippets" => "Snippet name", _ => "Command ID, e.g. app:firefox" }
+        let hint = match kind { "quicklinks" => "Quicklink name", "snippets" => "Snippet name", _ => "Command ID from Ctrl+O, e.g. app:firefox" }
         panel(mut app, "editor", text(record, "name"), hint)
     }
     true
@@ -183,6 +183,18 @@ priv fn refresh_templates(mut app: Launcher) {
     app.keys = xcast.ranker.prepare(app.items)
     sync_clips(mut app)
     app.sessions.clear()
+}
+
+priv fn stable_hotkey(row: std.json.Value) -> bool {
+    let provider = text(row, "provider")
+    provider != "clipboard-history" && provider != "i3-windows" &&
+        provider != "calculator" && provider != "web-search" && !text(row, "id").is_empty()
+}
+
+test "saved hotkeys cannot resolve to recycled desktop or clipboard IDs" {
+    assert !stable_hotkey(json(r#"{"provider":"clipboard-history","id":"clipboard-history:1"}"#))
+    assert !stable_hotkey(json(r#"{"provider":"i3-windows","id":"i3-windows:window-1"}"#))
+    assert stable_hotkey(json(r#"{"provider":"apps","id":"app:firefox"}"#))
 }
 
 priv fn submit_editor(mut app: Launcher) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {

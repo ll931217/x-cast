@@ -9,7 +9,7 @@ priv fn describe_view(app: Launcher, mut status: xcast.ui.Status) needs { std.sy
         "power-confirm" => "Power"
         _ => ""
     }
-    status.needle = app.input.trim()
+    if !app.results.is_empty() && !status.read_only && app.mode != "arguments" { status.needle = app.input.trim() }
     if app.mode == "settings" && app.selected < app.results.len() {
         status.description = text(app.results[app.selected], "description")
     }
@@ -119,6 +119,7 @@ priv fn preview_text(app: Launcher, row: std.json.Value, args: Vec<str>) -> str 
             if !description.is_empty() && description != subtitle { lines.push(description) }
             let alias = text(row, "alias")
             if !alias.is_empty() { lines.push("Alias   $alias") }
+            if stable_hotkey(row) { lines.push("ID   ${text(row, "id")}") }
             let hotkey = text(field(app.state.config, "hotkeys"), text(row, "id"))
             if !hotkey.is_empty() { lines.push("Shortcut   $hotkey") }
             for win in rows(field(row, "windows")) {
