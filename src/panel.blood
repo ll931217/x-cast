@@ -5,6 +5,10 @@ priv struct ResultLine {
     detail: str
     icon: ui.ImageId
     selected: bool
+    heading: str
+    quiet: bool
+    answer: bool
+    detail_size: f32
 }
 
 priv struct Panel {
@@ -22,6 +26,11 @@ priv struct Panel {
     slot_offset: u64 = 0
     visible_lines: u64 = 9
     progress: f32 = 0.0
+    ctrl: bool = false
+    detail_width: f32 = 0.0
+    preview_lines: Vec<str> = []
+    detail_offset: u64 = 0
+    detail_count: u64 = 0
     event: u64 = 0
 }
 
@@ -55,7 +64,22 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
     v.row("head", ui.Box { h: .Fixed { pt: 68.0 }, align: .Center, gap: 10.0, pad: padding }) { mut v =>
         if !s.logo.is_none() { v.image("logo", ui.Size { w: 24.0, h: 24.0 }, s.logo) }
         if s.width >= 440.0 {
-            v.text("word", "X-CAST", v.style(typeface(p.fg, 24.0, 18)))
+            let label = match s.status.mode {
+                "settings" => "SETTINGS"
+                "commands" => "COMMANDS"
+                "actions" => "ACTIONS"
+                "help" => "SHORTCUTS"
+                "filters" => "FILTER"
+                "power" | "power-confirm" => "POWER"
+                "editor" => "EDIT"
+                "alias" => "ALIAS"
+                _ => "X-CAST"
+            }
+            if !s.status.context.is_empty() && s.width >= 680.0 && !s.status.read_only {
+                let crumb = ui.tokens.fit(s.status.context, 16, .Right)
+                v.text("parent", "$crumb  /", v.style(typeface(p.fg.with_alpha(0.72), p.small, body_face(crumb))))
+            }
+            v.text("word", label, v.style(typeface(p.fg, 21.0, 18)))
             v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 26.0 }, style: v.style(fill(p.edge)) })
         }
         let field = ui.Style { font: ui.Font.sized(p.body * 1.15, body_face(s.editor.value)), color: .Some(p.fg), ..fill(p.bg) }
@@ -69,6 +93,11 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
                     |move change| .Edit { change: move change })
             }
         }
+        if !s.status.scope.is_empty() {
+            let scope = ui.tokens.fit(s.status.scope, 14, .Right)
+            control(mut v, p, "clear", "$scope  ×", 103, false)
+        }
+        if s.status.root && s.width >= 620.0 { control(mut v, p, "help", "Help  Ctrl+/", 47, false) }
         control(mut v, p, "escape", "Esc", 65307, false)
     }
 }
@@ -80,20 +109,22 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
     for i in 0..s.lines.len() {
         let line = s.lines[i]
         let chosen = line.selected
+        if !line.heading.is_empty() { group_label(mut v, i, p, line.heading) }
         v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, align: .Center, gap: 12.0,
             pad: ui.Insets { right: 20.0 }, style: if chosen { selected } else { normal } }) { mut v =>
             v.rect("mark", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
                 style: if chosen { v.style(fill(p.accent)) } else { ui.StyleId.none() } })
             let number = ui.Style { font: ui.Font.aligned(p.small, 17, .Center),
-                color: .Some(if chosen { p.bg } else { p.fg.with_alpha(0.55) }) }
+                color: .Some(if chosen { p.bg } else if s.ctrl { p.accent } else { p.fg.with_alpha(0.59) }) }
             v.row("slot", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 }, align: .Center,
                 style: if chosen { v.style(fill(p.accent)) } else { ui.StyleId.none() } }) { mut v =>
-                v.text_box("n", "0${s.slot_offset + i + 1}", .Fill, .Hug, v.style(number))
+                let number_text = if s.ctrl { "^${s.slot_offset + i + 1}" } else { "0${s.slot_offset + i + 1}" }
+                v.text_box("n", number_text, .Fill, .Hug, v.style(number))
             }
             if s.status.root { v.image("icon", ui.Size { w: 24.0, h: 24.0 }, line.icon) }
-            v.text_box("name", line.title, .Fill, .Fixed { pt: p.body + 5.0 }, v.style(typeface(p.fg, p.body, body_face(line.title))))
+            draw_title(mut v, line, p, s.status.needle)
             if !line.detail.is_empty() {
-                let width = std.num.min(202.0, s.width / 3.0)
+                let width = line.detail_size
                 v.text_box("detail", line.detail, .Fixed { pt: width }, .Fixed { pt: p.small + 5.0 },
                     v.style(ui.Style { font: ui.Font.aligned(p.small, body_face(line.detail), .Right), color: .Some(p.fg.with_alpha(0.68)) }))
             }
@@ -106,6 +137,12 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
     let p = s.colors
     let info = s.status
     let pad = ui.Insets { left: 16.0, right: 16.0 }
+    if !info.description.is_empty() {
+        v.row("explain", ui.Box { h: .Fixed { pt: 34.0 }, pad, align: .Center }) { mut v =>
+            let note = ui.tokens.fit(info.description, ((s.width - 32.0) / (p.small * 0.64)).to_u64(), .Right)
+            v.text("description", note, v.style(typeface(p.fg.with_alpha(0.8), p.small, body_face(note))))
+        }
+    }
     if !info.notice.title.is_empty() {
         let ink = if info.notice.success { p.fg } else { p.error }
         let label = if info.notice.success { "Done" } else { "Error" }
@@ -121,10 +158,14 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
     v.row("bar", ui.Box { h: .Fixed { pt: 56.0 }, pad, gap: 8.0, align: .Center }) { mut v =>
         v.text_box("info", info.message, .Fill, .Fixed { pt: p.small + 5.0 }, v.style(typeface(p.fg.with_alpha(0.78), p.small, 17)))
         if info.root {
-            let full = s.width > 710.0 && p.small <= 14.0
-            if s.width >= 520.0 { control(mut v, p, "settings", if full { "Settings  Ctrl+," } else { "Settings" }, 44, false) }
+            let full = s.width >= 760.0 && p.small <= 13.0
+            if s.width >= 580.0 { control(mut v, p, "settings", "Settings", 44, false) }
             if s.width >= 430.0 { control(mut v, p, "filters", if full { "Filter  Ctrl+P" } else { "Filter" }, 112, false) }
             if !s.lines.is_empty() {
+                if s.width >= 500.0 {
+                    let toggle = if s.detail_width > 0.0 { "Hide" } else { "Preview" }
+                    control(mut v, p, "preview", if full { "$toggle  Ctrl+O" } else { toggle }, 111, false)
+                }
                 let label = if !full { "Actions" } else if info.vim { "Actions  Ctrl+⇧+K" } else { "Actions  Ctrl+K" }
                 control(mut v, p, "actions", label, 75, false)
             }
@@ -139,20 +180,11 @@ impl ui.App<Message> for Panel {
         v.col("panel", ui.Box { h: .Fill, style: v.style(fill(p.bg)) }) { mut v =>
             header(s, mut v)
             v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(fill(p.edge)) })
-            v.col("content", ui.Box { h: .Fill, justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                if !s.prompt.is_empty() {
-                    for i in s.offset..std.num.min(s.prompt.len(), s.offset + s.visible_lines) {
-                        v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, pad: ui.Insets { left: 20.0, right: 20.0 }, align: .Center }) { mut v =>
-                            v.text("line", s.prompt[i], v.style(typeface(p.fg, p.body, body_face(s.prompt[i]))))
-                        }
-                    }
-                } else if !s.lines.is_empty() { results(s, mut v) }
-                else if s.status.show_empty {
-                    v.col("empty", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        v.text("title", "No matches", v.style(typeface(p.fg, 18.0, 17)))
-                        v.text("hint", "Try a shorter search or clear the query.", v.style(typeface(p.fg.with_alpha(0.66), p.small, 16)))
-                    }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                if s.detail_width == 0.0 || s.width >= 600.0 {
+                    content(s, mut v)
                 }
+                if s.detail_width > 0.0 { draw_preview(mut v, s) }
             }
             footer(s, mut v)
         }
@@ -162,6 +194,26 @@ impl ui.App<Message> for Panel {
         match msg {
             .Press { key } => s.event = key
             .Edit { change } => { let _ = s.editor.apply_change(change) }
+        }
+    }
+}
+
+priv fn content(s: Panel, mut v: ui.View<Message>) {
+    let p = s.colors
+    v.col("content", ui.Box { h: .Fill, pad: ui.Insets { top: 6.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if !s.prompt.is_empty() {
+            for i in s.offset..std.num.min(s.prompt.len(), s.offset + s.visible_lines) {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, pad: ui.Insets { left: 20.0, right: 20.0 }, align: .Center }) { mut v =>
+                    v.text("line", s.prompt[i], v.style(typeface(p.fg, p.body, body_face(s.prompt[i]))))
+                }
+            }
+        } else if !s.lines.is_empty() { results(s, mut v) }
+        else if s.status.show_empty {
+            v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("title", "No matches", v.style(typeface(p.fg, 18.0, 17)))
+                let hint = if s.status.empty_hint.is_empty() { "Try a shorter search or clear the query." } else { s.status.empty_hint.clone() }
+                v.text("hint", ui.tokens.fit(hint, ((s.width - 24.0) / (p.small * 0.65)).to_u64(), .Right), v.style(typeface(p.fg.with_alpha(0.66), p.small, 16)))
+            }
         }
     }
 }

@@ -19,7 +19,7 @@ priv fn shortcut(key: ui.KeyIn, mods: ui.Mods) -> u64 {
             if bits == 9 && lower == 100 { 68 }
             else if !ctrl { return 0 }
             else if mods.shift && (lower == 107 || lower == 102) { lower - 32 }
-            else if (lower >= 49 && lower <= 57) || match lower { 104 | 106 | 107 | 108 | 110 | 112 | 44 | 47 | 103 | 122 => true, _ => false } { lower }
+            else if (lower >= 49 && lower <= 57) || match lower { 104 | 106 | 107 | 108 | 110 | 112 | 44 | 47 | 103 | 111 | 122 => true, _ => false } { lower }
             else { return 0 }
         }
         _ => return 0

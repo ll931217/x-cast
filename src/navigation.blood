@@ -76,6 +76,17 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
         else { root_panel(mut app) }
         return
     }
+    if key == 111 {
+        if app.mode == "root" || app.mode == "arguments" {
+            app.preview = !app.preview
+            paint(mut app)
+        }
+        return
+    }
+    if app.preview && mods == 4 && (key == 65365 || key == 65366) && (app.mode == "root" || app.mode == "arguments") {
+        app.window.scroll_detail(key == 65365)
+        return
+    }
     if key == 122 {
         if (app.mode == "root" || app.mode == "commands") && !app.undo.before.is_null() {
             let error = xcast.store.undo_commands(mut app.state, app.undo)

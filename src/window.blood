@@ -68,6 +68,7 @@ pub fn Window.hide(mut w: Window) needs { ui.WindowHost } {
     if w.mapped { w.sh.set_visible(false) }
     w.mapped = false
     w.focused = false
+    w.panel.ctrl = false
     w.panel.event = 0
 }
 
@@ -94,14 +95,18 @@ pub fn Window.draw_frame(mut w: Window) needs { ui.WindowHost } {
 priv fn route(mut w: Window, event: ui.engine.HostEvent) -> u64 needs { ui.WindowHost } {
     if event.kind == ui.engine.EV_QUIT { return 1000000 }
     if event.kind == ui.engine.EV_FOCUS { w.focused = true; w.refocus = true }
-    if event.kind == ui.engine.EV_BLUR { w.focused = false }
+    if event.kind == ui.engine.EV_BLUR { w.focused = false; w.panel.ctrl = false }
+    if event.kind == ui.engine.EV_MODS {
+        w.panel.ctrl = (event.mods & 1u32) != 0
+        w.scene.invalidate()
+    }
     if event.kind == ui.engine.EV_SCROLL {
         if event.b != 0 { return if event.b > 0 { 65362 } else { 65364 } }
     }
     if event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT {
         if event.input(0.0, 0.0) is .Some(.Key { key, mods }) {
             let code = shortcut(key, mods)
-            if code != 0 { return code }
+            if code != 0 && (code % 65536 != 122 || w.panel.status.can_undo) { return code }
         }
     }
     if w.panel.secret && (event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT || event.kind == ui.engine.EV_COMMIT) {
@@ -153,37 +158,65 @@ priv fn field(item: std.json.Value, key: str) -> str {
 pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { std.sys.Fs, ui.WindowHost, Desktop } {
     let p = w.panel.colors
     let width = w.panel.width
-    let fixed = if status.notice.title.is_empty() { 127.0 } else { 161.0 }
+    let detail_width = if status.preview.is_empty() { 0.0 } else if width < 600.0 { width - 1.0 } else { width * 0.42 }
+    w.panel.detail_width = detail_width
+    let list_width = width - detail_width
+    let fixed = (if status.notice.title.is_empty() { 127.0 } else { 161.0 }) +
+        (if status.description.is_empty() { 0.0 } else { 34.0 })
     let row = std.num.max(44.0, p.body + 14.0)
-    let slots = std.num.clamp(((w.limit - fixed - 12.0) / row).to_u64(), 1, PAGE)
     let page = (index / PAGE) * PAGE
-    let first = page + (index - page) / slots * slots
+    let last = std.num.min(page + PAGE, items.len())
+    // Lay out distinct groups without consuming numbered slots. Split a
+    // logical page only on short displays, keeping Ctrl+N targets stable.
+    let first = page
+    let end = page
+    let content = 12.0
+    let previous: str = ""
+    let headers = w.limit >= fixed + row + 38.0
+    for pos in page..last {
+        let group = if headers { group_name(items[pos], status.mode) } else { "" }
+        let extra = if group != previous && !group.is_empty() { 26.0 } else { 0.0 }
+        if pos > first && fixed + content + row + extra > w.limit {
+            if pos > index { break }
+            first = pos
+            content = 12.0
+            previous = ""
+        }
+        if !group.is_empty() && group != previous { content += 26.0 }
+        previous = group.clone()
+        content += row
+        end = pos + 1
+    }
+    if items.is_empty() { content = 0.0 }
     w.panel.slot_offset = first - page
     w.panel.lines.clear()
-    for pos in first..std.num.min(items.len(), std.num.min(page + PAGE, first + slots)) {
+    previous = ""
+    for pos in first..end {
         let item = items[pos]
+        let group = if headers { group_name(item, status.mode) } else { "" }
+        let heading = if group != previous { group.clone() } else { "" }
+        previous = group.clone()
         let title = field(item, "title").replace("\n", " ")
         if field(item, "provider") == "emoji-picker" {
             title = std.text.strip_prefix(title, "${field(item, "data")}  ") ?? title.clone()
         }
-        let hotkey = field(item, "shortcut")
-        let subtitle = field(item, "subtitle")
-        let detail = if !hotkey.is_empty() { hotkey }
-            else if status.root && width < 560.0 { "" }
-            else if subtitle.is_empty() { field(item, "typeLabel") } else { subtitle.replace("\n", " ") }
+        let detail = detail_text(item, status, list_width)
         let icon = if status.root { w.icons.result(mut w.sh, item, w.icon_size) } else { ui.ImageId.none() }
-        let extra = if detail.is_empty() { 0.0 } else { std.num.min(202.0, width / 3.0) + 12.0 }
-        let available = width - extra - (if status.root { 114.0 } else { 78.0 })
+        let detail_size = if detail.is_empty() { 0.0 } else { std.num.min(216.0, list_width / 3.0) }
+        let available = std.num.max(32.0, list_width - detail_size - (if status.root { 128.0 } else { 92.0 }))
+        let answer = field(item, "id") == "calculator:answer"
+        let quiet = status.root && (field(item, "provider") == "web-search" ||
+            (group == "MATCHES" && !title.lower().contains(status.needle.lower()) &&
+                !field(item, "alias").lower().contains(status.needle.lower())))
         w.panel.lines.push(ResultLine {
-            title: ui.tokens.fit(title, (available / (p.body * 0.66)).to_u64(), .Right)
-            detail: ui.tokens.fit(detail, (std.num.min(202.0, width / 3.0) / (p.small * 0.66)).to_u64(), .Right)
-            icon, selected: pos == index
+            title: ui.tokens.fit(title, (available / (p.body * (if answer { 0.98 } else { 0.66 }))).to_u64(), .Right)
+            detail: ui.tokens.fit(detail, (detail_size / (p.small * 0.66)).to_u64(), .Right)
+            icon, selected: pos == index, heading, quiet, answer, detail_size
         })
     }
     w.panel.row_height = row
     w.panel.prompt.clear()
     w.panel.offset = 0
-    let content = 0.0
     if !status.confirmation.is_empty() {
         let at: u64 = 0
         let columns = ((width - 48.0) / (p.body * 0.68)).to_u64()
@@ -194,8 +227,19 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         w.panel.row_height = p.body + 10.0
         w.panel.visible_lines = std.num.clamp(((w.limit - fixed - 24.0) / w.panel.row_height).to_u64(), 1, 15)
         content = std.num.min(w.panel.prompt.len(), w.panel.visible_lines).to_f32() * w.panel.row_height + 24.0
-    } else if !w.panel.lines.is_empty() { content = w.panel.lines.len().to_f32() * row + 12.0 }
-    else if status.show_empty { content = 138.0 }
+    } else if w.panel.lines.is_empty() && status.show_empty { content = 138.0 }
+    w.panel.preview_lines.clear()
+    w.panel.detail_offset = 0
+    if detail_width > 0.0 {
+        content = std.num.max(content, std.num.min(w.limit - fixed, row * 7.0 + 12.0))
+        let columns = std.num.max(4.0, (detail_width - 34.0) / (p.small * 0.66)).to_u64()
+        w.panel.detail_count = std.num.max(1.0, (content - 50.0) / (p.small + 7.0)).to_u64()
+        let at: u64 = 0
+        while at <= status.preview.len() {
+            let part = ui.tokens.next_wrapped_line(status.preview, columns, mut at)
+            w.panel.preview_lines.push(status.preview[part.start..part.end].clone())
+        }
+    }
     let height = (fixed + content).to_u32()
     if height != w.height || w.refocus {
         w.height = height
@@ -212,5 +256,13 @@ pub fn Window.scroll_prompt(mut w: Window, key: u64) {
     let last = std.num.max(page, w.panel.prompt.len()) - page
     if key == 65362 || key == 65365 { w.panel.offset -= std.num.min(w.panel.offset, step) }
     if key == 65364 || key == 65366 { w.panel.offset = std.num.min(last, w.panel.offset + step) }
+    w.scene.invalidate()
+}
+
+pub fn Window.scroll_detail(mut w: Window, up: bool) {
+    let step = std.num.max(2u64, w.panel.detail_count) - 1
+    let last = std.num.max(w.panel.preview_lines.len(), w.panel.detail_count) - w.panel.detail_count
+    if up { w.panel.detail_offset -= std.num.min(w.panel.detail_offset, step) }
+    else { w.panel.detail_offset = std.num.min(last, w.panel.detail_offset + step) }
     w.scene.invalidate()
 }

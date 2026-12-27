@@ -1,0 +1,97 @@
+namespace xcast.ui
+
+priv fn group_name(item: std.json.Value, mode: str) -> str {
+    if mode == "settings" { return std.text.upper(field(item, "category")) }
+    if mode != "root" { return "" }
+    match field(item, "resultGroup") {
+        "favorites" => "FAVORITES"
+        "suggestions" => "RECENTLY USED"
+        "apps" => "APPLICATIONS"
+        "commands" => "COMMANDS"
+        "fallback-commands" => "WEB SEARCH"
+        "answers:history" => "HISTORY"
+        "answers" => "CALCULATOR"
+        _ => "MATCHES"
+    }
+}
+
+priv fn detail_text(item: std.json.Value, status: Status, width: f32) -> str {
+    let key = field(item, "shortcut")
+    if !key.is_empty() { return key }
+    let alias = field(item, "alias")
+    let windows = field(item, "windowLabel")
+    if !windows.is_empty() { return if alias.is_empty() { windows } else { "$alias  ·  $windows" } }
+    if !alias.is_empty() { return "Alias  $alias" }
+    if status.root && width < 500.0 { return "" }
+    let subtitle = field(item, "subtitle")
+    if !subtitle.is_empty() { return subtitle.replace("\n", " ") }
+    if field(item, "resultGroup") == "apps" { return "" }
+    field(item, "typeLabel")
+}
+
+// Offsets are into the original UTF-8 title. A case mapping can expand or
+// contract, so verify both boundaries before slicing the displayed text.
+priv fn highlight(title: str, query: str) -> (u64, u64) {
+    if query.is_empty() { return (0, 0) }
+    let needle = query.lower()
+    let lower = title.lower()
+    let start = lower.find(needle) ?? return (0, 0)
+    let end = start + needle.len()
+    if end > title.len() || !title.is_char_boundary(start) || !title.is_char_boundary(end) ||
+        title[start..end].lower() != needle { return (0, 0) }
+    (start, end)
+}
+
+priv fn draw_title(mut v: ui.View<Message>, line: ResultLine, p: Palette, needle: str) {
+    let size = if line.answer { p.body * 1.45 } else { p.body }
+    let face = body_face(line.title)
+    let (start, end) = highlight(line.title, needle)
+    let ink = if line.quiet && !line.selected { p.fg.with_alpha(0.73) } else { p.fg }
+    let normal = v.style(typeface(ink, size, face))
+    if start == end {
+        v.text_box("name", line.title, .Fill, .Fixed { pt: size + 6.0 }, normal)
+        return
+    }
+    v.row("name", ui.Box { w: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if start > 0 { v.text("before", line.title[0..start], normal) }
+        v.text("match", line.title[start..end], v.style(typeface(p.accent.mix_srgb(p.fg, 0.28), size, face)))
+        if end < line.title.len() { v.text("after", line.title[end..], normal) }
+    }
+}
+
+priv fn group_label(mut v: ui.View<Message>, i: u64, p: Palette, label: str) {
+    v.row_ix(100 + i, ui.Box { h: .Fixed { pt: 26.0 }, gap: 12.0, align: .Center,
+        pad: ui.Insets { left: 20.0, right: 20.0 } }) { mut v =>
+        v.text("group", label, v.style(typeface(p.fg.with_alpha(0.65), p.small, 17)))
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(fill(p.edge)) })
+    }
+}
+
+priv fn draw_preview(mut v: ui.View<Message>, s: Panel) {
+    let p = s.colors
+    v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(fill(p.edge)) })
+    v.col("details", ui.Box { w: .Fixed { pt: s.detail_width }, h: .Fill,
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let stop = std.num.min(s.preview_lines.len(), s.detail_offset + s.detail_count)
+        let label = if s.status.preview_label.is_empty() { "PREVIEW" } else { std.text.upper(s.status.preview_label) }
+        v.row("caption", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+            v.text_box("type", label, .Fill, .Hug, v.style(typeface(p.accent, p.small, 17)))
+            if s.preview_lines.len() > s.detail_count {
+                v.text("count", "$stop / ${s.preview_lines.len()}", v.style(typeface(p.fg.with_alpha(0.76), p.small, 16)))
+            }
+        }
+        for i in s.detail_offset..stop {
+            let t = s.preview_lines[i]
+            v.row_ix(i, ui.Box { h: .Fixed { pt: p.small + 7.0 }, align: .Center }) { mut v =>
+                v.text("text", t, v.style(typeface(p.fg, p.small, body_face(t))))
+            }
+        }
+    }
+}
+
+test "highlight bounds are safe after Unicode case mapping" {
+    assert highlight("WezTerm", "TERM") == (3, 7)
+    assert highlight("台灣", "灣") == (3, 6)
+    assert highlight("İi", "i") == (0, 0)
+    assert highlight("term", "") == (0, 0)
+}
