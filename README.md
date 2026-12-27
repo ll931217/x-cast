@@ -8,7 +8,7 @@ launches and the queries that led to them.
 
 [![x-cast demo showing app search, favorites, calculations and converted Raycast and Vicinae commands](docs/ad/preview.webp)](https://raw.githubusercontent.com/ll931217/x-cast/main/docs/ad/x-cast.mp4)
 
-[Watch the 26-second demo with sound](https://raw.githubusercontent.com/ll931217/x-cast/main/docs/ad/x-cast.mp4)
+[Download the 26-second demo with sound (MP4)](https://raw.githubusercontent.com/ll931217/x-cast/main/docs/ad/x-cast.mp4)
 · 1080p at 60 fps · [Bloodshot source](docs/ad/xcast_spot.blood)
 
 ## Install from GitHub
