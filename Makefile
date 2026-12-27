@@ -54,12 +54,10 @@ deps: $(PACKAGES) $(CC_WRAPPER)
 
 check lint: $(PACKAGES)
 	blood $@ src
-	cd sdk/vicinae && blood $@
 
 test: deps
 	BLOOD_CC="$(abspath $(CC_WRAPPER))" blood test src
 	blood test pkg/svg
-	cd sdk/vicinae && blood test
 
 integration: build $(ICD)
 	cd integration && VK_DRIVER_FILES="$(abspath $(ICD))" blood run

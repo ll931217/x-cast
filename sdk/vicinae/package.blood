@@ -1,6 +1,0 @@
-Package {
-    name: "vicinae_bridge"
-    src: "src"
-    entry: "vicinae_bridge.main"
-    deps: [Dep { name: "xcast_sdk" }]
-}
