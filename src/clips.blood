@@ -216,3 +216,16 @@ pub fn perform(mut h: History, candidate: std.json.Value, action: str, confirmed
     }
     result
 }
+
+pub struct Detail { stamp: std.time.Timestamp, content: str }
+
+pub fn preview_entry(h: History, candidate: std.json.Value) -> Option<Detail> {
+    if !h.active { return .None }
+    let id = local_id(candidate)
+    for row in h.rows {
+        if row.id == id {
+            return .Some(Detail { stamp: std.time.Timestamp { ns: (row.time * 1000000000.0).to_i64() }, content: row.text.clone() })
+        }
+    }
+    .None
+}

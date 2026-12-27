@@ -1,6 +1,6 @@
 namespace xcast
 
-priv fn paint(mut app: Launcher) needs { std.sys.Fs, xcast.ui.Desktop, ui.WindowHost } {
+priv fn paint(mut app: Launcher) needs { std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     let n = app.results.len()
     let count = if n == 0 { "" } else { "${app.selected + 1} / $n" }
     let root = app.mode == "root"
@@ -13,11 +13,10 @@ priv fn paint(mut app: Launcher) needs { std.sys.Fs, xcast.ui.Desktop, ui.Window
         else if app.mode == "editor" { text(app.target.item, "description") }
         else if app.mode == "settings" && app.selected < n {
             let row = app.results[app.selected]
-            "${text(row, "category")} · ${text(row, "description")}"
+            "$count  ·  ${text(row, "category")}"
         }
         else if app.mode == "power" { "Power menu  ·  Esc to close" }
         else if app.mode == "power-confirm" { "Power menu  ·  Esc to cancel" }
-        else if root && !app.filter.is_empty() { "$count  ${app.filter}" }
         else { count }
     if app.mode == "help" { message = "Keyboard shortcuts  ·  Esc to return" }
     let free_text = app.mode == "editor" || app.mode == "alias" || (app.mode == "arguments" && text(argument(app), "type") != "dropdown")
@@ -27,6 +26,7 @@ priv fn paint(mut app: Launcher) needs { std.sys.Fs, xcast.ui.Desktop, ui.Window
         read_only: app.mode == "confirmation" || app.mode == "power-confirm"
         notice: app.notice.clone(), vim: text(app.state.general, "navigationBindings") == "vim-motions"
     }
+    describe_view(app, mut status)
     preview_preference(mut app)
     app.window.render(app.results, app.selected, status)
 }

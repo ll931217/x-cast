@@ -195,3 +195,17 @@ test "i3 orders both kinds of window by focus and rejects moved or replaced clie
     assert text(checked_target("window-2", data, true, []), "command").is_empty()
     assert text(checked_target("workspace-dev", field(found[2], "data"), true, found), "command").is_empty()
 }
+
+pub fn file_preview(row: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let path = text(field(row, "data"), "path")
+    if text(row, "id") != "file-search:$path" || !safe_path(path, .File) { return "File unavailable · reload the index" }
+    let stat = std.sys.Fs.stat(path) ?? return "File unavailable"
+    let stamp = if (try std.time.local(stat.modified)) is .Ok(t) { std.time.format_civil(t, "%F  %H:%M") }
+        else { std.time.format_rfc3339(stat.modified) }
+    let info = "$path\n${stat.len} bytes\nModified  $stamp"
+    if stat.len > 65536 { return "$info\n\nPreview limited to 64 KiB" }
+    let bytes = std.sys.Fs.read_regular_bounded(path, 65536) ?? return "$info\n\nCould not read file"
+    let content = bytes.to_str() ?? return "$info\n\nBinary file"
+    if content.contains("\0") { return "$info\n\nBinary file" }
+    "$info\n\n$content"
+}

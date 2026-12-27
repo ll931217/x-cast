@@ -11,4 +11,13 @@ pub struct Status {
     show_empty: bool
     notice: Notice
     vim: bool
+    mode: str = ""
+    context: str = ""
+    scope: str = ""
+    needle: str = ""
+    preview: str = ""
+    preview_label: str = ""
+    empty_hint: str = ""
+    description: str = ""
+    can_undo: bool = false
 }

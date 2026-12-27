@@ -1,0 +1,147 @@
+namespace xcast
+
+priv fn describe_view(app: Launcher, mut status: xcast.ui.Status) needs { std.sys.Fs, std.sys.Clock } {
+    status.mode = app.mode.clone()
+    status.can_undo = app.mode == "commands" && !app.undo.before.is_null()
+    status.context = match app.mode {
+        "actions" | "arguments" | "alias" | "confirmation" => text(app.target.item, "title")
+        "commands" | "editor" => "Settings"
+        "power-confirm" => "Power"
+        _ => ""
+    }
+    status.needle = app.input.trim()
+    if app.mode == "settings" && app.selected < app.results.len() {
+        status.description = text(app.results[app.selected], "description")
+    }
+    if status.root {
+        let scope = scoped_search(app, app.query, app.filter)
+        status.scope = scope.filter.clone()
+        status.needle = scope.query.trim()
+        status.can_undo = !app.undo.before.is_null()
+        if !scope.filter.is_empty() {
+            status.show_empty = true
+            status.empty_hint = match scope.filter {
+                "File" => "Check your file search folders or clear the filter."
+                "Window" => "Try a window title or check your i3 session."
+                "Calculator" => "Try a calculation like 20% of 145."
+                "Web" => "Type a query for your configured search engines."
+                _ => "Try a different search or press Ctrl+G to search everywhere."
+            }
+        }
+    }
+    if !app.preview { return }
+    let entering = app.mode == "arguments" && text(argument(app), "type") != "password"
+    if !status.root && !entering { return }
+    let row = if entering { app.target.item.clone() } else { app.results.get_cloned(app.selected) ?? return }
+    let provider = text(row, "provider")
+    if entering && provider != "quicklinks" && provider != "snippets" { return }
+    let args = app.target.args.clone()
+    if entering { args.push(app.input.clone()) }
+    status.preview_label = text(row, "typeLabel")
+    status.preview = preview_text(app, row, args)
+}
+
+priv fn local_stamp(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let local = std.time.local(t) ?? return std.time.format_rfc3339(t)
+    std.time.format_civil(local, "%F  %H:%M")
+}
+
+// Use the same parser as activation, but never request the clipboard,
+// generate a UUID, run a plugin or open a target while browsing.
+priv fn template_preview(row: std.json.Value, args: Vec<str>, snippet: bool) -> str needs { std.sys.Clock } {
+    let data = field(row, "data")
+    let input = std.json.object()
+    input.push("op", .Str("expand"))
+    input.push("data", data)
+    input.push("values", json(std.json.encode(args)))
+    if snippet {
+        let tokens = std.json.object()
+        let now = std.sys.Clock.wall()
+        let local = std.time.local(now) ?? std.time.utc(now)
+        tokens.push("date", .Str(std.time.format_civil(local, "%F")))
+        tokens.push("time", .Str(std.time.format_civil(local, "%T")))
+        tokens.push("datetime", .Str(std.time.format_civil(local, "%FT%T")))
+        tokens.push("clipboard", .Str("[clipboard]"))
+        tokens.push("uuid", .Str("[new UUID]"))
+        input.push("tokens", tokens.finish())
+    }
+    let request = input.finish().encode()
+    let reply = if snippet { xcast.snippets.request(request) } else { xcast.quicklinks.request(request) }
+    json(reply).as_str() ?? text(data, if snippet { "text" } else { "url" })
+}
+
+priv fn number_preview(value: str) -> str {
+    let x = std.num.parse_u64_radix(value, 10) ?? return value.clone()
+    let hex = ""
+    std.text.push_hex_u64(mut hex, x, 0)
+    let binary = ""
+    let remaining = x
+    loop {
+        binary = if remaining % 2 == 0 { "0$binary" } else { "1$binary" }
+        remaining /= 2
+        if remaining == 0 { break }
+    }
+    "$value\nHex   0x$hex\nBin   $binary"
+}
+
+priv fn preview_text(app: Launcher, row: std.json.Value, args: Vec<str>) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let provider = text(row, "provider")
+    let title = text(row, "title")
+    let subtitle = text(row, "subtitle")
+    let lines: Vec<str> = []
+    match provider {
+        "file-search" => return xcast.catalog.file_preview(row)
+        "clipboard-history" => {
+            if xcast.clips.preview_entry(app.clips, row) is .Some(entry) {
+                return "Copied  ${local_stamp(entry.stamp)}\n\n${entry.content}"
+            }
+            return title
+        }
+        "quicklinks" | "snippets" => return template_preview(row, args, provider == "snippets")
+        "calculator" => {
+            lines.push(subtitle)
+            lines.push(number_preview(title))
+            for other in app.results {
+                if text(other, "typeLabel") == "History" && text(other, "id") != text(row, "id") {
+                    if lines.len() == 2 { lines.push("\nRECENT") }
+                    lines.push("${text(other, "subtitle")} ${text(other, "title")}")
+                }
+            }
+        }
+        "web-search" => {
+            let request = put(put(json(r#"{"op":"webPerform","action":"open"}"#), "url", field(row, "url")), "query", .Str(scoped_search(app, app.query, app.filter).query))
+            return text(json(xcast.builtins.request(request.encode())), "url")
+        }
+        _ => {
+            lines.push(title)
+            if !subtitle.is_empty() { lines.push(subtitle.clone()) }
+            let description = text(row, "description")
+            if !description.is_empty() && description != subtitle { lines.push(description) }
+            let alias = text(row, "alias")
+            if !alias.is_empty() { lines.push("Alias   $alias") }
+            let hotkey = text(field(app.state.config, "hotkeys"), text(row, "id"))
+            if !hotkey.is_empty() { lines.push("Shortcut   $hotkey") }
+            for win in rows(field(row, "windows")) {
+                lines.push("\n${text(win, "subtitle")}\n${text(win, "title")}")
+            }
+            lines.push("\nACTIONS")
+            for option in menu(row) { lines.push(text(option, "title")) }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+test "calculator preview converts positive integers without rounding" {
+    assert number_preview("29") == "29\nHex   0x1d\nBin   11101"
+    assert number_preview("0") == "0\nHex   0x0\nBin   0"
+    assert number_preview("1.5") == "1.5"
+}
+
+test "preview resolves arguments without reading clipboard" {
+    provide { std.sys.Host } {
+        let link = json(r#"{"data":{"url":"https://example.org/?q={query}"}}"#)
+        assert template_preview(link, ["a b"], false) == "https://example.org/?q=a%20b"
+        let snippet = json(r#"{"data":{"text":"Hello {argument name=who} {clipboard}"}}"#)
+        assert template_preview(snippet, ["there"], true) == "Hello there [clipboard]"
+    }
+}
