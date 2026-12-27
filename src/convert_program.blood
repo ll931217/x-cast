@@ -55,6 +55,7 @@ pub fn main() -> u8 {
 priv fn program(fragments: Vec<Fragment>) -> str fails { Rejected } {
     let rows: Vec<str> = []
     let panel = false
+    let dms = false
     let codec = false
     let handlers = ""
     let bytes = 0u64
@@ -67,6 +68,7 @@ priv fn program(fragments: Vec<Fragment>) -> str fails { Rejected } {
         handlers.push(fragment.handlers)
         if handlers.len() > 1024 * 1024 { fail Rejected { message: "generated handlers exceed 1 MiB" } }
         panel = panel || fragment.panel
+        dms = dms || fragment.dms
         codec = codec || fragment.codec
     }
     // One readable JSON row per command. Escape hash signs in JSON so
@@ -74,6 +76,7 @@ priv fn program(fragments: Vec<Fragment>) -> str fails { Rejected } {
     let data = std.text.join(rows, ",\n    ").replace("#", "\\u0023")
     let out = "namespace converted\n\npriv const CATALOG: str = r#\"[\n    $data\n]\"#\n"
     if panel { out.push(SETTINGS) }
+    if dms { out.push(DMS) }
     if codec { out.push(COMPONENT) }
     out.push(DISPATCH)
     out.push(handlers)

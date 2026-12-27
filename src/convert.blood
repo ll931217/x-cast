@@ -27,6 +27,12 @@ priv fn port_command(dir: str, manifest: std.json.Value, spec: Spec) -> Fragment
     if path.is_empty() { fail Rejected { message: "missing src/${spec.name}.{ts,tsx,js,jsx}" } }
     let source = read_source(path, 512 * 1024)?
     let api = extension_api(manifest, source)?
+    if api == "@vicinae/api" && property(manifest, "name") == "dms-integration" &&
+        spec.mode == "no-view" && spec.args.is_empty() && path.ends_with(".ts") &&
+        (spec.name == "dsettings" || spec.name == "dnotepad" || spec.name.starts_with("settings-")) {
+        let effect = dms_effect(dir, spec.name, source)?
+        return emit(Entry { spec: spec.clone(), port: Port { items: [Item { actions: [effect] }] } })?
+    }
     let first = if api.is_empty() { "@raycast/api" } else { api }
     let port = if spec.mode == "view" { view(source, first, spec.args) } else { script(source, first, spec.args) }
     if api.is_empty() && !port.reason.is_empty() {
@@ -57,6 +63,7 @@ priv fn analyze(dir: str) -> Plan needs { std.sys.Fs } fails { Rejected } {
     let fragments: Vec<Fragment> = []
     let ids = Set.new<str>()
     let panels = false
+    let dms = false
     let budget = 2 * 1024 * 1024u64
     for i in 0..commands.len() {
         let row = commands.at(i) ?? .Null
@@ -80,12 +87,14 @@ priv fn analyze(dir: str) -> Plan needs { std.sys.Fs } fails { Rejected } {
                 budget -= size
                 plan.report.push("OK   ${std.text.join(fragment.ids, ", ")}\n")
                 panels = panels || fragment.panel
+                dms = dms || fragment.dms
                 fragments.push(fragment)
             }
         }
     }
     plan.count = ids.len()
     if panels { plan.report.push("Requires gnome-control-center on PATH\n") }
+    if dms { plan.report.push("Requires dms on PATH and a running Dux Shell session\n") }
     let native_label = if plan.count == 1 { "command" } else { "commands" }
     let skipped_label = if plan.skipped == 1 { "command" } else { "commands" }
     plan.report.push("${plan.count} native $native_label, ${plan.skipped} source $skipped_label skipped\n")

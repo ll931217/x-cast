@@ -5,6 +5,7 @@ priv struct Fragment {
     commands: Vec<str> = []
     handlers: str = ""
     panel: bool = false
+    dms: bool = false
     codec: bool = false
 }
 
@@ -56,6 +57,13 @@ priv fn check_destination(parts: Vec<Part>) fails { Rejected } {
 }
 
 priv fn action_body(effect: Effect, args: Vec<str>, mut fragment: Fragment) -> str fails { Rejected } {
+    if !effect.dms.is_empty() {
+        if !args.is_empty() || !effect.panel.is_empty() || !effect.url.is_empty() || !effect.copy.is_empty() || !effect.hud.is_empty() {
+            fail Rejected { message: "DMS commands must be standalone" }
+        }
+        fragment.dms = true
+        return "run_dms(${std.json.encode(dms_args(effect.dms)?)})"
+    }
     if !effect.panel.is_empty() {
         let panels: Vec<str> = ["applications", "background", "bluetooth", "color", "display", "keyboard", "mouse",
             "multitasking", "network", "notifications", "online-accounts", "power", "printers", "privacy",

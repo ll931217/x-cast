@@ -1,0 +1,77 @@
+namespace xcast.convert
+
+// Reviewed entrypoints at vicinaehq/extensions c27cc657. Pin the complete
+// helpers, including error handling. A matching import name alone is unsafe.
+priv const DMS_SETTINGS: str = "98e454779762240991d8b101b13ea7718de960be9df30169d554276f0ef1af1b"
+priv const DMS_NOTEPAD: str = "39bc044e11158762eeb0ee259e3efc37bdf1801a5490a968b0c9ad509b356972"
+
+priv fn dms_args(operation: str) -> Vec<str> fails { Rejected } {
+    if operation == "dnotepad" { return ["ipc", "notepad", "toggle"] }
+    if operation == "dsettings" { return ["ipc", "call", "settings", "focusOrToggle"] }
+    let panels: Vec<str> = ["about", "applications", "dank_dash", "dankbar_widgets", "dankbar",
+        "date_time_region", "desktop_widgets", "displays", "dock", "input", "launcher", "network",
+        "notifications", "osd", "personalization", "plugins", "power_battery", "security_accounts",
+        "sound_media", "system", "theme_surfaces", "typography", "user_accounts", "wellbeing"]
+    if !panels.contains(operation) { fail Rejected { message: "unknown DMS settings panel" } }
+    ["ipc", "call", "settings", "openWith", operation.clone()]
+}
+
+priv fn dms_category(name: str, source: str) -> str fails { Rejected } {
+    let bad = Rejected { message: "expected a fixed DMS settings binding" }
+    let suffix = std.text.strip_prefix(name, "settings-") ?? fail bad
+    let panel = suffix.replace("-", "_")
+    if panel == "dnotepad" || panel == "dsettings" { fail bad }
+    let _ = dms_args(panel)?
+    let wrapper = "import { openSettings } from \"./dsettings\";\n\nexport default openSettings.bind(null, \"$panel\");"
+    if source.trim() != wrapper { fail bad }
+    panel
+}
+
+priv fn dms_effect(dir: str, name: str, source: str) -> Effect needs { std.sys.Fs } fails { Rejected } {
+    let operation = name.clone()
+    let helper = source.clone()
+    if name.starts_with("settings-") {
+        operation = dms_category(name, source)?
+        for suffix in ["js", "jsx", "tsx"] {
+            if std.sys.Fs.exists("$dir/src/dsettings.$suffix") ?? true {
+                fail Rejected { message: "ambiguous DMS settings helper" }
+            }
+        }
+        helper = read_source("$dir/src/dsettings.ts", 16384)?
+    }
+    let note = name == "dnotepad"
+    let expected = if note { DMS_NOTEPAD } else { DMS_SETTINGS }
+    if std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(helper))) != expected {
+        fail Rejected { message: "unrecognized DMS helper revision" }
+    }
+    Effect { title: if note { "Toggle Notepad" } else { "Open Settings" }, dms: operation }
+}
+
+priv const DMS: str = r##"
+priv fn run_dms(move args: Vec<str>) -> xcast_sdk.Outcome needs { std.sys.Process } {
+    let failure = xcast_sdk.Outcome { error: "DMS command failed. Check that Dux Shell is running.", visit: false, close: false }
+    let cmd = std.sys.command("dms")
+    cmd.args = move args
+    cmd.timeout_ns = 2_000_000_000
+    let result = std.sys.Process.run_status(cmd) ?? return failure
+    let message = result.stdout.lower()
+    if result.status != .Code(0) || message.contains("failed") || message.contains("error") { return failure }
+    xcast_sdk.Outcome {}
+}
+"##
+
+test "DMS bindings accept only the literal panel matching the command" {
+    let source = "import { openSettings } from \"./dsettings\";\n\nexport default openSettings.bind(null, \"power_battery\");"
+    let panel = dms_category("settings-power-battery", source)?
+    assert dms_args(panel)? == ["ipc", "call", "settings", "openWith", "power_battery"]
+    assert dms_args("dsettings")? == ["ipc", "call", "settings", "focusOrToggle"]
+    assert dms_args("dnotepad")? == ["ipc", "notepad", "toggle"]
+    assert (try dms_args("--help")).is_err()
+    assert (try dms_category("settings-input", source)).is_err()
+    assert (try dms_category("settings-power-battery", "$source extra()")).is_err()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ext/src")?
+        std.sys.write_text("/ext/src/dsettings.ts", "export function openSettings() { extra() }")?
+        assert (try dms_effect("/ext", "settings-power-battery", source)).is_err()
+    }
+}

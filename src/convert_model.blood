@@ -14,6 +14,7 @@ pub struct Effect {
     url: Vec<Part> = []
     hud: Vec<Part> = []
     panel: str = ""
+    dms: str = ""
 }
 
 pub struct Item {
