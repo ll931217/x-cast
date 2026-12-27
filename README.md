@@ -118,8 +118,9 @@ curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | b
 ```
 
 x-cast converts [selected Raycast and Vicinae commands](docs/plugins.md#what-converts)
-into native plugins. The demo shows Raycast’s Lichess and Vicinae’s GNOME
-Settings. GNOME Settings requires `gnome-control-center` to open its panels.
+into native Blood plugins. They run without Node, Raycast or Vicinae.
+The demo shows Raycast’s Lichess and Vicinae’s GNOME Settings.
+GNOME Settings requires `gnome-control-center` to open its panels.
 
 Give x-cast the [GitHub folder URL](docs/plugins.md#install-from-github).
 For example, install Lichess and search for **Play Game**.
@@ -137,8 +138,9 @@ Stop the previous host before starting the new binary. Existing settings and
 history stay in the XDG directories. Python and React/Node plugins are no
 longer loaded. For Raycast or Vicinae source, check which commands can be
 [converted to Blood](docs/plugins.md#convert-a-raycast-or-vicinae-extension).
-The converter supports simple no-view commands and static lists. Dynamic
-React views and custom backend logic need a manual port.
+The converter supports simple no-view commands and static lists, including
+lists built with `.map()` over literal data. Interactive React views and
+custom backend logic need a manual port.
 
 ```sh
 bin/x-cast plugin convert ./my-extension --check

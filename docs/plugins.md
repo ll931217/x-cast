@@ -116,13 +116,30 @@ bin/x-cast run native-lichess:index
   become keywords. It drops custom icons and layout. A literal item ID or key
   becomes a command suffix. Otherwise positions determine IDs, so review
   favorites and hotkeys after reordering items.
+- **Mapped lists** can use a single `const` array of strings or flat records
+  with string values. Declare it before the default export or inside the
+  command function. A one-parameter `.map()` callback must return a single
+  `List.Item` directly. Use the parameter or a field like `row.title` in
+  titles, keys, subtitles, keyword arrays and actions. The converter expands
+  up to 256 items at build time. It rejects the whole command if a field
+  is missing or a callback needs to run code.
 - **GNOME Settings** supports the fixed panel launches used by the
   [Vicinae extension](https://github.com/vicinaehq/extensions/tree/c27cc657ec6a16f24c8b202bfbd3d9c600fdf632/extensions/gnome-settings).
-  These commands need `gnome-control-center` at runtime. Arbitrary subprocesses
-  and shell commands are unsupported.
+  These commands need `gnome-control-center` at runtime.
+- **Dux Shell** supports 26 of the 28 commands in the
+  [tested Vicinae revision](https://github.com/vicinaehq/extensions/tree/c27cc657ec6a16f24c8b202bfbd3d9c600fdf632/extensions/dms-integration).
+  Settings, its 24 categories and the notepad toggle require a running Dux
+  Shell session and `dms` on PATH. The converter checks the exact helper
+  source and allows only fixed arguments. Use the pinned revision and
+  `--partial` to skip file search and reindexing.
 
-React state, dynamic list generation, forms, storage, preferences, network
-calls, background schedules and imported helpers need a manual port.
+```sh
+bin/x-cast plugin install https://github.com/vicinaehq/extensions/tree/c27cc657ec6a16f24c8b202bfbd3d9c600fdf632/extensions/dms-integration --partial
+```
+
+Arbitrary subprocesses and shell commands are unsupported. React state,
+runtime data, forms, storage, preferences, network calls, background
+schedules and other imported helpers need a manual port.
 Use the SDK below to add missing actions to the generated package.
 
 ## Write a plugin

@@ -29,6 +29,45 @@ test "static JSX lists preserve sections, titles, keywords, Unicode and ordered 
     }
 }
 
+test "map binds literal properties as data for both extension APIs" {
+    let data = r##"const links = [{id:"docs", title:"A & B", url:"https://example.org/"},
+        {id:"tools", title:"工具", url:"https://example.org/tools"},] as const;"##
+    let body = r##"<List.Section title="Links">{links.map((row) => (
+        <List.Item key={row.id} title={row.title} keywords={[row.id, "web"]} actions={
+            <ActionPanel><Action.OpenInBrowser url={row.url}/>
+            <Action.CopyToClipboard content={row.title}/></ActionPanel>
+        }/>))}</List.Section>"##
+    for api in ["@raycast/api", "@vicinae/api"] {
+        let source = list_source(api, body).replace("export", "$data export")
+        let port = view(source, api, [])
+        assert port.reason == "" && port.items.len() == 2
+        assert port.items[0].key == "docs" && port.items[0].title == "A & B"
+        assert port.items[1].keywords == ["tools", "web", "Links"]
+        assert port.items[1].actions[0].url[0].text == "https://example.org/tools"
+        assert port.items[1].actions[1].copy[0].text == "工具"
+        for bad in [source.replace("title:\"工具\"", "other:'x'"), source.replace("row.id", "row.id()"),
+            source.replace("title:\"工具\"", "title:'x', title:'y'"), source.replace("row", "Action"),
+            source.replace("row.url", "global.url"), source.replace("row.url", "row['url']"),
+            source.replace("row", "Command"), source.replace("links", "ActionPanel"),
+            source.replace("as const", ".filter(check)"), source.replace("row.title", "row.title || run()")] {
+            let rejected = view(bad, api, [])
+            assert rejected.items.is_empty() && !rejected.reason.is_empty()
+        }
+    }
+}
+
+test "string maps support local constants and reject excessive rows" {
+    let api = "@raycast/api"
+    let body = r##"{words.map(word => <List.Item title={word} actions={
+        <ActionPanel><Action.CopyToClipboard content={word}/></ActionPanel>}/>)}"##
+    let source = list_source(api, body).replace("return", "const words = ['one','two']; return")
+    let port = view(source, api, [])
+    assert port.items.len() == 2 && port.items[1].actions[0].copy[0].text == "two"
+    let many = ""
+    for _ in 0..257 { many.push("'x',") }
+    assert !view(source.replace("'one','two'", many), api, []).reason.is_empty()
+}
+
 test "list conversion rejects dynamic or unrecognized behavior with no partial commands" {
     let api = "@raycast/api"
     let item = r##"<List.Item title="First" actions={<ActionPanel><Action.CopyToClipboard content="ok"/></ActionPanel>}/>"##

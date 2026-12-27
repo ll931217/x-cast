@@ -6,6 +6,10 @@ priv struct Jsx {
     source: str
     pos: u64 = 0
     imports: Set<str> = Set.new<str>()
+    function_name: str = ""
+    parameter: str = ""
+    row: Map<str, str> = Map.new<str, str>()
+    budget: u64 = 2_097_152
 }
 
 priv fn Jsx.problem(p: Jsx, reason: str) -> JsxProblem {
@@ -91,7 +95,7 @@ priv fn Jsx.quoted(mut p: Jsx, jsx: bool) -> str fails { JsxProblem } {
 
 priv fn Jsx.literal(mut p: Jsx) -> str fails { JsxProblem } {
     if !p.take("{")? { return p.quoted(true)? }
-    let value = p.quoted(false)?
+    let value = p.value()?
     p.expect("}")?
     value
 }
@@ -101,11 +105,99 @@ priv fn Jsx.keywords(mut p: Jsx) -> Vec<str> fails { JsxProblem } {
     p.expect("[")?
     let values: Vec<str> = []
     while !p.take("]")? {
-        values.push(p.quoted(false)?)
+        values.push(p.value()?)
         if !p.take(",")? { p.expect("]")?; break }
     }
     p.expect("}")?
     values
+}
+
+// Only literal data is bound. Values are never spliced into JSX or parsed as code.
+priv struct Table {
+    name: str = ""
+    rows: Vec<Map<str, str>> = []
+}
+
+priv fn Jsx.table(mut p: Jsx) -> Table fails { JsxProblem } {
+    if !p.take("const")? { return Table {} }
+    let name = p.name()?
+    if name == p.function_name || p.imports.contains(name) { fail p.problem("duplicate list binding") }
+    p.expect("=")?
+    p.expect("[")?
+    let rows: Vec<Map<str, str>> = []
+    while !p.take("]")? {
+        if rows.len() >= 256 { fail p.problem("list exceeds 256 rows") }
+        let row = Map.new<str, str>()
+        if p.take("{")? {
+            while !p.take("}")? {
+                let key = p.name()?
+                if key == "__proto__" || row.contains(key) || row.len() >= 64 {
+                    fail p.problem("invalid or duplicate list field")
+                }
+                p.expect(":")?
+                row.insert(key, p.quoted(false)?)
+                if !p.take(",")? { p.expect("}")?; break }
+            }
+        } else {
+            row.insert("", p.quoted(false)?)
+        }
+        rows.push(move row)
+        if !p.take(",")? { p.expect("]")?; break }
+    }
+    if rows.is_empty() { fail p.problem("empty list data") }
+    if p.take("as")? { p.expect("const")? }
+    let _ = p.take(";")?
+    Table { name, rows }
+}
+
+priv fn Jsx.value(mut p: Jsx) -> str fails { JsxProblem } {
+    p.space()?
+    if p.parameter.is_empty() || p.pos == p.source.len() || !jsx_id(p.source.byte(p.pos)) { return p.quoted(false)? }
+    if p.name()? != p.parameter { fail p.problem("expected the map parameter") }
+    let key = if p.take(".")? { p.name()? } else { "" }
+    let value = p.row.get(key) ?? fail p.problem("missing literal list value")
+    if value.len() > p.budget { fail p.problem("list expansion exceeds 2 MiB") }
+    p.budget -= value.len()
+    value
+}
+
+priv fn Jsx.append_item(mut p: Jsx, section: Option<str>, mut items: Vec<Item>) fails { JsxProblem } {
+    if items.len() >= 256 { fail p.problem("list exceeds 256 items") }
+    let start = p.pos
+    let item = p.item()?
+    let size = p.pos - start
+    if size > p.budget { fail p.problem("list expansion exceeds 2 MiB") }
+    p.budget -= size
+    if section is .Some(label) && !label.is_empty() { item.keywords.push(label.clone()) }
+    items.push(move item)
+}
+
+priv fn Jsx.mapped_items(mut p: Jsx, table: Table, section: Option<str>, mut items: Vec<Item>) fails { JsxProblem } {
+    if table.name.is_empty() || p.name()? != table.name { fail p.problem("expected a literal array") }
+    p.expect(".")?
+    p.expect("map")?
+    p.expect("(")?
+    let parens = p.take("(")?
+    let param = p.name()?
+    if param == table.name || param == p.function_name || p.imports.contains(param) {
+        fail p.problem("map parameter shadows a binding")
+    }
+    if parens { p.expect(")")? }
+    p.expect("=>")?
+    let wrapped = p.take("(")?
+    p.expect("<List.Item")?
+    let start = p.pos
+    p.parameter = param
+    for row in table.rows {
+        p.pos = start
+        p.row = row.clone()
+        p.append_item(section, mut items)?
+    }
+    p.parameter = ""
+    p.row = Map.new<str, str>()
+    if wrapped { p.expect(")")? }
+    p.expect(")")?
+    p.expect("}")?
 }
 
 // Only accept a complete module consisting of API imports and a pure list.
@@ -136,13 +228,20 @@ priv fn Jsx.module(mut p: Jsx, api: str) -> Vec<Item> fails { JsxProblem } {
     for name in ["List", "ActionPanel", "Action"] {
         if !p.imports.contains(name) { fail p.problem("expected $name from $api") }
     }
+    let table = p.table()?
     p.expect("export")?
     p.expect("default")?
     let block = p.take("function")?
     if block {
-        if !p.take("(")? { let _ = p.name()?; p.expect("(")? }
+        if !p.take("(")? {
+            let name = p.name()?
+            if name == table.name || p.imports.contains(name) { fail p.problem("duplicate binding") }
+            p.function_name = name
+            p.expect("(")?
+        }
         p.expect(")")?
         p.expect("{")?
+        if table.name.is_empty() { table = p.table()? }
         p.expect("return")?
         let start = p.pos
         p.space()?
@@ -163,8 +262,9 @@ priv fn Jsx.module(mut p: Jsx, api: str) -> Vec<Item> fails { JsxProblem } {
     let items: Vec<Item> = []
     let section: Option<str> = .None
     loop {
-        if p.take("{")? { p.expect("}")? }
-        else if section.is_some() && p.take("</List.Section>")? { section = .None }
+        if p.take("{")? {
+            if !p.take("}")? { p.mapped_items(table, section, mut items)? }
+        } else if section.is_some() && p.take("</List.Section>")? { section = .None }
         else if section.is_none() && p.take("</List>")? { break }
         else if section.is_none() && p.take("<List.Section")? {
             let label = if p.take("title")? { p.expect("=")?; p.literal()? } else { "" }
@@ -172,9 +272,7 @@ priv fn Jsx.module(mut p: Jsx, api: str) -> Vec<Item> fails { JsxProblem } {
             p.expect(">")?
             section = .Some(label)
         } else if p.take("<List.Item")? {
-            let item = p.item()?
-            if section is .Some(label) && !label.is_empty() { item.keywords.push(label.clone()) }
-            items.push(move item)
+            p.append_item(section, mut items)?
         } else { fail p.problem("expected static List.Item or List.Section") }
     }
     if wrapped { p.expect(")")? }
