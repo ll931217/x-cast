@@ -68,7 +68,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     std.sys.Fs.make_dir_all("$home/config/x-cast")?
     std.sys.Fs.make_dir_all("$home/data/applications")?
-    std.sys.write_text("$home/config/x-cast/config.yaml", "plugins:\n  snippets:\n    entries: [{id: hello, name: Hello, text: 'Hi {clipboard}'}]\n  i3-windows:\n    enabled: false\n")?
+    std.sys.write_text("$home/config/x-cast/config.yaml", "plugins:\n  snippets:\n    entries: [{id: hello, name: Hello, text: 'Hi {clipboard}'}, {id: first, name: Return probe one, text: Alpha}, {id: second, name: Return probe two, text: Beta}]\n  i3-windows:\n    enabled: false\n")?
     std.sys.write_text("$home/data/applications/fixture.desktop",
         "[Desktop Entry]\nType=Application\nName=Xcast Fixture\nExec=/usr/bin/true\n")?
     // Expose the icon theme while keeping the desktop catalog fixture-only.

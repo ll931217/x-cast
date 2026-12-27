@@ -83,6 +83,20 @@ priv fn snapshots(bin: str) needs { std.sys.Process }
     let _ = rpc(bin, "rootSearch.closeSession", "{\"session\":$session}", true)?
 }
 
+// Exercise the same numbered list, preview, and menu transitions used from
+// the keyboard. Check the resulting clipboard value rather than pixel colors.
+priv fn restore_selection(bin: str, pid: u32)
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let scoped = rpc(bin, "rootSearch.search", r#"{"query":";Return probe"}"#, true)?
+    let hits = scoped.at(0)?.get("rows")?
+    if scoped.len() != 1 || hits.len() != 2 { fail Problem { message: "Unexpected scoped results" } }
+    let expected = hits.at(1)?.get("data")?.get("text")?.as_str() ?? fail Problem { message: "Missing second snippet" }
+    let _ = cli(bin, ["search", ";Return probe"])?
+    let _ = run("xdotool", ["search", "--sync", "--onlyvisible", "--all", "--pid", "$pid", "--class", "^x-cast$",
+        "windowfocus", "--sync", "key", "--clearmodifiers", "Down", "ctrl+o", "ctrl+k", "Escape", "ctrl+slash", "Escape", "Return"], 8_000_000_000)?
+    clipboard(expected)?
+}
+
 priv fn checks(bin: str, pid: u32, home: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs }
     fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
     catalog(bin)?
@@ -116,4 +130,5 @@ priv fn checks(bin: str, pid: u32, home: str) needs { std.sys.Process, std.sys.C
     clipboard("copy via IPC")?
     snapshots(bin)?
     clipboard("Hello, world!")?
+    restore_selection(bin, pid)?
 }
