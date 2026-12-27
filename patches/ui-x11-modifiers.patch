@@ -1,0 +1,21 @@
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1187,4 +1187,7 @@
+                 xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kp->state), 0, 0, 0, 0, eff_group);
+                 xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
++                if (xkb_sym == XKB_KEY_Control_L || xkb_sym == XKB_KEY_Control_R) {
++                    ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = MOD_PRIMARY, .t_ns = mono_ns() });
++                }
+                 bool core_override = false;
+                 xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
+@@ -1199,4 +1202,10 @@
+         } else if (type == XCB_KEY_RELEASE) {
+             const xcb_key_release_event_t *kr = (const xcb_key_release_event_t *)ev;
++            if (!s->no_key && s->xkb_st) {
++                xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kr->detail);
++                if (sym == XKB_KEY_Control_L || sym == XKB_KEY_Control_R) {
++                    ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = 0, .t_ns = mono_ns() });
++                }
++            }
+             x11_repeat_record_release(
+                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,

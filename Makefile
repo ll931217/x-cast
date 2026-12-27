@@ -11,7 +11,7 @@ BASE := pkg/.xcast-$(BLOOD_REV)
 SVG_PATCHES := patches/svg-radial.patch patches/svg-clip.patch patches/svg-hsl.patch patches/svg-blend.patch \
                patches/svg-dash.patch
 SVG_SOURCES := $(wildcard extensions/svg/*.blood)
-PACKAGES := $(BASE)-svg
+PACKAGES := $(BASE)-svg $(BASE)-modifiers
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
@@ -79,9 +79,18 @@ $(BASE)-images: $(BASE) | $(NATIVE)/blood.tar.gz
 	bsdtar -xzf $(NATIVE)/blood.tar.gz --strip-components 1 $(addprefix blood-$(BLOOD_REV)/pkg/,image color xml)
 	touch $@
 
+# The pinned X11 host reports chords but omits standalone modifier changes.
+$(BASE)-modifiers: $(BASE) patches/ui-x11-modifiers.patch | $(NATIVE)/blood.tar.gz
+	echo "$(BLOOD_SHA)  $(NATIVE)/blood.tar.gz" | sha256sum -c -
+	@set -eu; stage=$$(mktemp -d $(NATIVE)/ui.XXXXXX); trap 'rm -rf "$$stage"' EXIT; \
+	    bsdtar -xzf $(NATIVE)/blood.tar.gz -C "$$stage" --strip-components 1 blood-$(BLOOD_REV)/pkg/ui/linux/x11_linux.c; \
+	    patch --batch --fuzz=0 -s -p1 -d "$$stage" < patches/ui-x11-modifiers.patch; \
+	    mv "$$stage/pkg/ui/linux/x11_linux.c" pkg/ui/linux/x11_linux.c
+	touch $@
+
 # Always apply local extensions to a pristine SVG tree. Leave the last
 # working package intact if a download, checksum or patch fails.
-$(PACKAGES): $(BASE)-images $(SVG_PATCHES) $(SVG_SOURCES) Makefile | $(NATIVE)/blood.tar.gz
+$(BASE)-svg: $(BASE)-images $(SVG_PATCHES) $(SVG_SOURCES) Makefile | $(NATIVE)/blood.tar.gz
 	echo "$(BLOOD_SHA)  $(NATIVE)/blood.tar.gz" | sha256sum -c -
 	@set -eu; stage=$$(mktemp -d $(NATIVE)/svg.XXXXXX); trap 'rm -rf "$$stage"' EXIT; \
 	    bsdtar -xzf $(NATIVE)/blood.tar.gz -C "$$stage" --strip-components 1 blood-$(BLOOD_REV)/pkg/svg; \
