@@ -28,7 +28,12 @@ for slot in 4 15; do
     ffmpeg -v error -y -i "$ad/launcher.png" -vf "crop=768:621:$x:$y,scale=2304:1863:flags=lanczos" "target/xcast/$slot.png"
 done
 rsvg-convert -w 512 -h 512 "$ad/../../assets/x-cast.svg" -o target/xcast/mark.png
-ffmpeg -v error -y -i "$ad/score.flac" -c:a pcm_s16le target/xcast/score.wav
+# Each tile is the search field and first result from a converted extension.
+ffmpeg -v error -y -i "$ad/plugins.png" -vf 'scale=iw*2:ih*2:flags=lanczos' target/xcast/plugins.png
+# Repeat three bars of the original 120 BPM score, keeping the final hit on the logo.
+ffmpeg -v error -y -i "$ad/score.flac" -filter_complex \
+    '[0:a]asplit[a][b];[a]atrim=end=12.004[start];[b]atrim=start=5.996,asetpts=PTS-STARTPTS[tail];[start][tail]acrossfade=d=0.008' \
+    -c:a pcm_s16le target/xcast/score.wav
 ./scripts/bloodshot verify xcast_spot
 if (( $# == 0 )); then
     set -- --render target/x-cast.mp4 --preset print
