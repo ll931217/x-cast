@@ -16,6 +16,8 @@ priv struct Document {
 pub struct State {
     pub paths: std.json.Value
     pub config: std.json.Value
+    pub yaml_config: std.json.Value
+    shortcuts: Document
     pub options: std.json.Value
     pub theme: std.json.Value
     pub general: std.json.Value
@@ -125,11 +127,13 @@ pub fn load() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let _ = example(text(paths, "configFile"), CONFIG_EXAMPLE)
     let _ = example(text(paths, "themeFile"), THEME_EXAMPLE)
     let config_file = source(text(paths, "configFile")) ?? Source {}
-    let config = mapping(config_file.content) ?? empty()
+    let yaml_config = mapping(config_file.content) ?? empty()
+    let shortcuts = shortcut_document(text(paths, "config"))
+    let config = combine_shortcuts(yaml_config, shortcuts.body)
     let opts = options(config)
     let theme = theme_snapshot(text(paths, "themeFile")) ?? empty()
     State {
-        paths, config, theme: field(theme, "values")
+        paths, config, yaml_config, shortcuts, theme: field(theme, "values")
         general: merge(field(settings.body, "general"), field(opts, "general"))
         options: opts
         commands: field(settings.body, "commands")

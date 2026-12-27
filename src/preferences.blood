@@ -1,0 +1,240 @@
+namespace xcast
+
+priv fn friendly_value(key: str, value: std.json.Value) -> str {
+    if value.is_bool() { return if value == .Bool(true) { "On" } else { "Off" } }
+    if key == "uiZoom" { return "${((value.as_f64() ?? 1.0) * 100.0 + 0.5).to_u64()}%" }
+    if key == "popToRootTimeout" { return if value.as_u64() == .Some(0) { "Immediately" } else { "${value.encode()} seconds" } }
+    match value.as_str() ?? "" {
+        "active-screen" => "Active screen"
+        "mouse-screen" => "Screen under pointer"
+        "primary-screen" => "Primary screen"
+        "pop-back-or-close" => "Back, then close"
+        "close-and-pop-to-root" => "Close and reset"
+        "emacs" => "Emacs"
+        "vim-motions" => "Vim"
+        "expanded" => "Expanded"
+        "compact" => "Compact"
+        "low" => "Low"
+        "medium" => "Medium"
+        "high" => "High"
+        other => other.clone()
+    }
+}
+
+priv fn preference(row: std.json.Value, category: str, detail: str, description: str, locked: bool) -> std.json.Value {
+    let item = put(put(row, "category", .Str(category.clone())), "overridden", .Bool(locked))
+    let help = if locked { "Set in config.yaml · $description" } else { description.clone() }
+    let label = if locked { "$detail · YAML" } else { detail.clone() }
+    put(put(item, "description", .Str(help)), "subtitle", .Str(label))
+}
+
+priv fn preference_match(row: std.json.Value, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let words = ""
+    for key in ["title", "category", "subtitle", "description", "key"] {
+        words.push(" ${text(row, key).lower()}")
+    }
+    for word in std.text.split_whitespace(needle) {
+        if !words.contains(word) { return false }
+    }
+    true
+}
+
+priv fn preference_rows(mut app: Launcher) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let list: Vec<std.json.Value> = []
+    let overrides = field(app.state.options, "general")
+    for item in rows(json(xcast.schema.request(r#"{"op":"generalFields"}"#) ?? "[]")) {
+        let key = text(item, "key")
+        let category = match key {
+            "escapeKeyBehavior" | "navigationBindings" => "Keyboard"
+            "rootSearchSensitivity" => "Search"
+            "uiZoom" => "Appearance"
+            _ => "General"
+        }
+        let help = match key {
+            "windowMode" => "Compact hides results until you type"
+            "showFavoritesInCompactMode" => "Keep pinned results in compact mode"
+            "windowPresentationMode" => "Choose which monitor shows the launcher"
+            "popToRootTimeout" => "How long to remember a hidden search"
+            "escapeKeyBehavior" => "Choose what Esc does in a submenu"
+            "navigationBindings" => "Vim uses Ctrl+J/K and Ctrl+Shift+K for actions"
+            "rootSearchSensitivity" => "Adjust fuzzy matching"
+            _ => "Scale interface text"
+        }
+        let value = friendly_value(key, field(app.state.general, key))
+        list.push(preference(item, category, value, help, overrides.get_view(key).is_some()))
+    }
+    let data = xcast.store.call(mut app.state, "settings.getThemeSettings", .Null, [])
+    let theme = field(data, "data")
+    for preset in rows(field(theme, "presets")) {
+        let item = put(put(preset, "revision", field(theme, "revision")), "preset", .Bool(true))
+        let label = if text(preset, "id") == text(theme, "preset") { "Active theme" } else { "Theme" }
+        list.push(preference(item, "Appearance", label, "Preview theme · Enter applies · Esc cancels", false))
+    }
+    let windows = field(field(app.state.config, "plugins"), "i3-windows")
+    let locked = field(field(app.state.yaml_config, "plugins"), "i3-windows").get_view("focus_running").is_some()
+    let behavior = if flag(windows, "focus_running") { "Focus window" } else { "Launch app" }
+    list.push(preference(json(r#"{"id":"running","title":"Running applications","editor":"focusRunning"}"#),
+        "General", behavior, "Choose the default action for open i3 windows", locked))
+    list.push(preference(json(r#"{"id":"commands","title":"Manage Commands"}"#),
+        "Extensions", "Enable or disable", "Show or hide commands in search", false))
+    for kind in ["quicklinks", "snippets", "hotkeys"] {
+        let name = match kind { "quicklinks" => "Quicklink", "snippets" => "Snippet", _ => "Hotkey" }
+        let category = if kind == "hotkeys" { "Keyboard" } else { "Extensions" }
+        let new = put(put(.Null, "editor", .Str(kind.clone())), "title", .Str("Add $name"))
+        let help = match kind {
+            "quicklinks" => "Name and HTTPS URL · Use {query} for arguments"
+            "snippets" => "Name and text · Supports {date} and {clipboard}"
+            _ => "Command ID and i3 shortcut · Apply with x-cast setup hotkeys"
+        }
+        list.push(preference(new, category, "Create", help, false))
+        if xcast.store.managed(app.state, kind) is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let id = keys.get(i)
+                let label = if kind == "hotkeys" { id.clone() } else { text(values.get(i), "name") }
+                let edit = put(put(new, "record", .Str(id.clone())), "title", .Str("Edit $name · $label"))
+                list.push(preference(edit, category, "Edit", "Clear the value to remove · Esc cancels", false))
+            }
+        }
+    }
+    let ordered: Vec<std.json.Value> = []
+    for group in ["General", "Search", "Keyboard", "Appearance", "Extensions"] {
+        for row in list {
+            if text(row, "category") == group { ordered.push(row.clone()) }
+        }
+    }
+    ordered
+}
+
+// A preview only changes the window palette. The active document and its
+// revision stay untouched until the existing settings service accepts Enter.
+priv fn restore_preference(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
+    if app.mode == "settings" { style(mut app) }
+}
+
+priv fn preview_preference(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
+    if app.mode != "settings" { return }
+    let row = app.results.get_cloned(app.selected) ?? std.json.Value.Null
+    if !flag(row, "preset") { style(mut app); return }
+    let theme = put(app.state.theme, "colors", field(row, "colors"))
+    app.window.style(theme, field(app.state.general, "uiZoom").as_f64() ?? 1.0)
+}
+
+priv fn editor_action(app: Launcher) -> str {
+    if app.target.action == "delete" { return "Remove" }
+    if app.target.action == "name" { return "Next" }
+    if app.input.is_empty() && !text(app.target.item, "record").is_empty() { return "Remove…" }
+    "Save"
+}
+
+priv fn editor_value(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+    let kind = text(app.target.item, "editor")
+    let id = text(app.target.item, "record")
+    let record = field(xcast.store.managed(app.state, kind), id)
+    let key = match kind { "quicklinks" => "url", "snippets" => "text", _ => "key" }
+    let value = if kind == "hotkeys" { record.as_str() ?? "" } else { text(record, key) }
+    let hint = match kind { "quicklinks" => "https://example.org/{query}", "snippets" => "Snippet text", _ => "i3 binding, e.g. Mod4+Shift+b" }
+    app.target.action = key
+    panel(mut app, "editor", value, hint)
+}
+
+priv fn begin_editor(mut app: Launcher, row: std.json.Value) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+    if flag(row, "overridden") { fail Problem { message: "Edit this setting in config.yaml, then reload" } }
+    let kind = text(row, "editor")
+    if kind.is_empty() { return false }
+    if kind == "focusRunning" {
+        let windows = field(field(app.state.config, "plugins"), "i3-windows")
+        let focus = !flag(windows, "focus_running")
+        let error = xcast.store.edit_shortcut(mut app.state, kind, "", .Bool(focus))
+        if !error.is_empty() { fail Problem { message: error } }
+        for i in 0..app.items.len() {
+            if field(app.items[i], "windows").len() > 0 {
+                app.items[i] = put(app.items[i], "focusRunning", .Bool(focus))
+            }
+        }
+        let index = app.selected
+        update(mut app)
+        if index < app.results.len() { app.selected = index; paint(mut app) }
+        return true
+    }
+    let id = text(row, "record")
+    let record = field(xcast.store.managed(app.state, kind), id)
+    app.target = Target { item: row.clone(), action: "name" }
+    if kind == "hotkeys" && !id.is_empty() {
+        app.target.args.push(id)
+        editor_value(mut app)
+    } else {
+        let hint = match kind { "quicklinks" => "Quicklink name", "snippets" => "Snippet name", _ => "Command ID, e.g. app:firefox" }
+        panel(mut app, "editor", text(record, "name"), hint)
+    }
+    true
+}
+
+priv fn refresh_templates(mut app: Launcher) {
+    let i = app.items.len()
+    while i > 0 {
+        i -= 1
+        let provider = text(app.items[i], "provider")
+        if provider == "quicklinks" || provider == "snippets" || provider == "clipboard-history" {
+            let _ = app.items.try_remove(i)
+        }
+    }
+    xcast.catalog.append_templates(mut app.items, app.state.config)
+    app.keys = xcast.ranker.prepare(app.items)
+    sync_clips(mut app)
+    app.sessions.clear()
+}
+
+priv fn submit_editor(mut app: Launcher) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+    let kind = text(app.target.item, "editor")
+    let id = text(app.target.item, "record")
+    let step = app.target.action.clone()
+    if step == "name" {
+        let name = app.input.trim()
+        if name.is_empty() { fail Problem { message: "A name or command ID is required" } }
+        if kind == "hotkeys" {
+            let known = for row in app.items {
+                if text(row, "id") == name { break true }
+            } else { false }
+            if !known { fail Problem { message: "Unknown command ID" } }
+            if xcast.store.managed(app.state, kind).get_view(name).is_some() {
+                fail Problem { message: "Already bound · Search Settings for Edit Hotkey" }
+            }
+        }
+        app.target.args.push(name)
+        editor_value(mut app)
+        return
+    }
+    if step == "delete" {
+        if app.input != "DELETE" { fail Problem { message: "Type DELETE to confirm or press Esc" } }
+    } else if app.input.is_empty() && !id.is_empty() {
+        app.target.action = "delete"
+        panel(mut app, "editor", "", "Type DELETE to remove this entry")
+        return
+    } else if app.input.is_empty() { fail Problem { message: "A value is required" } }
+    let name = app.target.args[0].clone()
+    if id.is_empty() { id = if kind == "hotkeys" { name.clone() } else { "custom-${token(mut app)}" } }
+    let value = if step == "delete" { std.json.Value.Null }
+        else if kind == "hotkeys" { std.json.Value.Str(app.input.trim()) }
+        else {
+            let item = put(put(.Null, "id", .Str(id.clone())), "name", .Str(name))
+            put(item, step, .Str(app.input.clone()))
+        }
+    let error = xcast.store.edit_shortcut(mut app.state, kind, id, value)
+    if !error.is_empty() { fail Problem { message: error } }
+    if kind != "hotkeys" { refresh_templates(mut app) }
+    app.target = Target {}
+    settings_panel(mut app)
+    let status = if step == "delete" { "Removed" } else { "Saved" }
+    let title = if kind == "hotkeys" { "$status · Run x-cast setup hotkeys to apply" } else { status.clone() }
+    app.notice = xcast.ui.Notice { title, success: true }
+    paint(mut app)
+}
+
+test "settings search matches categories, help and displayed values" {
+    let row = preference(json(r#"{"title":"Open on"}"#), "General", friendly_value("windowPresentationMode", .Str("mouse-screen")), "Choose a monitor", true)
+    assert preference_match(row, "general pointer")
+    assert preference_match(row, "monitor yaml")
+    assert !preference_match(row, "theme")
+    assert friendly_value("uiZoom", .from_f64(1.2)) == "120%"
+}

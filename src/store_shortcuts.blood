@@ -1,0 +1,112 @@
+namespace xcast.store
+
+// The visual editor owns its own document. Never reserialize hand-edited
+// YAML, which can contain comments, aliases and references to other files.
+priv fn shortcut_document(dir: str) -> Document needs { std.sys.Fs } {
+    let file = source("$dir/shortcuts.json") catch {
+        Problem { message } => return Document { error: message }
+    }
+    if !file.exists { return Document { source: file, body: empty() } }
+    let body = std.json.Value.parse(file.content) ?? std.json.Value.Null
+    if !body.is_object() { return Document { error: "Invalid shortcuts.json" } }
+    for key in ["quicklinks", "snippets", "hotkeys"] {
+        if body.get_view(key) is .Some(v) && !v.is_object() {
+            return Document { error: "Invalid $key in shortcuts.json" }
+        }
+    }
+    Document { source: file, body }
+}
+
+pub fn managed(state: State, kind: str) -> std.json.Value {
+    field(state.shortcuts.body, kind)
+}
+
+priv fn combine_shortcuts(base: std.json.Value, doc: std.json.Value) -> std.json.Value {
+    if doc.len() == 0 { return base.clone() }
+    let config = base.clone()
+    let plugins = field(base, "plugins")
+    for kind in ["quicklinks", "snippets"] {
+        let .Object { values, .. } = field(doc, kind) else { continue }
+        let plugin = field(plugins, kind)
+        let entries = field(plugin, "entries")
+        let list: Vec<std.json.Value> = []
+        // Providers keep the first definition of each id, so YAML always wins.
+        for i in 0..entries.len() { list.push(entries.at(i) ?? continue) }
+        for i in 0..values.len() { list.push(values.get(i).clone()) }
+        plugins = change(plugins, kind, change(plugin, "entries", .List(list.items)))
+    }
+    let windows = field(plugins, "i3-windows")
+    if windows.get_view("focus_running").is_none() && field(doc, "focusRunning").is_bool() {
+        plugins = change(plugins, "i3-windows", change(windows, "focus_running", field(doc, "focusRunning")))
+    }
+    if plugins.is_object() { config = change(config, "plugins", plugins) }
+    if doc.get_view("hotkeys").is_some() {
+        config = change(config, "hotkeys", merge(field(doc, "hotkeys"), field(base, "hotkeys")))
+    }
+    config
+}
+
+priv fn checked_bindings(keys: std.json.Value, bin: str) -> str fails { xcast.hotkeys.Error } {
+    let seen = Set.new<str>()
+    if keys is .Object { values, .. } {
+        for i in 0..values.len() {
+            let key = values.get(i).as_str() ?? fail xcast.hotkeys.Error { message: "Expected text hotkey" }
+            if !seen.insert(key.trim().lower()) { fail xcast.hotkeys.Error { message: "Hotkey already used" } }
+        }
+    }
+    xcast.hotkeys.render(change(empty(), "hotkeys", keys).encode(), bin)?
+}
+
+// Return a user-facing validation error without changing the running catalog.
+pub fn edit_shortcut(mut state: State, kind: str, id: str, value: std.json.Value) -> str needs { std.sys.Fs } {
+    let next = state.shortcuts.body.clone()
+    if kind == "focusRunning" {
+        next = change(next, kind, value)
+    } else {
+        let items = change(field(next, kind), id, value)
+        next = change(next, kind, items)
+    }
+    let config = combine_shortcuts(state.yaml_config, next)
+    if kind == "hotkeys" && !value.is_null() {
+        if field(state.yaml_config, kind).get_view(id).is_some() { return "This binding is set by config.yaml" }
+        let _ = checked_bindings(field(config, kind), "x-cast") catch { xcast.hotkeys.Error { message } => return message }
+    }
+    if (kind == "quicklinks" || kind == "snippets") && !value.is_null() {
+        let entries = field(field(field(config, "plugins"), kind), "entries")
+        if kind == "snippets" && entries.len() > 500 { return "Snippet limit reached (500)" }
+        let check = xcast.templates.request("{\"op\":\"parse\",\"entry\":${value.encode()}}", kind == "snippets")
+        let parsed = std.json.Value.parse(check) ?? return "Invalid entry"
+        if parsed.get_view("error").is_some() { return text(parsed, "error") }
+    }
+    if std.json.encode_pretty(next).len() >= 16777216 { return "shortcuts.json would exceed 16 MiB" }
+    save(mut state.shortcuts, next) catch { Problem { message } => return message }
+    state.config = config
+    ""
+}
+
+test "visual shortcuts persist separately and respect YAML, validation and external edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Env.Test.set("X_CAST_CONFIG_DIR", "/cfg")
+        std.sys.Fs.make_dir_all("/cfg")?
+        let raw = "# hand edited\nhotkeys: {\"app:web\": \"Mod4+b\"}\n"
+        std.sys.write_text("/cfg/config.yaml", raw)?
+        let state = load()
+        assert !edit_shortcut(mut state, "hotkeys", "app:web", .Str("Mod4+c")).is_empty()
+        assert !edit_shortcut(mut state, "hotkeys", "app:chat", .Str("Mod4+b")).is_empty()
+        assert edit_shortcut(mut state, "hotkeys", "app:chat", .Str("Mod4+c")).is_empty()
+        let item = std.json.Value.parse(r#"{"name":"Docs","id":"docs","url":"https://example.org/{query}"}"#)?
+        assert !edit_shortcut(mut state, "quicklinks", "docs", change(item, "url", .Str("file:///tmp"))).is_empty()
+        assert edit_shortcut(mut state, "quicklinks", "docs", item).is_empty()
+        let fresh = load()
+        assert field(managed(fresh, "quicklinks"), "docs") == item
+        assert field(field(field(fresh.config, "plugins"), "quicklinks"), "entries").len() == 1
+        assert edit_shortcut(mut fresh, "quicklinks", "docs", .Null).is_empty()
+        assert !edit_shortcut(mut state, "focusRunning", "", .Bool(true)).is_empty()
+        assert std.sys.Fs.read_text("/cfg/config.yaml")? == raw
+        std.sys.write_text("/cfg/shortcuts.json", "{bad")?
+        let broken = load()
+        assert !edit_shortcut(mut broken, "focusRunning", "", .Bool(false)).is_empty()
+        assert std.sys.Fs.read_text("/cfg/shortcuts.json")? == "{bad"
+    }
+}

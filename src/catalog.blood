@@ -95,6 +95,14 @@ pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Desk
         }
     }
     add(mut out, "x-cast", rows(xcast.builtins.request(r#"{"op":"settings"}"#)))
+    append_templates(mut out, config)
+    for row in refresh(config) { out.push(row.clone()) }
+    index_files(mut out, settings(config, "file-search"))
+    if enabled(config, "emoji-picker") { xcast.emoji.append_catalog(mut out) }
+    out
+}
+
+pub fn append_templates(mut out: Vec<std.json.Value>, config: std.json.Value) {
     for provider in ["quicklinks", "snippets"] {
         if !enabled(config, provider) { continue }
         let entries = field(settings(config, provider), "entries")
@@ -103,10 +111,6 @@ pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Desk
         let data = if provider == "quicklinks" { xcast.quicklinks.request(input) } else { xcast.snippets.request(input) }
         plugin(mut out, provider, rows(data))
     }
-    for row in refresh(config) { out.push(row.clone()) }
-    index_files(mut out, settings(config, "file-search"))
-    if enabled(config, "emoji-picker") { xcast.emoji.append_catalog(mut out) }
-    out
 }
 
 pub fn fallbacks(query: str, config: std.json.Value) -> Vec<std.json.Value> {
