@@ -85,6 +85,8 @@ priv fn capture(program: str, move args: Vec<str>) -> Option<str> needs { std.sy
     .Some(done.stdout)
 }
 
+priv struct Child { key: str, at: u64, rank: u64 }
+
 priv fn flatten(tree: std.json.Value, parent: u64, mut nodes: Vec<std.json.Value>) {
     if nodes.len() >= 20_000 || !tree.is_object() { return }
     // Status bars live under dockarea nodes and cannot be focused as apps.
@@ -96,28 +98,83 @@ priv fn flatten(tree: std.json.Value, parent: u64, mut nodes: Vec<std.json.Value
     }
     nodes.push(item.finish())
     let index = nodes.len()
+    // i3 orders each split's children by recent focus, across floating and tiled windows.
+    let order = Map.new<u64, u64>()
+    if tree.get_view("focus") is .Some(focused) {
+        for i in 0..focused.len() {
+            let id = focused.at_view(i) ?? continue
+            order.insert(id.as_u64() ?? continue, i)
+        }
+    }
+    let branches: Vec<Child> = []
     for key in ["floating_nodes", "nodes"] {
         let .Some(children) = tree.get_view(key) else { continue }
         for i in 0..children.len() {
             let .Some(child) = children.at_view(i) else { continue }
-            flatten(child, index, mut nodes)
+            let id = field(child, "id").as_u64() ?? 0
+            branches.push(Child { key: key.clone(), at: i, rank: order.lookup(id) ?? order.len() + branches.len() })
         }
     }
+    branches.sort_by_key { branch => branch.rank }
+    for branch in branches {
+        let children = tree.get_view(branch.key) ?? continue
+        let child = children.at_view(branch.at) ?? continue
+        flatten(child, index, mut nodes)
+    }
+}
+
+priv fn snapshot(tree: str, workspaces: str) -> Vec<std.json.Value> {
+    let nodes: Vec<std.json.Value> = []
+    flatten(parse(tree), 0, mut nodes)
+    let clients = Map.new<u64, u64>()
+    for node in nodes {
+        let xid = field(node, "window").as_u64() ?? continue
+        clients.insert(field(node, "id").as_u64() ?? continue, xid)
+    }
+    let found = rows(xcast.windows.request("{\"op\":\"snapshot\",\"nodes\":${std.json.encode(nodes)},\"workspaces\":$workspaces}"))
+    for i in 0..found.len() {
+        let data = field(found[i], "data")
+        let id = field(data, "id").as_u64() ?? continue
+        let target = augment(data)
+        target.push("xid", .from_u64(clients.lookup(id) ?? continue))
+        let row = std.json.object()
+        if found[i] is .Object { keys, values } {
+            for j in 0..keys.len() {
+                if keys.get(j) != "data" { row.push(keys.get(j), values.get(j)) }
+            }
+        }
+        row.push("data", target.finish())
+        found[i] = row.finish()
+    }
+    found
 }
 
 priv fn windows() -> Vec<std.json.Value> needs { std.sys.Process } {
     let tree = capture("i3-msg", ["-t", "get_tree"]) ?? return []
     let workspaces = capture("i3-msg", ["-t", "get_workspaces"]) ?? return []
-    let nodes: Vec<std.json.Value> = []
-    flatten(parse(tree), 0, mut nodes)
-    rows(xcast.windows.request("{\"op\":\"snapshot\",\"nodes\":${std.json.encode(nodes)},\"workspaces\":$workspaces}"))
+    snapshot(tree, workspaces)
 }
 
-priv fn focus(id: str, data: std.json.Value) -> std.json.Value needs { std.sys.Process } {
+priv fn checked_target(id: str, data: std.json.Value, here: bool, fresh: Vec<std.json.Value>) -> std.json.Value {
     let targets = std.json.object()
-    for row in windows() { targets.push(text(row, "id"), field(row, "data")) }
-    let input = "{\"op\":\"perform\",\"action\":\"focus\",\"enabled\":true,\"id\":${std.json.encode(id)},\"data\":${data.encode()},\"targets\":${targets.finish().encode()}}"
-    let result = parse(xcast.windows.request(input))
+    for row in fresh { targets.push(text(row, "id"), field(row, "data")) }
+    let live = targets.finish()
+    if here || text(data, "kind") == "window" {
+        let stale = failure("Window is no longer available")
+        let con = field(data, "id").as_u64() ?? return stale
+        let xid = field(data, "xid").as_u64() ?? return stale
+        if id != "window-$con" || text(data, "kind") != "window" || con == 0 || xid == 0 ||
+            field(live, id) != data { return stale }
+        // Both IDs must still match at dispatch, even if i3 reuses the container.
+        let op = if here { "move container to workspace current" } else { "focus" }
+        return parse("{\"command\":\"[con_id=$con id=$xid] $op\",\"close\":true,\"visit\":true}")
+    }
+    let input = "{\"op\":\"perform\",\"action\":\"focus\",\"enabled\":true,\"id\":${std.json.encode(id)},\"data\":${data.encode()},\"targets\":${live.encode()}}"
+    parse(xcast.windows.request(input))
+}
+
+priv fn focus(id: str, data: std.json.Value, here: bool) -> std.json.Value needs { std.sys.Process } {
+    let result = checked_target(id, data, here, windows())
     let command = text(result, "command")
     if command.is_empty() { return result }
     let status = capture("i3-msg", [command]) ?? "[]"
@@ -125,4 +182,16 @@ priv fn focus(id: str, data: std.json.Value) -> std.json.Value needs { std.sys.P
         return failure("Could not switch i3 target; it may have closed")
     }
     result
+}
+
+test "i3 orders both kinds of window by focus and rejects moved or replaced clients" {
+    let tree = r#"{"focus":[2,1],"nodes":[{"id":1,"window":10}],"floating_nodes":[{"id":2,"window":20}]}"#
+    let found = snapshot(tree, r#"[{"name":"dev"}]"#)
+    assert found.len() == 3 && text(found[0], "id") == "window-2"
+    let data = field(found[0], "data")
+    assert text(checked_target("window-2", data, false, found), "command") == "[con_id=2 id=20] focus"
+    assert text(checked_target("window-2", data, true, found), "command") == "[con_id=2 id=20] move container to workspace current"
+    assert text(checked_target("window-2", data, true, snapshot(tree.replace("20", "21"), "[]")), "command").is_empty()
+    assert text(checked_target("window-2", data, true, []), "command").is_empty()
+    assert text(checked_target("workspace-dev", field(found[2], "data"), true, found), "command").is_empty()
 }

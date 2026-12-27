@@ -82,6 +82,17 @@ pub fn load(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.Desk
     if enabled(config, "apps") {
         let entries = app_entries()
         add(mut out, "apps", rows(xcast.builtins.request("{\"op\":\"applications\",\"entries\":${entries.encode()}}")))
+        let supported = Set.new<str>()
+        for i in 0..entries.len() {
+            let entry = entries.at_view(i) ?? continue
+            if !text(entry, "newWindow").is_empty() { let _ = supported.insert(text(entry, "id")) }
+        }
+        for i in 0..out.len() {
+            if !supported.contains(text(out[i], "appId")) { continue }
+            let app = augment(out[i])
+            app.push("newWindow", .Bool(true))
+            out[i] = app.finish()
+        }
     }
     add(mut out, "x-cast", rows(xcast.builtins.request(r#"{"op":"settings"}"#)))
     for provider in ["quicklinks", "snippets"] {
@@ -110,14 +121,42 @@ pub fn fallbacks(query: str, config: std.json.Value) -> Vec<std.json.Value> {
     out
 }
 
+priv fn application_actions(candidate: std.json.Value) -> Vec<std.json.Value> {
+    let standard = rows(xcast.builtins.request(r#"{"op":"appActions"}"#))
+    let list: Vec<std.json.Value> = [standard[0].clone()]
+    if field(candidate, "newWindow").as_bool() == .Some(true) {
+        list.push(parse(r#"{"id":"new-window","title":"New Window"}"#))
+    }
+    let windows = field(candidate, "windows")
+    for i in 0..windows.len() {
+        let row = windows.at_view(i) ?? continue
+        let action = std.json.object()
+        action.push("id", .Str("focus:${text(row, "id")}"))
+        action.push("title", .Str("Focus ${text(row, "title")}"))
+        action.push("subtitle", field(row, "subtitle"))
+        list.push(action.finish())
+        if i == 0 && field(candidate, "focusRunning").as_bool() == .Some(true) {
+            list.swap(0, list.len() - 1)
+        }
+    }
+    for i in 1..standard.len() { list.push(standard[i].clone()) }
+    list
+}
+
 pub fn actions(candidate: std.json.Value) -> Vec<std.json.Value> {
     let op = r#"{"op":"actions"}"#
     rows(match text(candidate, "provider") {
-        "apps" => xcast.builtins.request(r#"{"op":"appActions"}"#)
+        "apps" => return application_actions(candidate)
         "x-cast" => xcast.builtins.request(r#"{"op":"settingsActions"}"#)
         "web-search" => xcast.builtins.request("{\"op\":\"webActions\",\"title\":${field(candidate, "title").encode()}}")
         "script-commands" => xcast.scripts.request(op) ?? "[]"
-        "i3-windows" => xcast.windows.request(op)
+        "i3-windows" => {
+            let list = rows(xcast.windows.request(op))
+            if text(field(candidate, "data"), "kind") == "window" {
+                list.push(parse(r#"{"id":"move-here","title":"Move Here","subtitle":"Current workspace"}"#))
+            }
+            return list
+        }
         "file-search" => xcast.files.request(op)
         "emoji-picker" => xcast.emoji.request(op)
         "quicklinks" => r#"[{"id":"open","title":"Open Quicklink"},{"id":"copy","title":"Copy URL"}]"#

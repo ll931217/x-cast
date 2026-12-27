@@ -106,9 +106,19 @@ priv fn expand(data: std.json.Value, args: Vec<str>, action: str, link: bool, cl
 }
 
 priv fn application(candidate: std.json.Value, action: str) -> std.json.Value needs { xcast.ui.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if (try std.text.strip_prefix(action, "focus:")) is .Ok(target) {
+        let windows = field(candidate, "windows")
+        for i in 0..windows.len() {
+            let row = windows.at_view(i) ?? continue
+            if text(row, "id") == target { return focus(target, field(row, "data"), false) }
+        }
+        return failure("Window is no longer available")
+    }
     let id = text(candidate, "appId")
     let title = field(candidate, "title").encode()
-    let input = "{\"op\":\"appPerform\",\"action\":${std.json.encode(action)},\"id\":${std.json.encode(id)},\"title\":$title}"
+    let new_window = action == "new-window"
+    let operation = if new_window { "open" } else { action.clone() }
+    let input = "{\"op\":\"appPerform\",\"action\":${std.json.encode(operation)},\"id\":${std.json.encode(id)},\"title\":$title}"
     let outcome = parse(xcast.builtins.request(input))
     let result = field(outcome, "result")
     if outcome.get_view("copy") is .Some(value) {
@@ -121,7 +131,7 @@ priv fn application(candidate: std.json.Value, action: str) -> std.json.Value ne
         let .Some(entry) = entries.at_view(i) else { continue }
         if text(entry, "id") != id { continue }
         let gio = std.sys.which("gio", .AllowScripts).is_some()
-        let launch = xcast.apps.request("{\"op\":\"launch\",\"entry\":${entry.encode()},\"gio\":$gio}")
+        let launch = xcast.apps.request("{\"op\":\"launch\",\"entry\":${entry.encode()},\"gio\":$gio,\"newWindow\":$new_window}")
         let argv = std.json.decode<Vec<str>>(launch) ?? break
         if argv.is_empty() { break }
         let cmd = std.sys.command(argv[0])
@@ -153,7 +163,7 @@ pub fn perform(candidate: std.json.Value, action: str, args: Vec<str>, query: st
         }
         "script-commands" => script_action(id, data, args, confirmed)
         "file-search" => file_action(id, data, action)
-        "i3-windows" => focus(id, data)
+        "i3-windows" => focus(id, data, action == "move-here")
         "emoji-picker" => parse(xcast.emoji.request("{\"op\":\"perform\",\"action\":\"copy\",\"enabled\":true,\"id\":${std.json.encode(id)},\"emoji\":${data.encode()}}"))
         "quicklinks" => expand(data, args, action, true, clipboard)
         "snippets" => expand(data, args, action, false, clipboard)

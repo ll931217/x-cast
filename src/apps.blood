@@ -10,6 +10,7 @@ priv struct Application {
     icon: str
     startupWMClass: str = ""
     exec: str
+    newWindow: str = ""
     terminal: bool
     noDisplay: bool = false
 }
@@ -76,12 +77,16 @@ priv fn read_entry(path: str, id: str, desktops: Vec<str>) -> Option<Application
     let keys = section(path, "[Desktop Entry]")
     if !visible(keys, desktops) { return .None }
     let words = keys.lookup("Keywords") ?? ""
+    let new_window = if (keys.lookup("Actions") ?? "").split(";").contains("new-window") {
+        section(path, "[Desktop Action new-window]").lookup("Exec") ?? ""
+    } else { "" }
     .Some(Application {
         id: id.clone(), path: path.clone(), name: keys.lookup("Name") ?? id.clone()
         genericName: keys.lookup("GenericName") ?? ""
         keywords: words.split(";").filter { word => !word.is_empty() }
         startupWMClass: keys.lookup("StartupWMClass") ?? ""
         icon: keys.lookup("Icon") ?? "", exec: keys.lookup("Exec") ?? ""
+        newWindow: new_window
         terminal: std.text.lower(keys.lookup("Terminal") ?? "") == "true"
     })
 }
@@ -260,8 +265,25 @@ priv fn handle(json: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
             let name = settings.lookup("gtk-icon-theme-name") ?? ""
             std.json.encode(if name.is_empty() { "Adwaita" } else { name })
         }
-        "launch" => std.json.encode(launch(root.field("entry")?.decode<Application>()?, root.bool_or("gio", false)?))
+        "launch" => {
+            let entry = root.field("entry")?.decode<Application>()?
+            let new_window = root.bool_or("newWindow", false)?
+            if new_window { entry.exec = entry.newWindow.clone() }
+            std.json.encode(launch(entry, !new_window && root.bool_or("gio", false)?))
+        }
         _ => r#"{"type":"ValueError","error":"Unknown application operation"}"#
+    }
+}
+
+test "new windows require an advertised action and never fall back to normal launch" {
+    provide { std.sys.MemFs } {
+        let path = "/web.desktop"
+        for actions in ["", "new-window;"] {
+            std.sys.write_text(path, "[Desktop Entry]\nType=Application\nExec=web\nActions=$actions\n[Desktop Action new-window]\nExec=web --new-window %u\n")?
+            let .Some(entry) = read_entry(path, "web", []) else { assert false; return }
+            let reply = request("{\"op\":\"launch\",\"entry\":${std.json.encode(entry)},\"newWindow\":true,\"gio\":true}")
+            assert reply == (if actions.is_empty() { "[]" } else { r#"["web","--new-window"]"# })
+        }
     }
 }
 
