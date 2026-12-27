@@ -42,15 +42,21 @@ priv fn token(mut app: Launcher) -> str {
 }
 
 priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Section> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let scope = scoped_search(app, query, filter)
     let input = std.json.object()
-    input.push("query", .Str(query.clone()))
-    input.push("filter", .Str(filter.clone()))
+    input.push("query", .Str(scope.query.clone()))
+    input.push("filter", .Str(scope.filter.clone()))
+    input.push("scopeProvider", .Str(scope.provider.clone()))
     input.push("commands", app.state.commands)
     input.push("frecency", app.state.frecency)
     input.push("sensitivity", field(app.state.general, "rootSearchSensitivity"))
     input.push("nowMs", .from_u64((std.sys.Clock.wall().ns / 1000000).to_u64()))
-    input.push("answers", .List(xcast.catalog.answers(query, app.state.config).items))
-    input.push("fallbacks", .List(xcast.catalog.fallbacks(query, app.state.config).items))
+    if scope.filter.is_empty() || scope.filter == "Calculator" {
+        input.push("answers", .List(xcast.catalog.answers(scope.query, app.state.config).items))
+    }
+    if scope.filter.is_empty() || scope.filter == "Web" {
+        input.push("fallbacks", .List(xcast.catalog.fallbacks(scope.query, app.state.config).items))
+    }
     xcast.root.search_indexed(input.finish(), app.items, app.keys)
 }
 
@@ -233,13 +239,14 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
             let groups = sections(app, q, text(data, "filter"))
             if !session.is_empty() {
                 if !app.sessions.contains(session) { fail Problem { message: "Unknown result session" } }
+                let scope = scoped_search(app, q, text(data, "filter"))
                 let refs: Map<str, Target> = Map.new()
                 for i in 0..groups.len() {
                     for j in 0..groups[i].rows.len() {
                         let key = token(mut app)
                         let item = groups[i].rows[j].clone()
                         groups[i].rows[j] = put(item, "ref", .Str(key.clone()))
-                        refs.insert(key.clone(), Target { item, query: q.clone(), reference: key })
+                        refs.insert(key.clone(), Target { item, query: scope.query.clone(), reference: key })
                     }
                 }
                 app.sessions.insert(session, refs)

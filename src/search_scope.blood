@@ -1,0 +1,79 @@
+namespace xcast
+
+priv struct SearchScope {
+    query: str
+    filter: str = ""
+    prefix: str = ""
+    provider: str = ""
+}
+
+priv struct SearchPrefix {
+    key: str
+    symbol: str
+    label: str
+    provider: str
+}
+
+priv fn search_prefixes(config: std.json.Value) -> Vec<SearchPrefix> {
+    let prefixes: Vec<SearchPrefix> = [
+        SearchPrefix { key: "windows", symbol: "@", label: "Window", provider: "i3-windows" },
+        SearchPrefix { key: "files", symbol: "/", label: "File", provider: "file-search" },
+        SearchPrefix { key: "emoji", symbol: ":", label: "Emoji", provider: "emoji-picker" },
+        SearchPrefix { key: "calculator", symbol: "=", label: "Calculator", provider: "calculator" },
+        SearchPrefix { key: "scripts", symbol: ">", label: "Script", provider: "script-commands" },
+        SearchPrefix { key: "snippets", symbol: ";", label: "Snippet", provider: "snippets" },
+        SearchPrefix { key: "web", symbol: "?", label: "Web", provider: "web-search" }
+    ]
+    let custom = field(config, "search_prefixes")
+    for i in 0..prefixes.len() {
+        let value = field(custom, prefixes[i].key).as_str() ?? continue
+        if value.is_empty() || (value.len() == 1 && value != "\\" && value.byte(0) > 32 && value.byte(0) < 127 &&
+            !std.text.is_ascii_digit(value.byte(0)) && !std.text.is_ascii_alpha(value.byte(0))) {
+            prefixes[i].symbol = value
+        }
+    }
+    prefixes
+}
+
+priv fn search_scope(raw: str, filter: str, config: std.json.Value, commands: std.json.Value) -> SearchScope {
+    let plain = SearchScope { query: raw.clone(), filter: filter.clone() }
+    if !filter.is_empty() || raw.is_empty() { return plain }
+    if raw.starts_with("\\") { return SearchScope { query: raw[1..raw.len()].clone() } }
+    for item in search_prefixes(config) {
+        if item.symbol.is_empty() || !raw.starts_with(item.symbol) { continue }
+        // Exact aliases still take precedence over the prefix syntax.
+        if commands is .Object { values, .. } {
+            let key = raw.lower()
+            for i in 0..values.len() {
+                let saved = values.get(i)
+                if field(saved, "enabled").as_bool() != .Some(false) && text(saved, "alias").lower() == key { return plain }
+            }
+        }
+        let query = raw[item.symbol.len()..raw.len()].trim()
+        if item.provider == "emoji-picker" && query.ends_with(":") { query = query[0..query.len() - 1].clone() }
+        return SearchScope { query, filter: item.label.clone(), prefix: item.symbol.clone(), provider: item.provider.clone() }
+    }
+    plain
+}
+
+priv fn scoped_search(app: Launcher, query: str, filter: str) -> SearchScope {
+    search_scope(query, filter, app.state.config, app.state.commands)
+}
+
+test "prefix scopes respect labels, aliases, overrides, escapes and Unicode" {
+    let config = json(r#"{"search_prefixes":{"files":"!","web":""}}"#)
+    let aliases = json(r#"{"terminal":{"alias":"@t"}}"#)
+    assert search_scope("@T", "", .Null, aliases).filter.is_empty()
+    assert search_scope("@T", "", .Null, .Null).filter == "Window"
+    assert search_scope(":rainbow_flag:", "", .Null, .Null).query == "rainbow_flag"
+    assert search_scope(";台灣", "", .Null, .Null).query == "台灣"
+    assert search_scope("=20% of 145", "", .Null, .Null).query == "20% of 145"
+    assert search_scope("20% of 145", "", .Null, .Null).filter.is_empty()
+    assert search_scope("? query", "", .Null, .Null).query == "query"
+    assert search_scope(">deploy", "", .Null, .Null).provider == "script-commands"
+    assert search_scope("?query", "", config, .Null).prefix.is_empty()
+    assert search_scope("!doc", "", config, .Null).filter == "File"
+    assert search_scope("/doc", "", config, .Null).prefix.is_empty()
+    assert search_scope("\\?query", "", .Null, .Null).query == "?query"
+    assert search_scope("@word", "File", .Null, .Null).query == "@word"
+}

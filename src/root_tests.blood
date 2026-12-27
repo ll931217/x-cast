@@ -72,8 +72,14 @@ test "root decoration replaces stale metadata and preserves provider data" {
     assert std.f64.abs((item.get("frecency")?.as_f64() ?? 0.0) - 2.0) < 0.000001
 }
 
-test "root answer groups retain first appearance and precede filtered results and fallbacks" {
+test "category filters exclude answers and web fallbacks" {
     let sections = result(r#"{"op":"search","query":"  fir  ","filter":"@apps:tools:web","answers":[{"id":"a","section":"Tools"},{"id":"b"},{"id":"c","section":"Tools"}],"fallbacks":[{"id":"web","fallback":true}],"candidates":[{"id":"firefox","title":"Firefox","provider":"apps","category":"tools:web","rootSearch":{"when":"searching"}},{"id":"off","title":"Fire","provider":"apps","category":"tools:web"},{"id":"hidden","title":"Fire","provider":"apps","category":"tools:web","rootSearch":{"when":"empty"}},{"id":"other","title":"Fire","provider":"apps","category":"tools"}],"commands":{"off":{"enabled":false}}}"#)?
+    assert ids(sections) == ["results"]
+    assert ids(sections.at(0)?.get("rows")?) == ["firefox"]
+}
+
+test "root answer groups retain first appearance and precede results and fallbacks" {
+    let sections = result(r#"{"op":"search","query":"  fir  ","answers":[{"id":"a","section":"Tools"},{"id":"b"},{"id":"c","section":"Tools"}],"fallbacks":[{"id":"web","fallback":true}],"candidates":[{"id":"firefox","title":"Firefox"}]}"#)?
     assert ids(sections) == ["answers:tools", "answers", "results", "fallback-commands"]
     assert ids(sections.at(0)?.get("rows")?) == ["a", "c"]
     assert sections.at(1)?.get("rows")?.encode() == r#"[{"id":"b"}]"#
@@ -174,4 +180,18 @@ test "compact replies identify duplicate commands by position and keep live answ
     assert ranked_rows.at(0)?.get("index")?.as_u64() == .Some(1)
     assert ranked_rows.at(1)?.get("index")?.as_u64() == .Some(0)
     assert text(ranked_rows.at(0)?.get("metadata")?, "alias") == "ft"
+}
+
+test "filtered searches never fall through to a different provider" {
+    let query = r#"{"op":"search","query":"2+2","filter":"Emoji","answers":[{"id":"four"}],"fallbacks":[{"id":"web"}]}"#
+    assert request(query) == "[]"
+    assert ids(result(query.replace("Emoji", "Calculator"))?) == ["answers"]
+    assert ids(result(query.replace("Emoji", "Web"))?) == ["fallback-commands"]
+    assert request(r#"{"op":"search","query":"win","filter":"Window","scopeProvider":"i3-windows","candidates":[{"provider":"native-other","typeLabel":"Window","title":"win"}]}"#) == "[]"
+}
+
+test "presentation variants share one row but retain their own searchable aliases" {
+    let query = r#"{"op":"search","query":"mark","candidates":[{"id":"a","title":"mark","provider":"emoji-picker","data":"〽️"},{"id":"b","title":"mark","provider":"emoji-picker","data":"〽"}],"commands":{"b":{"alias":"zz"}}}"#
+    assert result(query)?.at(0)?.get("rows")?.len() == 1
+    assert ids(result(query.replace(r#""query":"mark""#, r#""query":"zz""#))?.at(0)?.get("rows")?) == ["b"]
 }

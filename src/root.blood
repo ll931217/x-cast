@@ -112,8 +112,15 @@ priv fn add(mut groups: Vec<Section>, id: str, title: str, move items: Vec<std.j
 
 priv fn ranked(pool: Vec<std.json.Value>, query: str, options: std.json.Value, limit: u64) -> Vec<std.json.Value> {
     let result: Vec<std.json.Value> = []
+    let seen: Set<str> = Set.new()
     for i in xcast.ranker.rank(pool, query, options) {
         if result.len() == limit { break }
+        // Deduplicate presentation variants after ranking so exact aliases,
+        // variant-specific keywords and existing command IDs still work.
+        if text(pool[i], "provider") == "emoji-picker" {
+            let glyph = text(pool[i], "data").replace("️", "").replace("︎", "")
+            if !glyph.is_empty() && !seen.insert(glyph) { continue }
+        }
         result.push(pool[i].clone())
     }
     result
@@ -135,14 +142,15 @@ pub fn search_indexed(input: std.json.Value, candidates: Vec<std.json.Value>, ke
     opts.push("sensitivity", .Str(if sensitivity.is_empty() { "medium" } else { sensitivity }))
     opts.push("nowMs", now)
     let options = opts.finish()
-    let groups = answers(input)
+    let groups: Vec<Section> = if filter.is_empty() || filter == "Calculator" { answers(input) } else { [] }
+    let provider = text(input, "scopeProvider")
     let pool: Vec<std.json.Value> = []
     let favorites: Vec<std.json.Value> = []
     let taken: Set<str> = Set.new()
     let compact = text(input, "op") == "searchRefs"
     for i in 0..candidates.len() {
         let candidate = candidates[i]
-        if !matches(candidate, filter) { continue }
+        if !matches(candidate, filter) || (!provider.is_empty() && text(candidate, "provider") != provider) { continue }
         let id = text(candidate, "id")
         let settings = commands.get(id) ?? std.json.Value.Null
         if field(settings, "enabled").as_bool() == .Some(false) { continue }
@@ -162,7 +170,9 @@ pub fn search_indexed(input: std.json.Value, candidates: Vec<std.json.Value>, ke
     }
     if !query.is_empty() {
         add(mut groups, "results", "Results", ranked(pool, query, options, pool.len()))
-        add(mut groups, "fallback-commands", "Use “$query” with…", rows(input, "fallbacks"))
+        if filter.is_empty() || filter == "Web" {
+            add(mut groups, "fallback-commands", "Use “$query” with…", rows(input, "fallbacks"))
+        }
         return groups
     }
 
