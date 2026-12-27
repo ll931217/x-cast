@@ -122,8 +122,36 @@ bin/x-cast run native-lichess:index
   and shell commands are unsupported.
 
 React state, dynamic list generation, forms, storage, preferences, network
-calls, background schedules and imported helpers need a manual port.
+calls, background schedules and imported helpers need a manual port to run natively.
 Use the SDK below to add missing actions to the generated package.
+
+## Vicinae bridge
+
+Use the [bridge](../sdk/vicinae/src/main.blood) to launch commands that
+already work in Vicinae, including [compatible Raycast extensions](https://docs.vicinae.com/extensions/raycast).
+For example, search for **IT Tools** in x-cast and press Enter to open
+its interactive list in Vicinae. Vicinae owns the extension runtime,
+preferences, permissions and UI. Install only extensions you trust.
+
+Start the Vicinae server and install at least one extension in Vicinae.
+From the x-cast checkout with Blood and Clang available, run
+
+```sh
+vicinae cmd ls --json
+bin/x-cast plugin install vicinae sdk/vicinae
+```
+
+The first command should list an entry like `@author/package:command`.
+The bridge indexes these entries at startup and reload. Run
+`bin/x-cast reload` after changing extensions or starting Vicinae if it
+was offline. To disconnect, run `bin/x-cast plugin remove vicinae`.
+This leaves Vicinae and its extensions installed.
+
+The bridge rechecks each ID before calling `vicinae cmd launch`. It sends
+only the command ID. Search text and arguments stay in x-cast, so commands
+that require arguments at launch may fail. A successful handoff means
+Vicinae accepted the command. The extension can still fail in Vicinae,
+for example if it needs a macOS app. Tested with Vicinae 0.31.2 on X11.
 
 ## Write a plugin
 

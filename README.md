@@ -131,6 +131,18 @@ bin/x-cast plugin install https://github.com/raycast/extensions/tree/main/extens
 The installer converts the command to Blood, builds it and reloads the
 launcher. Use `bin/x-cast plugin remove lichess-org` to uninstall it.
 
+## Launch extensions through Vicinae
+
+Already use Vicinae? The [optional bridge](docs/plugins.md#vicinae-bridge)
+lets you search x-cast for installed Vicinae extensions and compatible
+Raycast commands. Vicinae runs them and displays interactive views.
+With Vicinae running and at least one extension installed, run this from
+the x-cast checkout.
+
+```sh
+bin/x-cast plugin install vicinae sdk/vicinae
+```
+
 ## Upgrading from the earlier host
 
 Stop the previous host before starting the new binary. Existing settings and
@@ -138,7 +150,7 @@ history stay in the XDG directories. Python and React/Node plugins are no
 longer loaded. For Raycast or Vicinae source, check which commands can be
 [converted to Blood](docs/plugins.md#convert-a-raycast-or-vicinae-extension).
 The converter supports simple no-view commands and static lists. Dynamic
-React views and custom backend logic need a manual port.
+React views and custom backend logic need a manual port to run natively.
 
 ```sh
 bin/x-cast plugin convert ./my-extension --check
@@ -357,7 +369,7 @@ make check lint test build
 make integration
 ```
 
-`make test` runs the native launcher and SVG renderer tests. Make applies
+`make test` covers the launcher, SVG renderer and Vicinae bridge. Make applies
 the [patches](patches) and local Blood extensions to a fresh copy of the
 pinned SVG package. Edits under `pkg/svg/` are overwritten on regeneration.
 The [plugin SDK](sdk/lib/src/sdk.blood) and
