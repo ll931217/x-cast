@@ -250,7 +250,7 @@ priv fn setup(p: Paths, mode: str) -> str needs { std.sys.Fs, std.sys.Process } 
     }
     let out = "${p.config}/i3-hotkeys.conf"
     let config = std.sys.Fs.read_text("${p.config}/config.yaml")?
-    let keys = xcast.hotkeys.render(config, p.bin) catch {
+    let keys = xcast.store.render_hotkeys(p.config, config, p.bin) catch {
         xcast.hotkeys.Error { message } => fail Problem { message }
     }
     std.sys.write_text(out, keys)?
@@ -318,7 +318,7 @@ priv fn usage(config: str) -> str {
           plugin remove NAME     Remove an installed Blood plugin
           reload | quit          Reload configuration or shut down the host
           setup i3               Bind $$mod+d to the launcher in ~/.config/i3/config
-          setup hotkeys          Bind the keys under hotkeys: in config.yaml to commands (i3)
+          setup hotkeys          Apply shortcuts from Settings and config.yaml to i3
           setup links            Register x-cast:// and .rayconfig with the desktop
           doctor                 Check that the pieces are in place
 

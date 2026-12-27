@@ -57,6 +57,15 @@ priv fn checked_bindings(keys: std.json.Value, bin: str) -> str fails { xcast.ho
     xcast.hotkeys.render(change(empty(), "hotkeys", keys).encode(), bin)?
 }
 
+pub fn render_hotkeys(dir: str, raw: str, bin: str) -> str needs { std.sys.Fs } fails { xcast.hotkeys.Error } {
+    let doc = shortcut_document(dir)
+    if !doc.error.is_empty() { fail xcast.hotkeys.Error { message: doc.error.clone() } }
+    let existing = xcast.hotkeys.render(raw, bin)?
+    if field(doc.body, "hotkeys").len() == 0 { return existing }
+    let base = mapping(raw) catch { Problem { message } => fail xcast.hotkeys.Error { message } }
+    checked_bindings(merge(field(doc.body, "hotkeys"), field(base, "hotkeys")), bin)?
+}
+
 // Return a user-facing validation error without changing the running catalog.
 pub fn edit_shortcut(mut state: State, kind: str, id: str, value: std.json.Value) -> str needs { std.sys.Fs } {
     let next = state.shortcuts.body.clone()
@@ -95,6 +104,8 @@ test "visual shortcuts persist separately and respect YAML, validation and exter
         assert !edit_shortcut(mut state, "hotkeys", "app:web", .Str("Mod4+c")).is_empty()
         assert !edit_shortcut(mut state, "hotkeys", "app:chat", .Str("Mod4+b")).is_empty()
         assert edit_shortcut(mut state, "hotkeys", "app:chat", .Str("Mod4+c")).is_empty()
+        let output = render_hotkeys("/cfg", raw, "/x")?
+        assert output.contains("Mod4+b") && output.contains("Mod4+c")
         let item = std.json.Value.parse(r#"{"name":"Docs","id":"docs","url":"https://example.org/{query}"}"#)?
         assert !edit_shortcut(mut state, "quicklinks", "docs", change(item, "url", .Str("file:///tmp"))).is_empty()
         assert edit_shortcut(mut state, "quicklinks", "docs", item).is_empty()

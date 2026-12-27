@@ -25,7 +25,7 @@ priv fn scalar(doc: yaml.Doc, node: yaml.NodeId) -> str fails { Error } {
 
 /// Render the complete i3 include before the caller replaces the user's file.
 pub fn render(config: str, bin: str) -> str fails { Error } {
-    let out = "# Written by `x-cast setup hotkeys` from config.yaml. Edit that, not this.\n"
+    let out = "# Written by `x-cast setup hotkeys` from Settings and config.yaml.\n"
     let doc = yaml.parse(config) catch { e => fail Error { message: "invalid config.yaml: $e" } }
     let root = doc.root_id() ?? return out
     if doc.is_null(root) { return out }
