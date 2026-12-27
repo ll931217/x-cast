@@ -51,11 +51,15 @@ priv const DMS: str = r##"
 priv fn run_dms(move args: Vec<str>) -> xcast_sdk.Outcome needs { std.sys.Process } {
     let failure = xcast_sdk.Outcome { error: "DMS command failed. Check that Dux Shell is running.", visit: false, close: false }
     let cmd = std.sys.command("dms")
+    let settings = args.get_cloned(2) == .Some("settings")
     cmd.args = move args
     cmd.timeout_ns = 2_000_000_000
     let result = std.sys.Process.run_status(cmd) ?? return failure
-    let message = result.stdout.lower()
-    if result.status != .Code(0) || message.contains("failed") || message.contains("error") { return failure }
+    if result.status != .Code(0) { return failure }
+    if settings {
+        let message = result.stdout.lower()
+        if message.contains("failed") || message.contains("error") { return failure }
+    }
     xcast_sdk.Outcome {}
 }
 "##
