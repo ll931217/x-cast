@@ -110,6 +110,8 @@ priv fn dismiss(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
     restore_preference(mut app)
     // A toggle can arrive in the same tick as expiry, before the host has
     // prepared the replacement root view.
+    app.undo = xcast.store.Undo {}
+    app.preview = false
     app.home = Bookmark {}
     app.preferences_mark = Bookmark {}
     app.prepared = false
@@ -167,13 +169,18 @@ priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Proces
     root_panel(mut app)
     let toast = field(result, "toast")
     app.notice = xcast.ui.Notice { title: text(toast, "title"), success: text(toast, "style") == "success" }
+    if !app.undo.before.is_null() { app.notice.title.push("  ·  Ctrl+Z to undo") }
     paint(mut app)
 }
 
 priv fn save_preference(mut app: Launcher, row: std.json.Value) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if app.mode == "commands" {
         let patch = put(put(.Null, "commandId", field(row, "id")), "enabled", .Bool(text(row, "subtitle") == "Disabled"))
+        let before = app.state.commands.clone()
         let _ = service(mut app, "settings.updateCommandSettings", patch)?
+        app.undo = if text(row, "subtitle") == "Enabled" { xcast.store.Undo { before, after: app.state.commands.clone() } }
+            else { xcast.store.Undo {} }
+        app.notice = xcast.ui.Notice { title: if app.undo.before.is_null() { "Enabled" } else { "Disabled  ·  Ctrl+Z to undo" }, success: true }
         let index = app.selected
         update(mut app)
         if index < app.results.len() { app.selected = index; paint(mut app) }
@@ -229,8 +236,11 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
         panel(mut app, "arguments", "", hint)
         return
     }
+    let undoable = app.target.action == "disable" || app.target.action == "favorite-remove"
+    let before = if undoable { app.state.commands.clone() } else { std.json.Value.Null }
     let target = app.target.clone()
     let confirmed = app.mode == "confirmation"
     let result = execute_target(mut app, move target, confirmed)?
+    app.undo = if undoable { xcast.store.Undo { before, after: app.state.commands.clone() } } else { xcast.store.Undo {} }
     effect(mut app, result)
 }

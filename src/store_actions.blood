@@ -186,3 +186,31 @@ pub fn generic(mut state: State, id: str, action: str) -> std.json.Value needs {
         Problem { message } => change(empty(), "error", .Str(message))
     }
 }
+
+pub struct Undo {
+    before: std.json.Value = .Null
+    after: std.json.Value = .Null
+}
+
+// Guard both the in-memory command map and its persisted source. Never
+// replace intervening edits from an IPC client or a second process.
+pub fn undo_commands(mut state: State, undo: Undo) -> str needs { std.sys.Fs } {
+    if !undo.before.is_object() || state.commands != undo.after { return "Commands changed since this action" }
+    save_commands(mut state, undo.before) catch { Problem { message } => return message }
+    ""
+}
+
+test "undo restores favorite order and refuses intervening changes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let state = load()
+        favorite(mut state, "a", "favorite-add")?
+        favorite(mut state, "b", "favorite-add")?
+        let before = state.commands.clone()
+        favorite(mut state, "a", "favorite-remove")?
+        let undo = Undo { before, after: state.commands.clone() }
+        assert undo_commands(mut state, undo).is_empty()
+        assert load().commands == undo.before
+        assert !undo_commands(mut state, undo).is_empty()
+    }
+}

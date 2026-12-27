@@ -27,6 +27,7 @@ priv struct Launcher {
     selected: u64 = 0
     home: Bookmark = Bookmark {}
     preferences_mark: Bookmark = Bookmark {}
+    undo: xcast.store.Undo = xcast.store.Undo {}
     preview: bool = false
     results: Vec<std.json.Value> = []
     target: Target = Target {}
@@ -154,6 +155,9 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     if result.get_view("prompt") is .Some(prompt) { return record_prompt(mut app, move target, prompt) }
     let copy = text(result, "copy")
     if !copy.is_empty() && !app.window.copy_text(copy) { fail Problem { message: "Clipboard unavailable" } }
+    if !copy.is_empty() && !provider.starts_with("native-") && app.window.shown() {
+        let _ = launch_helper(command("notify-send", ["-t", "1100", "--", "x-cast", "Copied to clipboard"]))
+    }
     let url = text(result, "url")
     if !url.is_empty() && !launch_url(url) { fail Problem { message: "Cannot open URL" } }
     let hud = text(result, "hud")
