@@ -6,7 +6,10 @@ Search desktop applications, switch i3 windows, open
 quicklinks, copy snippets or emoji, and run local commands. Ranking uses past
 launches and the queries that led to them.
 
-![x-cast highlighting the term match in WezTerm above other results](docs/screenshots/hero.png)
+[![x-cast demo showing app search, favorites, calculations and converted Raycast and Vicinae commands](docs/ad/preview.webp)](https://raw.githubusercontent.com/ll931217/x-cast/main/docs/ad/x-cast.mp4)
+
+[Watch the 26-second demo with sound](https://raw.githubusercontent.com/ll931217/x-cast/main/docs/ad/x-cast.mp4)
+· 1080p at 60 fps · [Bloodshot source](docs/ad/xcast_spot.blood)
 
 ## Install from GitHub
 
@@ -114,9 +117,12 @@ launcher without Blood and Clang, add them once with the same installer.
 curl -fsSL https://raw.githubusercontent.com/ll931217/x-cast/main/install.sh | bash -s -- --deps --with-compiler
 ```
 
-Give x-cast the GitHub folder URL for a [supported Raycast or Vicinae
-extension](docs/plugins.md#install-from-github). For example, install Lichess
-and search for **Play Game**.
+x-cast converts [selected Raycast and Vicinae commands](docs/plugins.md#what-converts)
+into native plugins. The demo shows Raycast’s Lichess and Vicinae’s GNOME
+Settings. GNOME Settings requires `gnome-control-center` to open its panels.
+
+Give x-cast the [GitHub folder URL](docs/plugins.md#install-from-github).
+For example, install Lichess and search for **Play Game**.
 
 ```sh
 bin/x-cast plugin install https://github.com/raycast/extensions/tree/main/extensions/lichess-org
@@ -169,6 +175,8 @@ focused matching window. See [window switching](docs/productivity.md).
 ![WezTerm actions with shortcuts for favorites and disabling a command](docs/screenshots/actions.png)
 
 ### Search and previews
+
+![x-cast highlighting the term match in WezTerm above other results](docs/screenshots/hero.png)
 
 Hold Ctrl to highlight the numbered results. Press **Ctrl+/** from search to
 find shortcuts by action or key. The help list also shows your configured
