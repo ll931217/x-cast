@@ -25,6 +25,9 @@ priv struct Launcher {
     filter: str = ""
     input: str = ""
     selected: u64 = 0
+    home: Bookmark = Bookmark {}
+    preferences_mark: Bookmark = Bookmark {}
+    preview: bool = false
     results: Vec<std.json.Value> = []
     target: Target = Target {}
     pending: Target = Target {}

@@ -17,6 +17,7 @@ priv fn submission(spec: std.json.Value, row: std.json.Value, input: str) -> Opt
 }
 
 priv fn primary(app: Launcher) -> str {
+    if app.mode == "help" { return "" }
     if app.mode == "alias" { return "Save" }
     if app.mode == "confirmation" { return "Confirm" }
     if app.mode == "arguments" {
@@ -29,7 +30,9 @@ priv fn primary(app: Launcher) -> str {
         "power" => if text(item, "id") == "lock" { "Lock" } else { "Select" }
         "power-confirm" => if text(item, "id") == "cancel" { "Cancel" } else { "Confirm" }
         "commands" => if text(item, "subtitle") == "Enabled" { "Disable" } else { "Enable" }
-        "settings" => if text(item, "id") == "commands" { "Open" } else { "Change" }
+        "settings" => if flag(item, "overridden") { "" }
+            else if flag(item, "preset") { "Apply" }
+            else if text(item, "id") == "commands" || !text(item, "editor").is_empty() { "Open" } else { "Change" }
         "filters" => "Apply"
         "actions" => "Select"
         _ => match text(item, "provider") {
@@ -37,7 +40,8 @@ priv fn primary(app: Launcher) -> str {
             "clipboard-history" => if text(item, "id") == "clipboard-history:clear" { "Clear" } else { "Copy" }
             "i3-windows" => "Focus"
             "web-search" => "Search"
-            "apps" | "file-search" | "quicklinks" | "x-cast" => "Open"
+            "apps" => if flag(item, "focusRunning") { "Focus" } else { "Open" }
+            "file-search" | "quicklinks" | "x-cast" => "Open"
             _ => "Run"
         }
     }

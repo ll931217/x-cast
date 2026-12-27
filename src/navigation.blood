@@ -1,0 +1,120 @@
+namespace xcast
+
+// A menu may outlive its results (clipboard updates, disconnection, a
+// disabled command). Restore by stable ID, with the old position as fallback.
+priv struct Bookmark {
+    id: str = ""
+    index: u64 = 0
+    input: str = ""
+}
+
+priv fn bookmark(app: Launcher) -> Bookmark {
+    let row = app.results.get_cloned(app.selected) ?? .Null
+    Bookmark { id: text(row, "id"), index: app.selected, input: app.input.clone() }
+}
+
+priv fn locate(mark: Bookmark, items: Vec<std.json.Value>) -> u64 {
+    if items.is_empty() { return 0 }
+    if !mark.id.is_empty() {
+        for i in 0..items.len() {
+            if text(items[i], "id") == mark.id { return i }
+        }
+    }
+    std.num.min(mark.index, items.len() - 1)
+}
+
+priv fn help_rows(app: Launcher) -> Vec<std.json.Value> {
+    let list = rows(json(r#"[
+        {"title":"Open or run selection","shortcut":"Enter"},
+        {"title":"Select previous or next","shortcut":"↑ ↓  /  Shift+Tab Tab"},
+        {"title":"Jump one page","shortcut":"Page Up / Down"},
+        {"title":"Run a numbered result","shortcut":"Ctrl+1…9"},
+        {"title":"Filter results","shortcut":"Ctrl+P"},
+        {"title":"Clear filter or prefix","shortcut":"Ctrl+G"},
+        {"title":"Toggle detail preview","shortcut":"Ctrl+O"},
+        {"title":"Scroll preview","shortcut":"Ctrl+Page Up / Down"},
+        {"title":"Open settings","shortcut":"Ctrl+,"},
+        {"title":"Toggle favorite","shortcut":"Ctrl+Shift+F"},
+        {"title":"Move favorite","shortcut":"Ctrl+Alt+↑ ↓"},
+        {"title":"Disable command","shortcut":"Alt+Shift+D"},
+        {"title":"Undo removal or disable","shortcut":"Ctrl+Z"},
+        {"title":"Keyboard shortcuts","shortcut":"Ctrl+/"},
+        {"title":"Go back or close","shortcut":"Esc"}
+    ]"#))
+    let vim = text(app.state.general, "navigationBindings") == "vim-motions"
+    list.push(put(json(r#"{"title":"Show actions"}"#), "shortcut", .Str(if vim { "Ctrl+Shift+K" } else { "Ctrl+K" })))
+    for scope in search_prefixes(app.state.config) {
+        if scope.symbol.is_empty() { continue }
+        list.push(put(put(.Null, "title", .Str("Search · ${scope.label}")), "shortcut", .Str(scope.symbol.clone())))
+    }
+    list
+}
+
+test "returning from a menu restores by identity even after a result disappears" {
+    let mark = Bookmark { id: "second", index: 1 }
+    assert locate(mark, rows(json(r#"[{"id":"second"},{"id":"first"}]"#))) == 0
+    assert locate(mark, rows(json(r#"[{"id":"first"}]"#))) == 0
+    assert locate(mark, []) == 0
+}
+
+priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+    if event == 1000000 { dismiss(mut app); return }
+    if event >= 1000100 {
+        if app.mode == "confirmation" || app.mode == "help" { return }
+        app.selected = app.selected / xcast.ui.PAGE * xcast.ui.PAGE + event - 1000100
+        activate(mut app, "")?
+        return
+    }
+    let key = xcast.keys.navigation(text(app.state.general, "navigationBindings"), event % 65536, app.mode == "root")
+    let mods = event / 65536
+    let n = app.results.len()
+    if key == 0 { return }
+    if key == 65307 {
+        if app.mode == "root" || app.mode == "power" || text(app.state.general, "escapeKeyBehavior") == "close-and-pop-to-root" { dismiss(mut app) }
+        else if app.mode == "power-confirm" { power_panel(mut app) }
+        else if app.mode == "commands" || app.mode == "editor" { app.target = Target {}; settings_panel(mut app) }
+        else { root_panel(mut app) }
+        return
+    }
+    if key == 47 {
+        if app.mode == "help" { root_panel(mut app) }
+        else if app.mode == "root" { panel(mut app, "help", "", "Find a shortcut…") }
+        return
+    }
+    if key == 103 {
+        if app.mode == "root" {
+            let scope = scoped_search(app, app.query, app.filter)
+            if !scope.filter.is_empty() { app.query = scope.query; app.filter = ""; root_panel(mut app) }
+        }
+        return
+    }
+    if key == 44 { settings_panel(mut app); return }
+    if key == 112 && app.mode == "root" { panel(mut app, "filters", "", "Filter results"); return }
+    if key == 75 {
+        if app.mode == "actions" { root_panel(mut app) }
+        else if app.mode == "root" && app.selected < n {
+            app.target = Target { item: app.results[app.selected].clone(), query: scoped_search(app, app.query, app.filter).query }
+            panel(mut app, "actions", "", "Search actions…")
+        }
+        return
+    }
+    if key == 65293 || key == 65421 { activate(mut app, "")?; return }
+    if app.mode == "confirmation" { app.window.scroll_prompt(key); return }
+    if n == 0 { return }
+    if key >= 49 && key <= 57 {
+        let position = app.selected / xcast.ui.PAGE * xcast.ui.PAGE + key - 49
+        if position < n { app.selected = position; activate(mut app, "")? }
+        return
+    }
+    if app.mode == "root" && (key == 70 || key == 68 || mods == 12) {
+        let action = if key == 68 { "disable" } else if mods == 12 {
+            if key == 65362 { "favorite-up" } else { "favorite-down" }
+        } else if field(app.results[app.selected], "favoriteOrder").is_null() { "favorite-add" } else { "favorite-remove" }
+        activate(mut app, action)?
+        return
+    }
+    let reverse = key == 65362 || key == 65365 || key == 65056
+    let step = if key == 65365 || key == 65366 { xcast.ui.PAGE } else { 1u64 }
+    app.selected = if reverse { (app.selected + n - step % n) % n } else { (app.selected + step) % n }
+    paint(mut app)
+}
