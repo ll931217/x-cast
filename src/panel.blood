@@ -72,6 +72,7 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
                 "filters" => "FILTER"
                 "power" | "power-confirm" => "POWER"
                 "editor" => "EDIT"
+                "arguments" => "INPUT"
                 "alias" => "ALIAS"
                 _ => "X-CAST"
             }
@@ -94,10 +95,10 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
             }
         }
         if !s.status.scope.is_empty() {
-            let scope = ui.tokens.fit(s.status.scope, 14, .Right)
+            let scope = ui.tokens.fit(s.status.scope, if s.width < 530.0 { 8 } else { 14 }, .Right)
             control(mut v, p, "clear", "$scope  ×", 103, false)
         }
-        if s.status.root && s.width >= 620.0 { control(mut v, p, "help", "Help  Ctrl+/", 47, false) }
+        if s.status.root && s.width >= 680.0 { control(mut v, p, "help", "Help  Ctrl+/", 47, false) }
         control(mut v, p, "escape", "Esc", 65307, false)
     }
 }
@@ -181,7 +182,7 @@ impl ui.App<Message> for Panel {
             header(s, mut v)
             v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(fill(p.edge)) })
             v.row("body", ui.Box { h: .Fill }) { mut v =>
-                if s.detail_width == 0.0 || s.width >= 600.0 {
+                if s.detail_width == 0.0 || (s.width >= 600.0 && !s.lines.is_empty()) {
                     content(s, mut v)
                 }
                 if s.detail_width > 0.0 { draw_preview(mut v, s) }

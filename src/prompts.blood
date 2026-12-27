@@ -23,6 +23,11 @@ priv fn primary(app: Launcher) -> str {
     if app.mode == "arguments" {
         let row = app.results.get_cloned(app.selected) ?? std.json.Value.Null
         let answer = submission(argument(app), row, app.input) ?? return ""
+        let item = app.target.item
+        if app.target.args.len() + 1 == field(item, "arguments").len() {
+            if text(item, "provider") == "snippets" || app.target.action == "copy" { return "Copy" }
+            if text(item, "provider") == "quicklinks" { return "Open" }
+        }
         return if answer.is_empty() { "Skip" } else { "Next" }
     }
     let item = app.results.get_cloned(app.selected) ?? return ""

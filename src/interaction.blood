@@ -50,7 +50,18 @@ priv fn update(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
         for group in sections(app, app.query, app.filter) {
             if app.query.is_empty() && text(app.state.general, "windowMode") == "compact" &&
                 (group.id != "favorites" || !flag(app.state.general, "showFavoritesInCompactMode")) { continue }
-            for item in group.rows { result.push(put(item, "resultGroup", .Str(group.id.clone()))) }
+            // Label leading application/window runs without reordering ranked hits.
+            let section = group.id.clone()
+            if section == "results" && !group.rows.is_empty() {
+                let provider = text(group.rows[0], "provider")
+                if provider == "apps" || provider == "i3-windows" { section = provider }
+            }
+            for item in group.rows {
+                if group.id == "results" && section != "results" && text(item, "provider") != section {
+                    section = "more"
+                }
+                result.push(put(item, "resultGroup", .Str(section.clone())))
+            }
         }
         app.results = result
     } else {

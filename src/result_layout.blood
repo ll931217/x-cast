@@ -7,6 +7,8 @@ priv fn group_name(item: std.json.Value, mode: str) -> str {
         "favorites" => "FAVORITES"
         "suggestions" => "RECENTLY USED"
         "apps" => "APPLICATIONS"
+        "i3-windows" => "WINDOWS & WORKSPACES"
+        "more" => "MORE MATCHES"
         "commands" => "COMMANDS"
         "fallback-commands" => "WEB SEARCH"
         "answers:history" => "HISTORY"
@@ -23,6 +25,7 @@ priv fn detail_text(item: std.json.Value, status: Status, width: f32) -> str {
     if !windows.is_empty() { return if alias.is_empty() { windows } else { "$alias  ·  $windows" } }
     if !alias.is_empty() { return "Alias  $alias" }
     if status.root && width < 500.0 { return "" }
+    if field(item, "provider") == "emoji-picker" { return "Emoji" }
     let subtitle = field(item, "subtitle")
     if !subtitle.is_empty() { return subtitle.replace("\n", " ") }
     if field(item, "resultGroup") == "apps" { return "" }

@@ -158,7 +158,7 @@ priv fn field(item: std.json.Value, key: str) -> str {
 pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { std.sys.Fs, ui.WindowHost, Desktop } {
     let p = w.panel.colors
     let width = w.panel.width
-    let detail_width = if status.preview.is_empty() { 0.0 } else if width < 600.0 { width - 1.0 } else { width * 0.42 }
+    let detail_width = if status.preview.is_empty() { 0.0 } else if width < 600.0 || items.is_empty() { width - 1.0 } else { width * 0.42 }
     w.panel.detail_width = detail_width
     let list_width = width - detail_width
     let fixed = (if status.notice.title.is_empty() { 127.0 } else { 161.0 }) +
@@ -206,7 +206,7 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         let available = std.num.max(32.0, list_width - detail_size - (if status.root { 128.0 } else { 92.0 }))
         let answer = field(item, "id") == "calculator:answer"
         let quiet = status.root && (field(item, "provider") == "web-search" ||
-            (group == "MATCHES" && !title.lower().contains(status.needle.lower()) &&
+            ((group == "MATCHES" || group == "MORE MATCHES" || group == "APPLICATIONS") && !title.lower().contains(status.needle.lower()) &&
                 !field(item, "alias").lower().contains(status.needle.lower())))
         w.panel.lines.push(ResultLine {
             title: ui.tokens.fit(title, (available / (p.body * (if answer { 0.98 } else { 0.66 }))).to_u64(), .Right)
@@ -231,14 +231,16 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
     w.panel.preview_lines.clear()
     w.panel.detail_offset = 0
     if detail_width > 0.0 {
-        content = std.num.max(content, std.num.min(w.limit - fixed, row * 7.0 + 12.0))
         let columns = std.num.max(4.0, (detail_width - 34.0) / (p.small * 0.66)).to_u64()
-        w.panel.detail_count = std.num.max(1.0, (content - 50.0) / (p.small + 7.0)).to_u64()
         let at: u64 = 0
         while at <= status.preview.len() {
             let part = ui.tokens.next_wrapped_line(status.preview, columns, mut at)
             w.panel.preview_lines.push(status.preview[part.start..part.end].clone())
         }
+        let wanted = 58.0 + w.panel.preview_lines.len().to_f32() * (p.small + 7.0)
+        let body = std.num.clamp(wanted, 110.0, row * 8.0 + 12.0)
+        content = std.num.max(content, std.num.min(w.limit - fixed, body))
+        w.panel.detail_count = std.num.max(1.0, (content - 50.0) / (p.small + 7.0)).to_u64()
     }
     let height = (fixed + content).to_u32()
     if height != w.height || w.refocus {
