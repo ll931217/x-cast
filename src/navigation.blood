@@ -102,9 +102,14 @@ priv fn keypress(mut app: Launcher, event: u64) needs { std.sys.Env, std.sys.Fs,
     }
     if key == 122 {
         if (app.mode == "root" || app.mode == "commands") && !app.undo.before.is_null() {
+            let restored = app.undo.command_id.clone()
             let error = xcast.store.undo_commands(mut app.state, app.undo)
             app.undo = xcast.store.Undo {}
             if !error.is_empty() { fail Problem { message: error } }
+            if app.mode == "root" {
+                app.home = bookmark(app)
+                if !restored.is_empty() { app.home.id = restored }
+            }
             app.notice = xcast.ui.Notice { title: "Restored", success: true }
             update(mut app)
         }

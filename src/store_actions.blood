@@ -190,6 +190,7 @@ pub fn generic(mut state: State, id: str, action: str) -> std.json.Value needs {
 pub struct Undo {
     before: std.json.Value = .Null
     after: std.json.Value = .Null
+    command_id: str = ""
 }
 
 // Guard both the in-memory command map and its persisted source. Never
