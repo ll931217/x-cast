@@ -187,7 +187,6 @@ priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Proces
     }
     root_panel(mut app)
     app.notice = xcast.ui.Notice { title, success: text(toast, "style") == "success" }
-    if !app.undo.before.is_null() { app.notice.title.push("  ·  Ctrl+Z to undo") }
     paint(mut app)
 }
 
@@ -198,7 +197,7 @@ priv fn save_preference(mut app: Launcher, row: std.json.Value) needs { std.sys.
         let _ = service(mut app, "settings.updateCommandSettings", patch)?
         app.undo = if text(row, "subtitle") == "Enabled" { xcast.store.Undo { before, after: app.state.commands.clone() } }
             else { xcast.store.Undo {} }
-        app.notice = xcast.ui.Notice { title: if app.undo.before.is_null() { "Enabled" } else { "Disabled  ·  Ctrl+Z to undo" }, success: true }
+        app.notice = xcast.ui.Notice { title: if app.undo.before.is_null() { "Enabled" } else { "Disabled" }, success: true }
         let index = app.selected
         update(mut app)
         if index < app.results.len() { app.selected = index; paint(mut app) }

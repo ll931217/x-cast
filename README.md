@@ -164,6 +164,8 @@ Script Commands remain ordinary executables and use their own interpreters.
 | Ctrl+/ | Search keyboard shortcuts and prefixes |
 | Ctrl+O | Toggle the selected result’s preview |
 | Ctrl+Page Up or Ctrl+Page Down | Scroll the preview |
+| Ctrl+Shift+F | Add or remove the selected favorite |
+| Ctrl+Alt+↑ or Ctrl+Alt+↓ | Reorder a favorite |
 | Ctrl+Z | Undo the last command disable or favorite removal |
 | Ctrl+1 through Ctrl+9 | Pick a visible result |
 | Ctrl+, | Open settings, including theme presets and Manage Commands |
@@ -297,9 +299,13 @@ fallbacks:
 
 New profiles use the Blood theme. To switch an existing profile, press
 **Ctrl+,**, type **Blood** and press **Enter**. Selecting a preset replaces
-the current palette and clears any Alacritty import. To disable motion in
-the position indicator, set `X_CAST_REDUCED_MOTION=1` in the host environment
-and restart the host.
+the current palette and clears any Alacritty import.
+
+Selection takes effect immediately, even while the red marker moves.
+Press **Enter** at any point to run the highlighted result. A star marks
+favorites. To turn off all transitions, including previews, menus, filters,
+feedback and theme changes, set `X_CAST_REDUCED_MOTION=1` in the host
+environment and restart the host.
 
 ![Settings with the Blood theme active and controls for navigation, search and zoom](docs/screenshots/settings.png)
 

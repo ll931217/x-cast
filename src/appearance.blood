@@ -31,6 +31,8 @@ priv fn brightness(c: ui.Color) -> f32 {
 }
 
 priv fn theme_ink(a: Palette, b: Palette, bg: ui.Color, t: f32) -> ui.Color {
+    if t <= 0.0 { return a.fg }
+    if t >= 1.0 { return b.fg }
     let first = brightness(a.fg)
     let last = brightness(b.fg)
     if (first > brightness(a.bg)) == (last > brightness(b.bg)) { return a.fg.mix_srgb(b.fg, t) }
@@ -53,6 +55,13 @@ priv fn step_theme(mut blend: ThemeBlend, mut p: Palette, now: u64) -> bool {
     p.edge = a.edge.mix_srgb(b.edge, t)
     p.error = a.error.mix_srgb(b.error, t)
     true
+}
+
+test "custom foreground colors remain exact at either end of a polarity change" {
+    let dark = palette(.Null, 1.0)
+    let gray = Palette { bg: ui.Color.srgb(102, 102, 102, 1.0), fg: dark.bg, ..dark.clone() }
+    assert theme_ink(dark, gray, gray.bg, 1.0) == gray.fg
+    assert theme_ink(gray, dark, gray.bg, 0.0) == gray.fg
 }
 
 test "theme previews preserve current colors across interruptions and settle on hide" {

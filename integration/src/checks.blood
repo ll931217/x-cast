@@ -93,7 +93,8 @@ priv fn restore_selection(bin: str, pid: u32)
     let expected = hits.at(1)?.get("data")?.get("text")?.as_str() ?? fail Problem { message: "Missing second snippet" }
     let _ = cli(bin, ["search", ";Return probe"])?
     let _ = run("xdotool", ["search", "--sync", "--onlyvisible", "--all", "--pid", "$pid", "--class", "^x-cast$",
-        "windowfocus", "--sync", "key", "--clearmodifiers", "Down", "ctrl+o", "ctrl+k", "Escape", "ctrl+slash", "Escape", "Return"], 8_000_000_000)?
+        "windowfocus", "--sync", "key", "--clearmodifiers", "Down", "ctrl+shift+f", "ctrl+shift+f", "ctrl+z",
+        "ctrl+o", "ctrl+k", "Escape", "ctrl+slash", "Escape", "Return"], 8_000_000_000)?
     clipboard(expected)?
 }
 

@@ -40,8 +40,8 @@ priv struct Panel {
 
 priv enum Message { Press { key: u64 }, Edit { change: ui.FieldChange } }
 
-priv fn control(mut v: ui.View<Message>, p: Palette, key: str, label: str, code: u64, primary: bool) {
-    let style = ui.Style {
+priv fn control_style(p: Palette, primary: bool) -> ui.Style {
+    ui.Style {
         bg: .Some(if primary { p.accent } else { p.bg })
         hover_bg: .Some(if primary { p.accent.mix_srgb(p.fg, 0.16) } else { p.edge })
         color: .Some(if primary { p.bg } else { p.fg })
@@ -49,7 +49,10 @@ priv fn control(mut v: ui.View<Message>, p: Palette, key: str, label: str, code:
         pad: ui.Insets { left: 10.0, right: 10.0, top: 5.0, bottom: 5.0 }
         border_w: if primary { 0.0 } else { 1.0 }, border: .Some(p.edge)
     }
-    v.button_styled(key, label, v.style(style), .Press { key: code })
+}
+
+priv fn control(mut v: ui.View<Message>, p: Palette, key: str, label: str, code: u64, primary: bool) {
+    v.button_styled(key, label, v.style(control_style(p, primary)), .Press { key: code })
 }
 
 // Blood's Linux host has a single fallback face. Use a CJK face explicitly
@@ -105,7 +108,9 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
             let clip = ui.Style { clip_children: true, opacity: s.motion.scope.value }
             v.row("scope", ui.Box { w: .Fixed { pt: width * s.motion.scope.value }, style: v.style(clip) }) { mut v =>
                 if s.status.scope.is_empty() {
-                    v.text("leaving", label, v.style(typeface(p.fg, p.small, 17)))
+                    v.row("leaving", ui.Box { w: .Hug, style: v.style(control_style(p, false)) }) { mut v =>
+                        v.text("label", label, v.style(typeface(p.fg, p.small, 17)))
+                    }
                 } else { control(mut v, p, "clear", label, 103, false) }
             }
         }
@@ -161,12 +166,17 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
     }
     if !info.notice.title.is_empty() {
         let ink = if info.notice.success { p.fg } else { p.error }
-        let label = if info.notice.success { "Done" } else { "Error" }
+        let compact = s.width < 530.0
+        let label = if !info.notice.success { "Error  " } else if compact { "" } else { "Done  " }
         let fade = s.motion.notice.value
         let accent = if info.notice.success { p.accent } else { p.error }
         let flash = ui.Style { opacity: fade, bg: .Some(accent.scale_alpha(0.24 * (1.0 - fade))) }
-        v.row("notice", ui.Box { h: .Fixed { pt: 34.0 }, pad, align: .Center, style: v.style(flash) }) { mut v =>
-            v.text_box("label", "$label  ${info.notice.title}", .Fill, .Fixed { pt: p.small + 5.0 }, v.style(typeface(ink, p.small, 17)))
+        v.row("notice", ui.Box { h: .Fixed { pt: 34.0 }, pad, gap: 12.0, align: .Center, style: v.style(flash) }) { mut v =>
+            let text = "${label}${info.notice.title}"
+            v.text_box("label", text, .Fill, .Fixed { pt: p.small + 5.0 }, v.style(typeface(ink, p.small, 17)))
+            if info.can_undo && info.notice.success {
+                v.text("undo", if compact { "Ctrl+Z" } else { "Ctrl+Z to undo" }, v.style(typeface(p.fg, p.small, 17)))
+            }
         }
     }
     v.row("track", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(fill(p.edge)) }) { mut v =>
