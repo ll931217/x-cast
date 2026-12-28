@@ -62,9 +62,9 @@ priv fn draw_title(mut v: ui.View<Message>, line: ResultLine, p: Palette, needle
     }
 }
 
-priv fn group_label(mut v: ui.View<Message>, i: u64, p: Palette, label: str) {
+priv fn group_label(mut v: ui.View<Message>, i: u64, p: Palette, label: str, shift: f32) {
     v.row_ix(100 + i, ui.Box { h: .Fixed { pt: 26.0 }, gap: 12.0, align: .Center,
-        pad: ui.Insets { left: 20.0, right: 20.0 } }) { mut v =>
+        pad: ui.Insets { left: 20.0 + shift, right: 20.0 - shift } }) { mut v =>
         v.text("group", label, v.style(typeface(p.fg.with_alpha(0.65), p.small, 17)))
         v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(fill(p.edge)) })
     }

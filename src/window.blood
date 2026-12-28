@@ -68,6 +68,7 @@ pub fn Window.hide(mut w: Window) needs { ui.WindowHost } {
     if w.mapped { w.sh.set_visible(false) }
     w.mapped = false
     w.presented = false
+    w.panel.star_id = ""
     let _ = step_motion(mut w.panel.motion, std.u64.MAX)
     w.focused = false
     w.panel.ctrl = false
@@ -207,7 +208,9 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         let detail = detail_text(item, status, list_width)
         let icon = if status.root { w.icons.result(mut w.sh, item, w.icon_size) } else { ui.ImageId.none() }
         let detail_size = if detail.is_empty() { 0.0 } else { std.num.min(216.0, list_width / 3.0) }
-        let available = std.num.max(32.0, list_width - detail_size - (if status.root { 128.0 } else { 92.0 }))
+        let favorite = status.root && (item.get("favoriteOrder") ?? std.json.Value.Null).is_number()
+        let star_width = if favorite { 32.0 } else { 0.0 }
+        let available = std.num.max(32.0, list_width - detail_size - star_width - (if status.root { 128.0 } else { 92.0 }))
         let answer = field(item, "id") == "calculator:answer"
         let quiet = status.root && (field(item, "provider") == "web-search" ||
             ((group == "MATCHES" || group == "MORE MATCHES" || group == "APPLICATIONS") && !title.lower().contains(status.needle.lower()) &&
@@ -215,7 +218,8 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         w.panel.lines.push(ResultLine {
             title: ui.tokens.fit(title, (available / (p.body * (if answer { 0.98 } else { 0.66 }))).to_u64(), .Right)
             detail: ui.tokens.fit(detail, (detail_size / (p.small * 0.66)).to_u64(), .Right)
-            icon, selected: pos == index, heading, quiet, answer, detail_size
+            icon, selected: pos == index, heading, quiet, answer, detail_size, favorite
+            id: if pos == index && status.root { field(item, "id") } else { "" }
         })
     }
     w.panel.row_height = row

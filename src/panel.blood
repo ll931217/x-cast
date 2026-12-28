@@ -5,6 +5,8 @@ priv struct ResultLine {
     detail: str
     icon: ui.ImageId
     selected: bool
+    id: str
+    favorite: bool
     heading: str
     quiet: bool
     answer: bool
@@ -27,6 +29,8 @@ priv struct Panel {
     visible_lines: u64 = 9
     motion: Motion = Motion {}
     ctrl: bool = false
+    chip: str = ""
+    star_id: str = ""
     detail_width: f32 = 0.0
     preview_lines: Vec<str> = []
     detail_offset: u64 = 0
@@ -94,9 +98,16 @@ priv fn header(s: Panel, mut v: ui.View<Message>) {
                     |move change| .Edit { change: move change })
             }
         }
-        if !s.status.scope.is_empty() {
-            let scope = ui.tokens.fit(s.status.scope, if s.width < 530.0 { 8 } else { 14 }, .Right)
-            control(mut v, p, "clear", "$scope  ×", 103, false)
+        if s.motion.scope.value > 0.0 {
+            let scope = ui.tokens.fit(s.chip, if s.width < 530.0 { 8 } else { 14 }, .Right)
+            let label = "$scope  ×"
+            let width = v.measure_text(label, ui.Font.sized(p.small, 17)) + 22.0
+            let clip = ui.Style { clip_children: true, opacity: s.motion.scope.value }
+            v.row("scope", ui.Box { w: .Fixed { pt: width * s.motion.scope.value }, style: v.style(clip) }) { mut v =>
+                if s.status.scope.is_empty() {
+                    v.text("leaving", label, v.style(typeface(p.fg, p.small, 17)))
+                } else { control(mut v, p, "clear", label, 103, false) }
+            }
         }
         if s.status.root && s.width >= 680.0 { control(mut v, p, "help", "Help  Ctrl+/", 47, false) }
         control(mut v, p, "escape", "Esc", 65307, false)
@@ -110,10 +121,10 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
     for i in 0..s.lines.len() {
         let line = s.lines[i]
         let chosen = line.selected
-        if !line.heading.is_empty() { group_label(mut v, i, p, line.heading) }
+        if !line.heading.is_empty() { group_label(mut v, i, p, line.heading, s.motion.menu.value) }
         v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, align: .Center, gap: 12.0,
-            pad: ui.Insets { right: 20.0 }, style: if chosen { selected } else { normal } }) { mut v =>
-            v.rect("mark", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill })
+            pad: ui.Insets { left: 15.0 + s.motion.menu.value, right: 20.0 - s.motion.menu.value },
+            style: if chosen { selected } else { normal } }) { mut v =>
             let number = ui.Style { font: ui.Font.aligned(p.small, 17, .Center),
                 color: .Some(if chosen { p.bg } else if s.ctrl { p.accent } else { p.fg.with_alpha(0.59) }) }
             v.row("slot", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 }, align: .Center,
@@ -123,6 +134,11 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
             }
             if s.status.root { v.image("icon", ui.Size { w: 24.0, h: 24.0 }, line.icon) }
             draw_title(mut v, line, p, s.status.needle)
+            let star = if chosen && s.status.root { s.motion.favorite.value } else if line.favorite { 1.0 } else { 0.0 }
+            if star > 0.0 {
+                let ink = typeface(p.accent.scale_alpha(star), 17.0, 19)
+                v.text_box("favorite", "★", .Fixed { pt: 20.0 }, .Hug, v.style(ink))
+            }
             if !line.detail.is_empty() {
                 let width = line.detail_size
                 v.text_box("detail", line.detail, .Fixed { pt: width }, .Fixed { pt: p.small + 5.0 },
@@ -146,7 +162,10 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
     if !info.notice.title.is_empty() {
         let ink = if info.notice.success { p.fg } else { p.error }
         let label = if info.notice.success { "Done" } else { "Error" }
-        v.row("notice", ui.Box { h: .Fixed { pt: 34.0 }, pad, align: .Center }) { mut v =>
+        let fade = s.motion.notice.value
+        let accent = if info.notice.success { p.accent } else { p.error }
+        let flash = ui.Style { opacity: fade, bg: .Some(accent.scale_alpha(0.24 * (1.0 - fade))) }
+        v.row("notice", ui.Box { h: .Fixed { pt: 34.0 }, pad, align: .Center, style: v.style(flash) }) { mut v =>
             v.text_box("label", "$label  ${info.notice.title}", .Fill, .Fixed { pt: p.small + 5.0 }, v.style(typeface(ink, p.small, 17)))
         }
     }

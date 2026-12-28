@@ -29,20 +29,52 @@ priv fn Track.step(mut t: Track, now: u64, duration: u64) -> bool {
     true
 }
 
-@derive(Copy)
 priv struct Motion {
     bar: Track = Track {}
     rail: Track = Track {}
     first: u64 = 0
+    favorite: Track = Track {}
+    notice: Track = Track {}
+    menu: Track = Track {}
+    scope: Track = Track {}
 }
 
 priv fn step_motion(mut m: Motion, now: u64) -> bool {
     let bar = m.bar.step(now, 160_000_000)
     let rail = m.rail.step(now, 90_000_000)
-    bar || rail
+    let favorite = m.favorite.step(now, 120_000_000)
+    let notice = m.notice.step(now, 150_000_000)
+    let menu = m.menu.step(now, 140_000_000)
+    let scope = m.scope.step(now, 100_000_000)
+    bar || rail || favorite || notice || menu || scope
+}
+
+priv fn menu_depth(mode: str) -> u64 {
+    match mode {
+        "actions" | "help" | "settings" | "filters" => 1
+        "commands" | "editor" => 2
+        _ => 0
+    }
+}
+
+priv fn track_controls(mut s: Panel, status: Status, now: u64, animate: bool) {
+    if status.mode != s.status.mode || !animate {
+        let from = menu_depth(s.status.mode)
+        let to = menu_depth(status.mode)
+        let move_list = animate && from != to && (from > 0 || s.status.root) && (to > 0 || status.root)
+        let shift = if from < to { 8.0 } else { -8.0 }
+        s.motion.menu = if move_list { Track { value: shift, start: shift, since: now } } else { Track {} }
+    }
+    if !status.scope.is_empty() { s.chip = status.scope.clone() }
+    s.motion.scope.aim(if status.scope.is_empty() { 0.0 } else { 1.0 }, now, animate && status.root)
+    if status.notice.title != s.status.notice.title || status.notice.success != s.status.notice.success {
+        s.motion.notice = Track {}
+    }
+    s.motion.notice.aim(if status.notice.title.is_empty() { 0.0 } else { 1.0 }, now, animate && !status.notice.title.is_empty())
 }
 
 priv fn track_results(mut s: Panel, status: Status, first: u64, index: u64, total: u64, now: u64, animate: bool) {
+    track_controls(mut s, status, now, animate)
     let same = animate && s.status.mode == status.mode && s.status.scope == status.scope &&
         s.status.needle == status.needle
     let ratio = if total <= 1 { 0.0 } else { (index + 1).to_f32() / total.to_f32() }
@@ -50,12 +82,37 @@ priv fn track_results(mut s: Panel, status: Status, first: u64, index: u64, tota
     let y: f32 = 6.0
     for line in s.lines {
         if !line.heading.is_empty() { y += 26.0 }
-        if line.selected { break }
+        if line.selected {
+            if status.root {
+                let changed = animate && !line.id.is_empty() && line.id == s.star_id
+                s.motion.favorite.aim(if line.favorite { 1.0 } else { 0.0 }, now, changed)
+                s.star_id = line.id.clone()
+            }
+            break
+        }
         y += s.row_height
     }
     let nearby = (y - s.motion.rail.target).abs() <= s.row_height + 26.0
     s.motion.rail.aim(y, now, same && first == s.motion.first && nearby && total > 1)
     s.motion.first = first
+}
+
+test "menu, scope and feedback run independently and snap when motion is disabled" {
+    let root = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false, mode: "root" }
+    let s = Panel { colors: palette(.Null, 1.0), logo: ui.ImageId.none(), status: root.clone() }
+    let menu = Status { mode: "actions", root: false, ..root.clone() }
+    track_controls(mut s, menu, 0, true)
+    assert s.motion.menu.value == 8.0
+    s.status = menu
+    let filtered = Status { scope: "File", notice: Notice { title: "Saved", success: true }, ..root.clone() }
+    track_controls(mut s, filtered, 1, true)
+    assert s.motion.menu.value == -8.0
+    assert step_motion(mut s.motion, 100000001)
+    assert s.motion.scope.value == 1.0 && s.motion.menu.value < 0.0
+    assert s.motion.notice.value > 0.0 && s.motion.notice.value < 1.0
+    track_controls(mut s, filtered, 110000000, false)
+    assert s.motion.notice.value == 1.0 && s.motion.menu.value == 0.0
+    assert !step_motion(mut s.motion, 110000001)
 }
 
 test "interruptions retarget from the presented frame and settled tracks stay idle" {
