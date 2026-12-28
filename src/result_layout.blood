@@ -72,9 +72,12 @@ priv fn group_label(mut v: ui.View<Message>, i: u64, p: Palette, label: str, shi
 
 priv fn draw_preview(mut v: ui.View<Message>, s: Panel) {
     let p = s.colors
-    v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(fill(p.edge)) })
+    let fade = s.motion.preview.value
+    let shift = 8.0 * (1.0 - fade)
+    v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(fill(p.edge.scale_alpha(fade))) })
     v.col("details", ui.Box { w: .Fixed { pt: s.detail_width }, h: .Fill,
-        pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        pad: ui.Insets { left: 16.0 + shift, right: 16.0 - shift, top: 12.0 },
+        style: v.style(ui.Style { clip_children: true, opacity: fade }) }) { mut v =>
         let stop = std.num.min(s.preview_lines.len(), s.detail_offset + s.detail_count)
         let label = if s.status.preview_label.is_empty() { "PREVIEW" } else { std.text.upper(s.status.preview_label) }
         v.row("caption", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>

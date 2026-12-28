@@ -1,7 +1,82 @@
 namespace xcast.ui
 
+priv struct ThemeBlend {
+    from: Palette
+    to: Palette
+    amount: Track = Track {}
+}
+
+priv fn change_theme(mut blend: ThemeBlend, mut visible: Palette, next: Palette, animate: bool) {
+    if !animate {
+        blend.amount = Track {}
+        blend.to = next.clone()
+        visible = next.clone()
+        return
+    }
+    // The list uses final font metrics immediately, even while colors settle.
+    visible.body = next.body
+    visible.small = next.small
+    let old = blend.to
+    if old.bg == next.bg && old.fg == next.fg && old.accent == next.accent &&
+        old.selected == next.selected && old.edge == next.edge && old.error == next.error { return }
+    blend.from = visible.clone()
+    blend.to = next.clone()
+    blend.amount = Track { target: 1.0 }
+}
+
+// ui.Color stores linear channels. Opposite-polarity inks would pass
+// through the background, so switch between them at equal contrast.
+priv fn brightness(c: ui.Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05
+}
+
+priv fn theme_ink(a: Palette, b: Palette, bg: ui.Color, t: f32) -> ui.Color {
+    let first = brightness(a.fg)
+    let last = brightness(b.fg)
+    if (first > brightness(a.bg)) == (last > brightness(b.bg)) { return a.fg.mix_srgb(b.fg, t) }
+    let surface = brightness(bg)
+    let lighter = surface * surface < first * last
+    if lighter == (first > last) { a.fg } else { b.fg }
+}
+
+priv fn step_theme(mut blend: ThemeBlend, mut p: Palette, now: u64) -> bool {
+    if blend.amount.value == blend.amount.target { return false }
+    if blend.amount.since == 0 && now != std.u64.MAX { blend.amount.since = now }
+    let _ = advance_theme(mut blend.amount, now)
+    let t = blend.amount.value
+    let a = blend.from
+    let b = blend.to
+    p.bg = a.bg.mix_srgb(b.bg, t)
+    p.fg = theme_ink(a, b, p.bg, t)
+    p.accent = a.accent.mix_srgb(b.accent, t)
+    p.selected = a.selected.mix_srgb(b.selected, t)
+    p.edge = a.edge.mix_srgb(b.edge, t)
+    p.error = a.error.mix_srgb(b.error, t)
+    true
+}
+
+test "theme previews preserve current colors across interruptions and settle on hide" {
+    let initial = palette(.Null, 1.0)
+    let p = initial.clone()
+    let blend = ThemeBlend { from: p.clone(), to: p.clone() }
+    let next = Palette { bg: ui.Color.srgb(240, 210, 192, 1.0), fg: initial.bg, body: 18.0, ..p.clone() }
+    change_theme(mut blend, mut p, next, true)
+    assert p.body == 18.0 && p.bg == initial.bg
+    assert step_theme(mut blend, mut p, 1)
+    assert step_theme(mut blend, mut p, 90000001)
+    let mid = p.bg
+    assert mid != next.bg && mid != initial.bg && p.fg == next.fg
+    change_theme(mut blend, mut p, next, true)
+    assert blend.amount.since == 1
+    change_theme(mut blend, mut p, initial, true)
+    assert step_theme(mut blend, mut p, 90000002) && p.bg == mid
+    assert step_theme(mut blend, mut p, std.u64.MAX) && p.bg == initial.bg
+    change_theme(mut blend, mut p, next, false)
+    assert p.bg == next.bg && !step_theme(mut blend, mut p, 90000003)
+}
+
 pub fn Window.style(mut w: Window, theme: std.json.Value, zoom: f64) needs { ui.WindowHost } {
-    w.panel.colors = palette(theme, zoom)
+    change_theme(mut w.theme, mut w.panel.colors, palette(theme, zoom), w.animate && w.presented)
     let font = theme.get("font") ?? std.json.Value.Null
     let family = field(font, "family").trim()
     let face = if family.is_empty() || family == "OpenMono Kinky" || family.contains("/") || family.contains("\0") {

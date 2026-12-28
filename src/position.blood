@@ -29,6 +29,10 @@ priv fn Track.step(mut t: Track, now: u64, duration: u64) -> bool {
     true
 }
 
+priv fn advance_theme(mut amount: Track, now: u64) -> bool {
+    amount.step(now, 180_000_000)
+}
+
 priv struct Motion {
     bar: Track = Track {}
     rail: Track = Track {}
@@ -37,6 +41,7 @@ priv struct Motion {
     notice: Track = Track {}
     menu: Track = Track {}
     scope: Track = Track {}
+    preview: Track = Track {}
 }
 
 priv fn step_motion(mut m: Motion, now: u64) -> bool {
@@ -46,7 +51,8 @@ priv fn step_motion(mut m: Motion, now: u64) -> bool {
     let notice = m.notice.step(now, 150_000_000)
     let menu = m.menu.step(now, 140_000_000)
     let scope = m.scope.step(now, 100_000_000)
-    bar || rail || favorite || notice || menu || scope
+    let preview = m.preview.step(now, 130_000_000)
+    bar || rail || favorite || notice || menu || scope || preview
 }
 
 priv fn menu_depth(mode: str) -> u64 {
@@ -77,6 +83,7 @@ priv fn track_results(mut s: Panel, status: Status, first: u64, index: u64, tota
     track_controls(mut s, status, now, animate)
     let same = animate && s.status.mode == status.mode && s.status.scope == status.scope &&
         s.status.needle == status.needle
+    s.motion.preview.aim(if status.preview.is_empty() { 0.0 } else { 1.0 }, now, same)
     let ratio = if total <= 1 { 0.0 } else { (index + 1).to_f32() / total.to_f32() }
     s.motion.bar.aim(ratio, now, same && total > 1)
     let y: f32 = 6.0
@@ -113,6 +120,22 @@ test "menu, scope and feedback run independently and snap when motion is disable
     track_controls(mut s, filtered, 110000000, false)
     assert s.motion.notice.value == 1.0 && s.motion.menu.value == 0.0
     assert !step_motion(mut s.motion, 110000001)
+}
+
+test "keyboard movement updates preview content without replaying the reveal" {
+    let root = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false, mode: "root" }
+    let s = Panel { colors: palette(.Null, 1.0), logo: ui.ImageId.none(), status: root.clone() }
+    let first = Status { preview: "One", ..root.clone() }
+    track_results(mut s, first, 0, 0, 2, 0, true)
+    assert step_motion(mut s.motion, 65000000)
+    assert s.motion.preview.value == 0.875
+    s.status = first
+    let second = Status { preview: "Two", ..root.clone() }
+    track_results(mut s, second, 0, 1, 2, 65000000, true)
+    assert step_motion(mut s.motion, 130000000)
+    assert s.motion.preview.value == 1.0
+    track_results(mut s, root, 0, 1, 2, 140000000, false)
+    assert s.motion.preview.value == 0.0 && !step_motion(mut s.motion, 140000001)
 }
 
 test "interruptions retarget from the presented frame and settled tracks stay idle" {

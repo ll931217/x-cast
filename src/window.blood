@@ -11,6 +11,7 @@ pub struct Window {
     priv icon_size: u64
     priv face: str = ""
     priv presented: bool = false
+    priv theme: ThemeBlend
     priv animate: bool
     priv mapped: bool = false
     priv focused: bool = false
@@ -44,7 +45,8 @@ pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.s
     let status = Status { message: "", confirmation: "", action: "", root: true, show_empty: false, notice: Notice {}, vim: false }
     let panel = Panel { colors: palette(.Null, 1.0), logo, status }
     let animate = (std.sys.Env.var("X_CAST_REDUCED_MOTION") ?? "") != "1"
-    .Some(Window { sh, panel, icons, icon_size, assets: assets.clone(), scene: ui.Scene.open<Message>(512, 768.0, 540.0), animate })
+    let theme = ThemeBlend { from: panel.colors.clone(), to: panel.colors.clone() }
+    .Some(Window { sh, panel, theme, icons, icon_size, assets: assets.clone(), scene: ui.Scene.open<Message>(512, 768.0, 540.0), animate })
 }
 
 pub fn Window.show(mut w: Window, mode: str) needs { ui.WindowHost, std.sys.Process } {
@@ -70,6 +72,7 @@ pub fn Window.hide(mut w: Window) needs { ui.WindowHost } {
     w.presented = false
     w.panel.star_id = ""
     let _ = step_motion(mut w.panel.motion, std.u64.MAX)
+    let _ = step_theme(mut w.theme, mut w.panel.colors, std.u64.MAX)
     w.focused = false
     w.panel.ctrl = false
     w.panel.event = 0
@@ -88,7 +91,9 @@ pub fn Window.input(mut w: Window, query: str, hint: str, secret: bool) {
 }
 
 pub fn Window.draw_frame(mut w: Window) needs { ui.WindowHost, std.sys.Clock } {
-    if step_motion(mut w.panel.motion, std.sys.Clock.now()) { w.scene.invalidate() }
+    let now = std.sys.Clock.now()
+    let colors = step_theme(mut w.theme, mut w.panel.colors, now)
+    if step_motion(mut w.panel.motion, now) || colors { w.scene.invalidate() }
     w.presented = true
     let kind = w.scene.step_host(w.panel, mut w.sh)
     if !(kind is .Idle) || w.sh.has_pending_submit() {

@@ -207,6 +207,13 @@ impl ui.App<Message> for Panel {
                             v.col("selection", ui.Box.fill()) { mut v =>
                                 let at = ui.Rect.new(0.0, s.motion.rail.value, 3.0, s.row_height)
                                 let _ = v.paint_rect(ui.PaintRect { at, fill: p.accent })
+                                // On close reveal the full list without retaining preview text.
+                                if s.detail_width == 0.0 && s.motion.preview.value > 0.0 {
+                                    let width = if s.width < 600.0 { s.width } else { s.width * 0.42 }
+                                    let fade = s.motion.preview.value
+                                    let cover = ui.Rect.new(8.0 * (1.0 - fade), 0.0, width, v.height())
+                                    let _ = v.paint_rect(ui.PaintRect { at: cover, pin_x: .End, fill: p.bg.scale_alpha(fade * 0.25) })
+                                }
                             }
                         }
                     }
