@@ -25,7 +25,7 @@ priv struct Panel {
     offset: u64 = 0
     slot_offset: u64 = 0
     visible_lines: u64 = 9
-    progress: f32 = 0.0
+    motion: Motion = Motion {}
     ctrl: bool = false
     detail_width: f32 = 0.0
     preview_lines: Vec<str> = []
@@ -113,8 +113,7 @@ priv fn results(s: Panel, mut v: ui.View<Message>) {
         if !line.heading.is_empty() { group_label(mut v, i, p, line.heading) }
         v.row_ix(i, ui.Box { h: .Fixed { pt: s.row_height }, align: .Center, gap: 12.0,
             pad: ui.Insets { right: 20.0 }, style: if chosen { selected } else { normal } }) { mut v =>
-            v.rect("mark", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
-                style: if chosen { v.style(fill(p.accent)) } else { ui.StyleId.none() } })
+            v.rect("mark", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill })
             let number = ui.Style { font: ui.Font.aligned(p.small, 17, .Center),
                 color: .Some(if chosen { p.bg } else if s.ctrl { p.accent } else { p.fg.with_alpha(0.59) }) }
             v.row("slot", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 }, align: .Center,
@@ -152,8 +151,8 @@ priv fn footer(s: Panel, mut v: ui.View<Message>) {
         }
     }
     v.row("track", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(fill(p.edge)) }) { mut v =>
-        if s.progress > 0.0 {
-            v.rect("value", ui.Box { w: .Fixed { pt: s.width * s.progress }, h: .Fill, style: v.style(fill(p.accent)) })
+        if s.motion.bar.value > 0.0 {
+            v.rect("value", ui.Box { w: .Fixed { pt: s.width * s.motion.bar.value }, h: .Fill, style: v.style(fill(p.accent)) })
         }
     }
     v.row("bar", ui.Box { h: .Fixed { pt: 56.0 }, pad, gap: 8.0, align: .Center }) { mut v =>
@@ -183,7 +182,15 @@ impl ui.App<Message> for Panel {
             v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(fill(p.edge)) })
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 if s.detail_width == 0.0 || (s.width >= 600.0 && !s.lines.is_empty()) {
-                    content(s, mut v)
+                    v.stack("list", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                        content(s, mut v)
+                        if !s.lines.is_empty() {
+                            v.col("selection", ui.Box.fill()) { mut v =>
+                                let at = ui.Rect.new(0.0, s.motion.rail.value, 3.0, s.row_height)
+                                let _ = v.paint_rect(ui.PaintRect { at, fill: p.accent })
+                            }
+                        }
+                    }
                 }
                 if s.detail_width > 0.0 { draw_preview(mut v, s) }
             }

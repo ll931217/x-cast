@@ -1,46 +1,75 @@
 namespace xcast.ui
 
+// A new target starts at the last displayed value, including on key repeat.
 @derive(Copy)
-priv struct Position {
-    start: f64 = 0.0
-    target: f64 = 0.0
-    current: f64 = 0.0
+priv struct Track {
+    start: f32 = 0.0
+    target: f32 = 0.0
+    value: f32 = 0.0
     since: u64 = 0
 }
 
-priv fn advance(mut p: Position, target: f64, now: u64, animate: bool) {
-    if p.target != target {
-        p.start = p.current
-        p.target = target
-        p.since = now
-    }
-    let elapsed = now - p.since
-    if !animate || elapsed >= 160_000_000 {
-        p.current = target
-        return
-    }
-    let remaining = 1.0 - elapsed.to_f64() / 160_000_000.0
-    p.current = target + (p.start - target) * remaining * remaining * remaining
+priv fn Track.aim(mut t: Track, target: f32, now: u64, animate: bool) {
+    if !animate { t.value = target }
+    if t.target == target { return }
+    t.start = t.value
+    t.target = target
+    t.since = now
 }
 
-pub fn Window.indicate(mut w: Window, index: u64, total: u64) needs { std.sys.Clock } {
-    let target = if total <= 1 { 0.0 } else { (index + 1).to_f64() / total.to_f64() }
-    if w.position.target == target && w.position.current == target { return }
-    advance(mut w.position, target, std.sys.Clock.now(), w.animate && total > 1)
-    w.panel.progress = w.position.current.to_f32()
-    w.scene.invalidate()
+priv fn Track.step(mut t: Track, now: u64, duration: u64) -> bool {
+    if t.value == t.target { return false }
+    let elapsed = now - t.since
+    if elapsed >= duration {
+        t.value = t.target
+    } else {
+        let rest = 1.0 - elapsed.to_f32() / duration.to_f32()
+        t.value = t.target + (t.start - t.target) * rest * rest * rest
+    }
+    true
 }
 
-test "reversing a result jump starts at the visible position and reduced motion settles immediately" {
-    let p = Position {}
-    advance(mut p, 1.0, 0, true)
-    advance(mut p, 1.0, 80000000, true)
-    let initial = p.current
-    assert initial > 0.0 && initial < 1.0
-    advance(mut p, 0.25, 80000000, true)
-    assert p.current == initial
-    advance(mut p, 0.25, 240000000, true)
-    assert p.current == 0.25
-    advance(mut p, 0.75, 240000001, false)
-    assert p.current == 0.75
+@derive(Copy)
+priv struct Motion {
+    bar: Track = Track {}
+    rail: Track = Track {}
+    first: u64 = 0
+}
+
+priv fn step_motion(mut m: Motion, now: u64) -> bool {
+    let bar = m.bar.step(now, 160_000_000)
+    let rail = m.rail.step(now, 90_000_000)
+    bar || rail
+}
+
+priv fn track_results(mut s: Panel, status: Status, first: u64, index: u64, total: u64, now: u64, animate: bool) {
+    let same = animate && s.status.mode == status.mode && s.status.scope == status.scope &&
+        s.status.needle == status.needle
+    let ratio = if total <= 1 { 0.0 } else { (index + 1).to_f32() / total.to_f32() }
+    s.motion.bar.aim(ratio, now, same && total > 1)
+    let y: f32 = 6.0
+    for line in s.lines {
+        if !line.heading.is_empty() { y += 26.0 }
+        if line.selected { break }
+        y += s.row_height
+    }
+    let nearby = (y - s.motion.rail.target).abs() <= s.row_height + 26.0
+    s.motion.rail.aim(y, now, same && first == s.motion.first && nearby && total > 1)
+    s.motion.first = first
+}
+
+test "interruptions retarget from the presented frame and settled tracks stay idle" {
+    let t = Track {}
+    t.aim(1.0, 0, true)
+    assert t.step(45000000, 90000000)
+    assert t.value == 0.875
+    t.aim(0.25, 45000000, true)
+    assert t.step(45000000, 90000000)
+    assert t.value == 0.875
+    assert t.step(135000000, 90000000)
+    assert t.value == 0.25
+    assert !t.step(136000000, 90000000)
+    t.aim(1.0, 137000000, true)
+    t.aim(1.0, 138000000, false)
+    assert t.value == 1.0 && !t.step(139000000, 90000000)
 }

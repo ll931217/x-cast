@@ -10,7 +10,7 @@ pub struct Window {
     priv assets: str
     priv icon_size: u64
     priv face: str = ""
-    priv position: Position = Position {}
+    priv presented: bool = false
     priv animate: bool
     priv mapped: bool = false
     priv focused: bool = false
@@ -67,6 +67,8 @@ pub fn Window.close(mut w: Window) needs { ui.WindowHost } { w.sh.close() }
 pub fn Window.hide(mut w: Window) needs { ui.WindowHost } {
     if w.mapped { w.sh.set_visible(false) }
     w.mapped = false
+    w.presented = false
+    let _ = step_motion(mut w.panel.motion, std.u64.MAX)
     w.focused = false
     w.panel.ctrl = false
     w.panel.event = 0
@@ -84,7 +86,9 @@ pub fn Window.input(mut w: Window, query: str, hint: str, secret: bool) {
     w.scene.invalidate()
 }
 
-pub fn Window.draw_frame(mut w: Window) needs { ui.WindowHost } {
+pub fn Window.draw_frame(mut w: Window) needs { ui.WindowHost, std.sys.Clock } {
+    if step_motion(mut w.panel.motion, std.sys.Clock.now()) { w.scene.invalidate() }
+    w.presented = true
     let kind = w.scene.step_host(w.panel, mut w.sh)
     if !(kind is .Idle) || w.sh.has_pending_submit() {
         let active = w.scene.wants_frame()
@@ -126,7 +130,7 @@ priv fn route(mut w: Window, event: ui.engine.HostEvent) -> u64 needs { ui.Windo
     result
 }
 
-pub fn Window.next(mut w: Window) -> u64 needs { ui.WindowHost, Desktop } {
+pub fn Window.next(mut w: Window) -> u64 needs { ui.WindowHost, Desktop, std.sys.Clock } {
     // Detached launcher children use GLib child watches, independently of rendering.
     let _ = Desktop.dispatch(0, 0)
     if w.mapped {
@@ -155,7 +159,7 @@ priv fn field(item: std.json.Value, key: str) -> str {
     (item.get(key) ?? std.json.Value.Null).as_str() ?? ""
 }
 
-pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { std.sys.Fs, ui.WindowHost, Desktop } {
+pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, status: Status) needs { std.sys.Fs, ui.WindowHost, Desktop, std.sys.Clock } {
     let p = w.panel.colors
     let width = w.panel.width
     let detail_width = if status.preview.is_empty() { 0.0 } else if width < 600.0 || items.is_empty() { width - 1.0 } else { width * 0.42 }
@@ -248,6 +252,8 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         w.sh.set_logical_size(width.to_u32(), height)
         w.scene.input(mut w.panel, .Resize { width, height: height.to_f32() })
     }
+    let animate = w.animate && w.presented && !status.read_only && !w.panel.secret
+    track_results(mut w.panel, status, first, index, items.len(), std.sys.Clock.now(), animate)
     w.panel.status = status.clone()
     w.scene.invalidate()
 }
