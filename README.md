@@ -198,10 +198,10 @@ search prefixes.
 | `;hello` | Snippets |
 | `?docker` | Configured web engines |
 
-When `~/.local/bin/desktop-shell` is executable, `>` also lists its desktop
+When `~/.local/bin/atria` is executable, `>` also lists Atria desktop
 commands. Try `>audio`, `>notifications` or `remind 20m Take a break`.
 The launcher passes the reminder as literal text and omits it from search
-history. Set `plugins.desktop-shell.enabled` to `false` to hide these commands.
+history. Set `plugins.atria.enabled` to `false` to hide these commands.
 
 An exact alias takes priority over a prefix. Start with a backslash to
 search literally, for example `\?docker`. A Ctrl+P filter takes priority over
