@@ -25,6 +25,10 @@ priv fn search_prefixes(config: std.json.Value) -> Vec<SearchPrefix> {
         SearchPrefix { key: "snippets", symbol: ";", label: "Snippet", provider: "snippets" },
         SearchPrefix { key: "web", symbol: "?", label: "Web", provider: "web-search" }
     ]
+    let clips = field(field(config, "plugins"), "clipboard-history")
+    if field(clips, "capture").as_bool() == .Some(true) && field(clips, "enabled").as_bool() != .Some(false) {
+        prefixes.push(SearchPrefix { key: "clipboard", symbol: "clip", label: "Clipboard", provider: "clipboard-history" })
+    }
     let custom = field(config, "search_prefixes")
     for i in 0..prefixes.len() {
         let value = field(custom, prefixes[i].key).as_str() ?? continue
@@ -42,6 +46,7 @@ priv fn search_scope(raw: str, filter: str, config: std.json.Value, commands: st
     if raw.starts_with("\\") { return SearchScope { query: raw[1..raw.len()].clone() } }
     for item in search_prefixes(config) {
         if item.symbol.is_empty() || !raw.starts_with(item.symbol) { continue }
+        if item.symbol == "clip" && raw != "clip" && !raw.starts_with("clip ") { continue }
         // Exact aliases still take precedence over the prefix syntax.
         if commands is .Object { values, .. } {
             let key = raw.lower()
@@ -66,6 +71,11 @@ test "prefix scopes respect labels, aliases, overrides, escapes and Unicode" {
     let aliases = json(r#"{"terminal":{"alias":"@t"}}"#)
     assert search_scope("@T", "", .Null, aliases).filter.is_empty()
     assert search_scope("@T", "", .Null, .Null).filter == "Window"
+    let clips = json(r#"{"plugins":{"clipboard-history":{"capture":true}}}"#)
+    assert search_scope("clip", "", .Null, .Null).provider.is_empty()
+    assert search_scope("clip", "", clips, .Null).provider == "clipboard-history"
+    assert search_scope("clip hello", "", clips, .Null).query == "hello"
+    assert search_scope("clipboard", "", clips, .Null).provider.is_empty()
     let workspace = search_scope("# 3", "", .Null, .Null)
     assert workspace.filter == "Workspace" && workspace.provider == "i3-windows" && workspace.query == "3"
     assert search_scope(":rainbow_flag:", "", .Null, .Null).query == "rainbow_flag"

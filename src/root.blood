@@ -158,6 +158,12 @@ pub fn search_indexed(input: std.json.Value, candidates: Vec<std.json.Value>, ke
         if i < keys.len() && !xcast.ranker.possible(keys[i], needle) && text(settings, "alias").is_empty() { continue }
         let visibility = text(field(candidate, "rootSearch"), "when")
         if !query.is_empty() && visibility == "empty" { continue }
+        // Explicit clipboard search preserves capture order. The home screen
+        // still hides clips, and Clear History stays below the newest entry.
+        if provider == "clipboard-history" && query.is_empty() {
+            pool.push(decorate(candidate, settings, .Null, .None, if compact { .Some(i) } else { .None }))
+            continue
+        }
         // Only a favorite or a previous visit can surface a search-only row here.
         if query.is_empty() && visibility == "searching" && !history.contains(id) && order(settings).is_none() { continue }
         let row = decorate(candidate, settings, history.get(id) ?? .Null, now.as_f64(), if compact { .Some(i) } else { .None })
@@ -176,6 +182,10 @@ pub fn search_indexed(input: std.json.Value, candidates: Vec<std.json.Value>, ke
         return groups
     }
 
+    if provider == "clipboard-history" {
+        add(mut groups, "results", "Clipboard History", move pool)
+        return groups
+    }
     favorites.sort_by { a, b => compare_order(order(a) ?? 0.0, order(b) ?? 0.0) }
     add(mut groups, "favorites", "Favorites", move favorites)
 

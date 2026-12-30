@@ -39,7 +39,10 @@ starts. Set `selection: true` to also monitor PRIMARY, which may record
 text simply selected with the mouse. History sees only X11 selections.
 On Wayland, a compositor may share some clipboard changes with XWayland.
 
-Type a query to find history items. The launcher shows up to 160 characters
+Type `clip` to see the newest items first, or use `clip invoice` to search
+only history. The shortcut appears in Ctrl+/ when capture is enabled.
+For a punctuation shortcut, set `search_prefixes.clipboard` in the config.
+An empty string disables the shortcut. The launcher shows up to 160 characters
 per preview and searches the full text. Press Enter to copy the item. Use
 Ctrl+K to delete it or clear the history. Both deletion actions require
 confirmation and leave the system clipboard alone.

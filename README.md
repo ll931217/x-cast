@@ -189,12 +189,19 @@ search prefixes.
 | Example | Search |
 | --- | --- |
 | `@firefox` | Open i3 windows |
+| `#3` | Active i3 workspaces |
+| `clip invoice` | [Clipboard history](docs/clipboard.md) when capture is enabled |
 | `/invoice` | Files in indexed directories |
 | `:rocket` | Emoji |
 | `=20% of 145` | Calculator |
 | `>deploy` | Script Commands |
 | `;hello` | Snippets |
 | `?docker` | Configured web engines |
+
+When `~/.local/bin/desktop-shell` is executable, `>` also lists its desktop
+commands. Try `>audio`, `>notifications` or `remind 20m Take a break`.
+The launcher passes the reminder as literal text and omits it from search
+history. Set `plugins.desktop-shell.enabled` to `false` to hide these commands.
 
 An exact alias takes priority over a prefix. Start with a backslash to
 search literally, for example `\?docker`. A Ctrl+P filter takes priority over
@@ -207,6 +214,7 @@ character. An empty string disables it. Run `bin/x-cast reload` after changes.
 ```yaml
 search_prefixes:
   windows: "@"
+  workspaces: "#"
   files: "/"
   emoji: ":"
   calculator: "="
