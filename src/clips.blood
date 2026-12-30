@@ -51,7 +51,7 @@ priv fn configure(config: std.json.Value) -> History needs { Clipboard } {
 pub fn private_profile() -> bool needs { std.sys.Env, std.sys.Fs } {
     let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? return false
     if !runtime.starts_with("/") { return false }
-    std.sys.Fs.exists("$runtime/desktop-shell/private") ?? true
+    std.sys.Fs.exists("$runtime/atria/private") ?? true
 }
 
 pub fn load(config: std.json.Value) -> History needs { Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {

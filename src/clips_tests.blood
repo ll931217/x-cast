@@ -1,13 +1,13 @@
 namespace xcast.clips
 
-test "desktop privacy marker is scoped to the current runtime directory" {
+test "Atria privacy marker is scoped to the current runtime directory" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/test")
-        std.sys.Fs.make_dir_all("/run/test/desktop-shell")?
+        std.sys.Fs.make_dir_all("/run/test/atria")?
         assert !private_profile()
-        std.sys.write_text("/run/test/desktop-shell/private", "")?
+        std.sys.write_text("/run/test/atria/private", "")?
         assert private_profile()
-        std.sys.Fs.remove("/run/test/desktop-shell/private")?
+        std.sys.Fs.remove("/run/test/atria/private")?
         assert !private_profile()
     }
 }

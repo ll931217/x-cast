@@ -5,7 +5,7 @@ namespace xcast.catalog
 priv fn desktop_binary() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let home = env("HOME", "")
     if !home.starts_with("/") { return .None }
-    let path = "$home/.local/bin/desktop-shell"
+    let path = "$home/.local/bin/atria"
     if std.sys.which(path, .AllowScripts).is_none() { return .None }
     .Some(path)
 }
@@ -22,9 +22,9 @@ priv fn desktop_rows() -> Vec<std.json.Value> {
         row.push("id", .Str("desktop/$name"))
         row.push("title", .Str(name.clone()))
         row.push("type_label", .Str("Script"))
-        row.push("category", .Str("Desktop"))
+        row.push("category", .Str("Atria"))
         row.push("icon", .Str("preferences-desktop"))
-        row.push("subtitle", .Str(if name == "remind" { "remind 20m Take a break" } else { "Desktop" }))
+        row.push("subtitle", .Str(if name == "remind" { "remind 20m Take a break" } else { "Atria" }))
         result.push(row.finish())
     }
     result
@@ -46,15 +46,15 @@ priv fn desktop_args(name: str, query: str) -> Vec<str> {
 }
 
 priv fn run_desktop(name: str, query: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, xcast.ui.Desktop } {
-    let path = desktop_binary() ?? return failure("Desktop shell is unavailable")
+    let path = desktop_binary() ?? return failure("Atria is unavailable")
     let cmd = std.sys.command(path)
     cmd.args = desktop_args(name, query)
-    if cmd.args.is_empty() || !spawn(cmd, "") { return failure("Could not run desktop command") }
+    if cmd.args.is_empty() || !spawn(cmd, "") { return failure("Could not run Atria command") }
     if name == "remind" { return parse(r#"{"close":true,"visit":false}"#) }
     parse(r#"{"close":true,"visit":true}"#)
 }
 
-test "desktop actions are allowlisted and reminders preserve literal message arguments" {
+test "Atria actions are allowlisted and reminders preserve literal message arguments" {
     assert desktop_args("remind", "remind 20m Take  a break; echo 台灣") == ["remind", "20m", "Take  a break; echo 台灣"]
     assert desktop_args("remind", "remind 5m") == ["remind", "5m"]
     assert desktop_args("game", "gam") == ["game"]

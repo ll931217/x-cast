@@ -70,7 +70,7 @@ pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.D
     let out: Vec<std.json.Value> = []
     if enabled(config, "script-commands") {
         plugin(mut out, "script-commands", scripts(settings(config, "script-commands")))
-        if enabled(config, "desktop-shell") && desktop_binary().is_some() {
+        if enabled(config, "atria") && desktop_binary().is_some() {
             plugin(mut out, "script-commands", desktop_rows())
         }
     }
