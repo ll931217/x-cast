@@ -167,6 +167,17 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     let data = if !run_id.is_empty() { put(.Null, "id", .Str(run_id)) }
         else if payload.is_empty() { json("{}") }
         else { std.json.Value.parse(payload) ?? fail Problem { message: "Invalid JSON payload" } }
+    // Profile changes invalidate saved result references and retained frames.
+    // The runtime marker, never an IPC payload, determines the privacy state.
+    if method == "desktop.syncPrivacy" {
+        xcast.clips.reconfigure(mut app.clips, app.state.config)
+        sync_clips(mut app)
+        app.sessions.clear()
+        app.pending = Target {}
+        if xcast.clips.private_profile() { dismiss(mut app) }
+        else if app.window.shown() && app.mode == "root" { update(mut app) }
+        return r#"{"ok":true,"data":null}"#
+    }
     // RPCs can replace settings, favorites, or history while we are hidden.
     app.prepared = false
     let result = service(mut app, method, data)?

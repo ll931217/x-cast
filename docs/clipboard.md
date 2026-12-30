@@ -47,6 +47,16 @@ per preview and searches the full text. Press Enter to copy the item. Use
 Ctrl+K to delete it or clear the history. Both deletion actions require
 confirmation and leave the system clipboard alone.
 
+## Desktop profiles
+
+A profile manager can create `$XDG_RUNTIME_DIR/desktop-shell/private` to
+pause capture and hide history, then remove the file to resume. After each
+change run `x-cast call desktop.syncPrivacy`. The host also checks the file
+at startup and reload. Entering private mode dismisses the launcher and
+invalidates old result references. Previously captured items remain in memory
+and reappear after resuming. The host skips text already on the clipboard
+when monitoring resumes.
+
 ## Privacy and limits
 
 **Captured text is searchable through the launcher and its local IPC API.**

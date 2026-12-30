@@ -1,5 +1,17 @@
 namespace xcast.clips
 
+test "desktop privacy marker is scoped to the current runtime directory" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/test")
+        std.sys.Fs.make_dir_all("/run/test/desktop-shell")?
+        assert !private_profile()
+        std.sys.write_text("/run/test/desktop-shell/private", "")?
+        assert private_profile()
+        std.sys.Fs.remove("/run/test/desktop-shell/private")?
+        assert !private_profile()
+    }
+}
+
 test "capture filters Unicode, deduplicates and preserves exact copy and confirmation targets" {
     provide { std.sys.MemFs, Clipboard } {
         let config = std.json.Value.parse(r#"{"plugins":{"clipboard-history":{"capture":true,"excluded_patterns":["STRASSE"],"max_items":2}}}"#)?
