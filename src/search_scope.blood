@@ -17,6 +17,7 @@ priv struct SearchPrefix {
 priv fn search_prefixes(config: std.json.Value) -> Vec<SearchPrefix> {
     let prefixes: Vec<SearchPrefix> = [
         SearchPrefix { key: "windows", symbol: "@", label: "Window", provider: "i3-windows" },
+        SearchPrefix { key: "workspaces", symbol: "#", label: "Workspace", provider: "i3-windows" },
         SearchPrefix { key: "files", symbol: "/", label: "File", provider: "file-search" },
         SearchPrefix { key: "emoji", symbol: ":", label: "Emoji", provider: "emoji-picker" },
         SearchPrefix { key: "calculator", symbol: "=", label: "Calculator", provider: "calculator" },
@@ -65,6 +66,8 @@ test "prefix scopes respect labels, aliases, overrides, escapes and Unicode" {
     let aliases = json(r#"{"terminal":{"alias":"@t"}}"#)
     assert search_scope("@T", "", .Null, aliases).filter.is_empty()
     assert search_scope("@T", "", .Null, .Null).filter == "Window"
+    let workspace = search_scope("# 3", "", .Null, .Null)
+    assert workspace.filter == "Workspace" && workspace.provider == "i3-windows" && workspace.query == "3"
     assert search_scope(":rainbow_flag:", "", .Null, .Null).query == "rainbow_flag"
     assert search_scope(";台灣", "", .Null, .Null).query == "台灣"
     assert search_scope("=20% of 145", "", .Null, .Null).query == "20% of 145"

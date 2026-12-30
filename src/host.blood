@@ -47,6 +47,17 @@ priv fn token(mut app: Launcher) -> str {
 
 priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Section> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let scope = scoped_search(app, query, filter)
+    // Keep free-form reminder text out of fuzzy ranking and web fallbacks.
+    if (scope.filter.is_empty() || scope.filter == "Script") && scope.query.starts_with("remind ") {
+        let id = "script-commands:desktop/remind"
+        if field(field(app.state.commands, id), "enabled").as_bool() != .Some(false) {
+            for item in app.items {
+                if text(item, "id") == id {
+                    return [xcast.root.Section { id: "results", title: "Reminder", rows: [item.clone()] }]
+                }
+            }
+        }
+    }
     let input = std.json.object()
     input.push("query", .Str(scope.query.clone()))
     input.push("filter", .Str(scope.filter.clone()))

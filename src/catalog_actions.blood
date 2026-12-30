@@ -161,7 +161,12 @@ pub fn perform(candidate: std.json.Value, action: str, args: Vec<str>, query: st
             result.push("url", field(effect, "url"))
             result.finish()
         }
-        "script-commands" => script_action(id, data, args, confirmed)
+        "script-commands" => {
+            if (try std.text.strip_prefix(id, "desktop/")) is .Ok(name) {
+                return run_desktop(name, query)
+            }
+            script_action(id, data, args, confirmed)
+        }
         "file-search" => file_action(id, data, action)
         "i3-windows" => focus(id, data, action == "move-here")
         "emoji-picker" => parse(xcast.emoji.request("{\"op\":\"perform\",\"action\":\"copy\",\"enabled\":true,\"id\":${std.json.encode(id)},\"emoji\":${data.encode()}}"))
