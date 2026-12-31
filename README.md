@@ -362,7 +362,8 @@ bindsym Mod4+Shift+q exec --no-startup-id $HOME/.local/bin/x-cast power
 
 Type to filter the menu or use the arrow keys. Lock starts `i3lock`
 immediately. Suspend, Logout, Reboot and Shutdown open a confirmation
-with Cancel selected. Select the action and press Enter to proceed.
+with the action highlighted. Press Enter again to confirm, or press Esc
+to cancel.
 Logout uses `i3-msg exit`. The other power operations use `systemctl`.
 Suspend requires a successful screen lock first.
 

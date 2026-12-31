@@ -18,7 +18,7 @@ priv fn power_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.
 }
 
 priv fn power_confirmation(item: std.json.Value) -> Vec<std.json.Value> {
-    [json(r#"{"id":"cancel","title":"Cancel","subtitle":"Back to power menu"}"#), item.clone()]
+    [item.clone(), json(r#"{"id":"cancel","title":"Cancel","subtitle":"Back to power menu"}"#)]
 }
 
 // i3lock forks once the screen is locked. Keep its child's streams separate
@@ -58,13 +58,13 @@ priv fn activate_power(mut app: Launcher, row: std.json.Value)
     dismiss(mut app)
 }
 
-test "power menu keeps cancel first and preserves each selected action" {
+test "power confirmation defaults to the selected action and offers Cancel second" {
     let choices = power_choices()
     assert choices.len() == 5
     assert text(choices[0], "id") == "lock"
     for i in 1..choices.len() {
         let options = power_confirmation(choices[i])
-        assert text(options[0], "id") == "cancel"
-        assert options[1] == choices[i]
+        assert options[0] == choices[i]
+        assert text(options[1], "id") == "cancel"
     }
 }
