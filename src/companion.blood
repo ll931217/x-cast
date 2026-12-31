@@ -30,7 +30,8 @@ priv fn discovered(path: str, raw: str) -> Companion {
 pub fn companion() -> Companion needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = env("HOME", "")
     if !home.starts_with("/") { return Companion {} }
-    let path = "$home/.local/bin/atria"
+    let wayland = "$home/.local/lib/atria-wayland/bin/atria"
+    let path = if hyprland() && std.sys.which(wayland, .AllowScripts).is_some() { wayland } else { "$home/.local/bin/atria" }
     if std.sys.which(path, .AllowScripts).is_none() { return Companion {} }
     let cmd = std.sys.command(path)
     cmd.args = ["api", "v1", "capabilities"]

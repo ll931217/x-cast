@@ -74,8 +74,9 @@ pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.D
             plugin(mut out, "script-commands", desktop_rows(companion()))
         }
     }
-    if enabled(config, "i3-windows") && env("XDG_SESSION_TYPE", "") != "wayland" {
-        plugin(mut out, "i3-windows", windows())
+    if enabled(config, "i3-windows") {
+        if hyprland() { plugin(mut out, "i3-windows", hypr_windows()) }
+        else if env("XDG_SESSION_TYPE", "") != "wayland" { plugin(mut out, "i3-windows", windows()) }
     }
     out
 }

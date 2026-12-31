@@ -173,7 +173,8 @@ priv fn checked_target(id: str, data: std.json.Value, here: bool, fresh: Vec<std
     parse(xcast.windows.request(input))
 }
 
-priv fn focus(id: str, data: std.json.Value, here: bool) -> std.json.Value needs { std.sys.Process } {
+priv fn focus(id: str, data: std.json.Value, here: bool) -> std.json.Value needs { std.sys.Env, std.sys.Process } {
+    if hyprland() { return hypr_focus(id, data, here) }
     let result = checked_target(id, data, here, windows())
     let command = text(result, "command")
     if command.is_empty() { return result }

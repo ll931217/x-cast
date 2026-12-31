@@ -1,0 +1,107 @@
+namespace xcast.catalog
+
+// Keep existing provider IDs so saved filters, app matching and Move Here
+// work across sessions. Only validated numeric selectors cross into Lua.
+pub fn hyprland() -> bool needs { std.sys.Env } {
+    !env("WAYLAND_DISPLAY", "").is_empty() && !env("HYPRLAND_INSTANCE_SIGNATURE", "").is_empty()
+}
+
+priv fn valid_address(address: str) -> bool {
+    if !address.starts_with("0x") || address.len() < 3 || address.len() > 18 { return false }
+    let nonzero = false
+    for c in address[2..address.len()].chars() {
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)) { return false }
+        if c != 48 { nonzero = true }
+    }
+    nonzero
+}
+
+@derive(std.Json)
+priv struct HyprRow {
+    id: str, title: str, subtitle: str, keywords: Vec<str>, icon: str,
+    category: str, type_label: str, data: std.json.Value
+}
+
+priv fn hypr_snapshot(clients: str, workspaces: str) -> Vec<std.json.Value> {
+    let out: Vec<HyprRow> = []
+    let apps = rows(clients)
+    apps.sort_by_key { item => field(item, "focusHistoryID").as_u64() ?? std.u64.MAX }
+    for item in apps {
+        if field(item, "mapped").as_bool() != .Some(true) || field(item, "hidden").as_bool() == .Some(true) { continue }
+        let address = text(item, "address")
+        let pid = field(item, "pid").as_u64() ?? continue
+        let app = text(item, "class")
+        let class_name = app.lower()
+        if pid == 0 || !valid_address(address) || class_name.contains("x-cast") || class_name.contains("xcast") { continue }
+        let ws = text(field(item, "workspace"), "name")
+        let data = parse("{\"kind\":\"window\",\"address\":\"$address\",\"pid\":$pid}")
+        let title = text(item, "title")
+        out.push(HyprRow {
+            id: "window-$address", title: if title.is_empty() { app.clone() } else { title },
+            subtitle: "$app · $ws", keywords: ["window", app, ws],
+            icon: if class_name.contains("/") { "" } else { class_name },
+            category: "i3-windows", type_label: "Window", data
+        })
+    }
+    for item in rows(workspaces) {
+        let number = field(item, "id").as_u64() ?? continue
+        if number == 0 || number > 2147483647 { continue }
+        let name = text(item, "name")
+        let data = parse("{\"kind\":\"workspace\",\"id\":$number}")
+        out.push(HyprRow {
+            id: "workspace-$number", title: "Workspace $name", subtitle: text(item, "monitor"),
+            keywords: ["workspace", name], icon: "view-grid-symbolic",
+            category: "i3-workspaces", type_label: "Workspace", data
+        })
+    }
+    rows(std.json.encode(out))
+}
+
+priv fn hypr_windows() -> Vec<std.json.Value> needs { std.sys.Process } {
+    let clients = capture("hyprctl", ["-j", "clients"]) ?? return []
+    let spaces = capture("hyprctl", ["-j", "workspaces"]) ?? return []
+    hypr_snapshot(clients, spaces)
+}
+
+priv fn hypr_dispatch(id: str, data: std.json.Value, fresh: Vec<std.json.Value>, here: bool, workspace: u64) -> Option<str> {
+    for row in fresh {
+        if id != text(row, "id") || field(row, "data") != data { continue }
+        if text(data, "kind") == "workspace" && !here {
+            let number = field(data, "id").as_u64() ?? return .None
+            return .Some("hl.dsp.focus({workspace=$number})")
+        }
+        let address = text(data, "address")
+        if !valid_address(address) { return .None }
+        if !here { return .Some("hl.dsp.focus({window=\"address:$address\"})") }
+        if workspace > 0 && workspace <= 2147483647 {
+            return .Some("hl.dsp.window.move({workspace=$workspace,follow=false,window=\"address:$address\"})")
+        }
+    }
+    .None
+}
+
+priv fn hypr_focus(id: str, data: std.json.Value, here: bool) -> std.json.Value needs { std.sys.Process } {
+    let workspace = 0u64
+    if here {
+        let active = capture("hyprctl", ["-j", "activeworkspace"]) ?? ""
+        workspace = field(parse(active), "id").as_u64() ?? 0
+    }
+    let expr = hypr_dispatch(id, data, hypr_windows(), here, workspace) ?? return failure("Window or workspace is no longer available")
+    let status = capture("hyprctl", ["dispatch", expr]) ?? ""
+    if status.trim() != "ok" { return failure("Hyprland could not switch target") }
+    parse(r#"{"close":true,"visit":true}"#)
+}
+
+test "Hyprland excludes hidden panels, orders by focus and dispatches only live typed targets" {
+    let clients = r#"[{"address":"0x22","pid":7,"class":"foot","title":"Shell","mapped":true,"focusHistoryID":2},{"address":"0x11","pid":8,"class":"Firefox","mapped":true,"focusHistoryID":0},{"address":"0x3","pid":1,"mapped":true,"hidden":true},{"address":"0xff","pid":2,"mapped":true,"class":"x-cast"},{"address":"0x1\"})","pid":8,"mapped":true}]"#
+    let workspaces = r#"[{"id":3,"name":"dev","monitor":"DP-1"},{"id":-98,"name":"special:one"}]"#
+    let items = hypr_snapshot(clients, workspaces)
+    assert items.len() == 3 && text(items[0], "id") == "window-0x11"
+    let data = field(items[0], "data")
+    assert hypr_dispatch("window-0x11", data, items, false, 0) == .Some("hl.dsp.focus({window=\"address:0x11\"})")
+    assert hypr_dispatch("window-0x11", data, items, true, 5) == .Some("hl.dsp.window.move({workspace=5,follow=false,window=\"address:0x11\"})")
+    assert hypr_dispatch("window-0x11", data, items, true, 0).is_none()
+    assert hypr_dispatch("window-0x11", data, hypr_snapshot(clients.replace("pid\":8", "pid\":9"), workspaces), false, 0).is_none()
+    assert hypr_dispatch("workspace-3", field(items[2], "data"), items, false, 0) == .Some("hl.dsp.focus({workspace=3})")
+    assert !valid_address("0x0") && !valid_address("0x1;exit")
+}
