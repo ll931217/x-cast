@@ -7,11 +7,11 @@ priv fn setup_power(home: str) needs { std.sys.Fs, std.sys.Process } fails { std
     let fixture = "$home/power/mock"
     std.sys.write_text(fixture, r#"#!/bin/sh
 name=${0##*/}
-if [ "$name" = atria-transition ]; then
+if [ "$name" = atria-transition ] || [ "$name" = atria-power-transition ]; then
     if xdotool search --onlyvisible --class '^x-cast$' >/dev/null; then
         echo 'launcher still visible' >> "$HOME/events"
     fi
-    printf 'transition %s\n' "$*" >> "$HOME/events"
+    printf '%s %s\n' "$name" "$*" >> "$HOME/events"
     if [ -e "$HOME/stall-effect" ]; then exec sleep 30; fi
     sleep 0.1
     echo finished >> "$HOME/events"
@@ -90,15 +90,17 @@ priv fn check_power(bin: str, pid: u32, home: str)
         power_keys(bin, pid, home, 1, "fail", "desktop-lock\n")?
         std.sys.Fs.remove("$home/$marker")?
     }
+    power_keys(bin, pid, home, 2, "confirm", "atria-transition logout\nfinished\ni3-msg exit\n")?
+    std.sys.Fs.symlink("$home/power/mock", "$home/.local/bin/atria-power-transition")?
     power_keys(bin, pid, home, 3, "cancel", "")?
     power_keys(bin, pid, home, 4, "escape", "")?
-    power_keys(bin, pid, home, 3, "confirm", "transition reboot\nfinished\nsystemctl --no-block reboot\n")?
-    power_keys(bin, pid, home, 4, "confirm", "transition poweroff\nfinished\nsystemctl --no-block poweroff\n")?
+    power_keys(bin, pid, home, 3, "confirm", "atria-power-transition reboot\nfinished\nsystemctl --no-block reboot\n")?
+    power_keys(bin, pid, home, 4, "confirm", "atria-power-transition poweroff\nfinished\nsystemctl --no-block poweroff\n")?
     std.sys.write_text("$home/fail-systemctl", "")?
-    power_keys(bin, pid, home, 3, "fail", "transition reboot\nfinished\nsystemctl --no-block reboot\n")?
+    power_keys(bin, pid, home, 3, "fail", "atria-power-transition reboot\nfinished\nsystemctl --no-block reboot\n")?
     std.sys.Fs.remove("$home/fail-systemctl")?
-    std.sys.write_text("$home/fail-atria-transition", "")?
-    power_keys(bin, pid, home, 2, "confirm", "transition logout\nfinished\ni3-msg exit\n")?
+    std.sys.write_text("$home/fail-atria-power-transition", "")?
+    power_keys(bin, pid, home, 2, "confirm", "atria-power-transition logout\nfinished\ni3-msg exit\n")?
     std.sys.write_text("$home/stall-effect", "")?
-    power_keys(bin, pid, home, 4, "confirm", "transition poweroff\nsystemctl --no-block poweroff\n")?
+    power_keys(bin, pid, home, 4, "confirm", "atria-power-transition poweroff\nsystemctl --no-block poweroff\n")?
 }

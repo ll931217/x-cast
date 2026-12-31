@@ -64,7 +64,10 @@ priv fn activate_power(mut app: Launcher, row: std.json.Value)
         // Clear focus and the confirmed target before unmapping. A failed
         // request must reopen a fresh menu without replaying confirmation.
         dismiss(mut app)
-        if power_helper("atria-transition") is .Some(hook) {
+        // Leave the SDDM opt-in symlink intact. Select one executable before
+        // dispatch so a failed transition cannot replay through the fallback.
+        let hook = power_helper("atria-power-transition") ?? (power_helper("atria-transition") ?? "")
+        if !hook.is_empty() {
             // The effect is optional. The command runner limits it to three seconds.
             let _ = succeeds(hook, [id.clone()])
         }

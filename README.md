@@ -398,8 +398,10 @@ share the desktop shortcut’s lock screen. Standalone installations use
 cancels the suspend request.
 
 After you confirm Logout, Reboot or Shutdown, x-cast hides the menu and
-runs `~/.local/bin/atria-transition` with `logout`, `reboot` or `poweroff`
-respectively. The animation is optional. After at most three seconds,
+runs `~/.local/bin/atria-power-transition` with `logout`, `reboot` or
+`poweroff` respectively. When that helper is unavailable, x-cast looks
+for the existing `~/.local/bin/atria-transition` login symlink instead.
+It runs at most one animation. After at most three seconds,
 x-cast asks i3 to exit or systemd to perform the selected power action.
 If the request fails, the menu reopens with an error.
 
