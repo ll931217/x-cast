@@ -279,7 +279,7 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
                 app.prepared = app.mode == "root"
             }
             // Wake immediately on a shortcut, bounding the wait for clipboard polling.
-            let _ = xcast.ipc.wait(server, 16)
+            let _ = xcast.ipc.wait(server, xcast.clips.idle_wait(app.clips))
         }
     }
 }

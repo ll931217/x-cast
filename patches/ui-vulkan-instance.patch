@@ -1,0 +1,14 @@
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -720,4 +720,11 @@
+     if (!g_instance) {
+         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
++        // Adapter selection already requires Vulkan. Do not load EGL and
++        // probe OpenGL drivers for a backend this renderer never uses.
++        WGPUInstanceExtras extras = {
++            .chain.sType = (WGPUSType)WGPUSType_InstanceExtras,
++            .backends = WGPUInstanceBackend_Vulkan,
++        };
++        idesc.nextInChain = &extras.chain;
+         g_instance = wgpuCreateInstance(&idesc);
+     }

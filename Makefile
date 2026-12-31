@@ -11,7 +11,7 @@ BASE := pkg/.xcast-$(BLOOD_REV)
 SVG_PATCHES := patches/svg-radial.patch patches/svg-clip.patch patches/svg-hsl.patch patches/svg-blend.patch \
                patches/svg-dash.patch
 SVG_SOURCES := $(wildcard extensions/svg/*.blood)
-PACKAGES := $(BASE)-svg $(BASE)-modifiers
+PACKAGES := $(BASE)-svg $(BASE)-modifiers $(BASE)-vulkan
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
@@ -86,6 +86,14 @@ $(BASE)-modifiers: $(BASE) patches/ui-x11-modifiers.patch | $(NATIVE)/blood.tar.
 	    bsdtar -xzf $(NATIVE)/blood.tar.gz -C "$$stage" --strip-components 1 blood-$(BLOOD_REV)/pkg/ui/linux/x11_linux.c; \
 	    patch --batch --fuzz=0 -s -p1 -d "$$stage" < patches/ui-x11-modifiers.patch; \
 	    mv "$$stage/pkg/ui/linux/x11_linux.c" pkg/ui/linux/x11_linux.c
+	touch $@
+
+# Match instance creation to the Linux renderer's explicit Vulkan adapter.
+$(BASE)-vulkan: $(BASE) patches/ui-vulkan-instance.patch | $(NATIVE)/blood.tar.gz
+	@set -eu; stage=$$(mktemp -d $(NATIVE)/gpu.XXXXXX); trap 'rm -rf "$$stage"' EXIT; \
+	    bsdtar -xzf $(NATIVE)/blood.tar.gz -C "$$stage" --strip-components 1 blood-$(BLOOD_REV)/pkg/ui/linux/wgpu_linux.c; \
+	    patch --batch --fuzz=0 -s -p1 -d "$$stage" < patches/ui-vulkan-instance.patch; \
+	    mv "$$stage/pkg/ui/linux/wgpu_linux.c" pkg/ui/linux/wgpu_linux.c
 	touch $@
 
 # Always apply local extensions to a pristine SVG tree. Leave the last

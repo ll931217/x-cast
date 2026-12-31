@@ -121,6 +121,9 @@ priv fn capture(mut h: History, value: str, now: f64) -> bool needs { Clipboard 
 @derive(Copy)
 pub enum Poll { Idle, Changed, PrivacyChanged }
 
+// A hidden host with no watchers still needs to notice missed privacy IPC.
+pub fn idle_wait(h: History) -> u16 { if h.active { 16 } else { 100 } }
+
 pub fn poll(mut h: History) -> Poll needs { Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     // Check even while stopped so removal of the marker reopens the watchers.
     // A selection can span many X11 events. Recheck before retaining its text.
