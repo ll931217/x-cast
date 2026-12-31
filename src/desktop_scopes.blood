@@ -1,0 +1,120 @@
+namespace xcast
+
+priv struct Picker { scope: str = "", expires: u64 = 0, items: Vec<std.json.Value> = [] }
+
+priv fn picker_name(query: str) -> str {
+    let name = std.text.splitn(query, " ", 2)[0]
+    match name { "palette" | "ssh" | "git" | "docker" => name.clone(), _ => "" }
+}
+
+priv fn scripts_enabled(app: Launcher) -> bool {
+    field(field(field(app.state.config, "plugins"), "script-commands"), "enabled").as_bool() != .Some(false)
+}
+
+priv fn picker_enabled(app: Launcher, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !scripts_enabled(app) || xcast.clips.private_profile() { return false }
+    field(field(app.state.commands, "script-commands:desktop/$name"), "enabled").as_bool() != .Some(false)
+}
+
+// Keep stable command IDs for aliases and keybindings even with Atria offline.
+// Only the labels and entry points join the ordinary search index.
+priv fn append_pickers(mut app: Launcher) {
+    if !scripts_enabled(app) { return }
+    for name in ["palette", "ssh", "git", "docker"] {
+        let row = std.json.object()
+        row.push("provider", .Str("script-commands"))
+        row.push("id", .Str("script-commands:desktop/$name"))
+        row.push("title", .Str(name.clone()))
+        row.push("category", .Str("Local"))
+        row.push("typeLabel", .Str("Script"))
+        row.push("icon", .Str("utilities-terminal"))
+        row.push("subtitle", .Str(match name {
+            "palette" => "Actions for this workspace"
+            "git" => "Open a repository or worktree"
+            "ssh" => "Connect to a configured SSH host"
+            _ => "Manage Docker containers"
+        }))
+        app.items.push(row.finish())
+    }
+}
+
+priv fn palette_rows(items: Vec<std.json.Value>, preferred: Vec<str>, commands: std.json.Value) -> Vec<std.json.Value> {
+    let order: Vec<str> = []
+    let available = Map.new<str, u64>()
+    for i in 0..items.len() {
+        if text(items[i], "provider") != "script-commands" { continue }
+        let id = text(items[i], "id")
+        let name = std.text.strip_prefix(id, "script-commands:desktop/") ?? continue
+        if name == "palette" || field(field(commands, id), "enabled").as_bool() == .Some(false) { continue }
+        available.insert(name.clone(), i)
+        order.push(name)
+    }
+    let result: Vec<std.json.Value> = []
+    for names in [preferred.clone(), order] {
+        for name in names {
+            let index = available.remove(name) ?? continue
+            result.push(items[index].clone())
+        }
+    }
+    result
+}
+
+priv fn picker_snapshot(app: Launcher, query: str) -> Picker
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let name = picker_name(query)
+    if name.is_empty() || !picker_enabled(app, name) { return Picker {} }
+    let now = std.sys.Clock.now()
+    let found = if name == "palette" {
+        let enabled = field(field(field(app.state.config, "plugins"), "atria"), "enabled").as_bool() != .Some(false)
+        let preferred = if enabled { xcast.catalog.preferred_actions() } else { [] }
+        palette_rows(app.items, preferred, app.state.commands)
+    } else { tool_rows(name) }
+    if xcast.clips.private_profile() { return Picker {} }
+    Picker { scope: name, expires: now + 4_000_000_000, items: found }
+}
+
+priv fn picker_sections(app: Launcher, query: str, picker: Picker) -> Vec<xcast.root.Section>
+    needs { std.sys.Env, std.sys.Fs } {
+    let scope = picker.scope
+    if scope.is_empty() || scope != picker_name(query) || !picker_enabled(app, scope) { return [] }
+    let needle = query[scope.len()..query.len()].trim().lower()
+    let matches: Vec<std.json.Value> = []
+    for row in picker.items {
+        if field(field(app.state.commands, text(row, "id")), "enabled").as_bool() == .Some(false) { continue }
+        if needle.is_empty() || text(row,"title").lower().contains(needle) || text(row,"subtitle").lower().contains(needle) {
+            matches.push(row.clone())
+        }
+    }
+    if matches.is_empty() { return [] }
+    let title = match scope { "palette" => "Desktop actions", "ssh" => "SSH hosts", "docker" => "Containers", _ => "Projects" }
+    [xcast.root.Section { id: "results", title, rows: matches }]
+}
+
+priv fn prepare_search(mut app: Launcher, query: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    timeline_snapshot(mut app, query)
+    let name = picker_name(query)
+    if !name.is_empty() && app.picker.scope == name && std.sys.Clock.now() < app.picker.expires { return }
+    app.picker = picker_snapshot(app, query)
+}
+
+priv fn open_picker(mut app: Launcher, name: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
+    if !picker_enabled(app, name) { fail Problem { message: "Picker unavailable" } }
+    app.home = Bookmark {}
+    app.prepared = false
+    app.resume_until = 0
+    app.preview = false
+    app.filter = ""
+    app.query = "$name "
+    prepare_search(mut app, "$name ")
+    app.window.show(text(app.state.general, "windowPresentationMode"))
+    root_panel(mut app)
+    json(r#"{"openedPicker":true}"#)
+}
+
+test "a palette can reorder available commands without adding disabled, recursive or unknown actions" {
+    let items = rows(json(r#"[{"provider":"script-commands","id":"script-commands:desktop/palette"},{"provider":"script-commands","id":"script-commands:desktop/ssh"},{"provider":"script-commands","id":"script-commands:desktop/git"},{"provider":"script-commands","id":"script-commands:desktop/agent"}]"#))
+    let list = palette_rows(items, ["agent","other","agent","git"], json(r#"{"script-commands:desktop/git":{"enabled":false}}"#))
+    assert list.len() == 2 && list[0] == items[3] && list[1] == items[1]
+    assert picker_name("git") == "git" && picker_name("git work") == "git" && picker_name("github").is_empty()
+}

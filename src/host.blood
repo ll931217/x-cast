@@ -21,6 +21,7 @@ priv struct Launcher {
     sessions: Map<str, Map<str, Target>> = Map.new()
     timeline: Vec<std.json.Value> = []
     timeline_until: u64 = 0
+    picker: Picker = Picker {}
     serial: u64 = 0
     mode: str = "root"
     query: str = ""
@@ -49,6 +50,7 @@ priv fn token(mut app: Launcher) -> str {
 
 priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Section> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if timeline_query(query) { return timeline_sections(app, query) }
+    if !picker_name(query).is_empty() { return picker_sections(app, query, app.picker) }
     let scope = scoped_search(app, query, filter)
     // Keep free-form reminder text out of fuzzy ranking and web fallbacks.
     if (scope.filter.is_empty() || scope.filter == "Script") && scope.query.starts_with("remind ") {
@@ -102,6 +104,7 @@ priv fn lookup(app: Launcher, data: std.json.Value) -> Target fails { Problem } 
 priv fn menu(item: std.json.Value) -> Vec<std.json.Value> {
     let provider = text(item, "provider")
     if provider == "atria-timeline" { return [json(r#"{"id":"open","title":"Open"}"#)] }
+    if provider == "local-tool" { return tool_actions(item) }
     if provider == "clipboard-history" { return xcast.clips.actions(item) }
     let own = if provider.starts_with("native-") { rows(field(item, "actions")) }
         else { xcast.catalog.actions(item) }
@@ -162,7 +165,14 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
     }
     let provider = text(target.item, "provider")
     if provider == "atria-timeline" { return open_timeline(target.item)? }
-    let result = if provider == "clipboard-history" {
+    if provider == "script-commands" {
+        let name = std.text.strip_prefix(id, "script-commands:desktop/") ?? ""
+        if !name.is_empty() && picker_name(name) == name { return open_picker(mut app, name)? }
+    }
+    let result = if provider == "local-tool" {
+        if !picker_enabled(app, text(target.item, "source")) { fail Problem { message: "Picker unavailable" } }
+        launch_tool(target.item, target.action, confirmed)?
+    } else if provider == "clipboard-history" {
         xcast.clips.perform(mut app.clips, target.item, target.action, confirmed)
     } else if provider.starts_with("native-") {
         native_action(app.dir, target.item, target.action, target.args, target.query, confirmed)
@@ -263,7 +273,9 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
         "rootSearch.search" => {
             let q = text(data, "query")
             if timeline_query(q) { timeline_snapshot(mut app, q) }
-            let groups = sections(app, q, text(data, "filter"))
+            let groups = if !picker_name(q).is_empty() {
+                picker_sections(app, q, picker_snapshot(app, q))
+            } else { sections(app, q, text(data, "filter")) }
             if !session.is_empty() {
                 if !app.sessions.contains(session) { fail Problem { message: "Unknown result session" } }
                 let scope = scoped_search(app, q, text(data, "filter"))

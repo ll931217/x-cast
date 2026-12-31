@@ -138,12 +138,13 @@ priv fn dismiss(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
     app.results.clear()
     app.timeline.clear()
     app.timeline_until = 0
+    app.picker = Picker {}
 }
 
 priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     if !app.window.shown() { return }
     let seconds = field(app.state.general, "popToRootTimeout").as_u64() ?? 90
-    if timeline_query(app.query) || seconds == 0 || (app.mode != "root" && app.mode != "settings" && app.mode != "filters") {
+    if timeline_query(app.query) || !picker_name(app.query).is_empty() || seconds == 0 || (app.mode != "root" && app.mode != "settings" && app.mode != "filters") {
         dismiss(mut app)
         return
     }
@@ -161,6 +162,7 @@ priv fn settings_panel(mut app: Launcher) needs { std.sys.Process, std.sys.Env, 
 }
 
 priv fn effect(mut app: Launcher, result: std.json.Value) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+    if flag(result, "openedPicker") { return }
     let prompt = field(result, "prompt")
     if !prompt.is_null() {
         app.target = app.pending.clone()
@@ -237,7 +239,14 @@ priv fn activate(mut app: Launcher, action: str) needs { std.sys.Env, std.sys.Fs
             root_panel(mut app)
             return
         }
-        "root" => { app.target = Target { item: row, query: scoped_search(app, app.query, app.filter).query, action: action.clone() } }
+        "root" => {
+            if text(row,"provider") == "local-tool" && text(row,"target").is_empty() { return }
+            app.target = Target { item: row, query: scoped_search(app, app.query, app.filter).query, action: action.clone() }
+            if action.is_empty() && text(app.target.item,"provider") == "local-tool" && text(app.target.item,"source") == "docker" {
+                panel(mut app, "actions", "", "Choose a container action…")
+                return
+            }
+        }
         "actions" => { app.target.action = text(row, "id") }
         "arguments" => {
             let spec = argument(app)

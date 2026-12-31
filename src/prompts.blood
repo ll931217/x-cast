@@ -46,6 +46,9 @@ priv fn primary(app: Launcher) -> str {
             "i3-windows" => "Focus"
             "web-search" => "Search"
             "apps" => if flag(item, "focusRunning") { "Focus" } else { "Open" }
+            "local-tool" => if text(item, "target").is_empty() { "" } else {
+                match text(item, "source") { "ssh" => "Connect", "docker" => "Actions", _ => "Open" }
+            }
             "file-search" | "quicklinks" | "x-cast" => "Open"
             _ => "Run"
         }

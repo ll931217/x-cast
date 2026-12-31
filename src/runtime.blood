@@ -81,6 +81,7 @@ test "apps expose only their own windows and drop stale targets on refresh" {
 
 priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } {
     app.items = xcast.catalog.load(app.state.config)
+    append_pickers(mut app)
     plugins(app.dir, mut app.items)
     // Only the stable prefix is indexed. Appended clipboard, script and
     // window rows continue through the full matcher until the next reload.
@@ -90,7 +91,12 @@ priv fn refresh(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
     app.sessions.clear()
     app.pending = Target {}
     style(mut app)
-    if app.window.shown() { root_panel(mut app) }
+    if app.window.shown() {
+        let q = app.query.clone()
+        app.picker = Picker {}
+        prepare_search(mut app, q)
+        root_panel(mut app)
+    }
 }
 
 // Keep file and emoji indexes intact while refreshing volatile desktop rows.
@@ -105,6 +111,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
         }
     }
     for item in xcast.catalog.refresh(app.state.config) { app.items.push(item.clone()) }
+    append_pickers(mut app)
     match_windows(mut app.items, app.state.config)
     sync_clips(mut app)
 }
@@ -114,6 +121,7 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
 priv fn sync_privacy(mut app: Launcher) needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     app.prepared = false
     app.timeline.clear()
+    app.picker = Picker {}
     app.timeline_until = 0
     xcast.clips.reconfigure(mut app.clips, app.state.config)
     sync_clips(mut app)
@@ -126,13 +134,13 @@ priv fn sync_privacy(mut app: Launcher) needs { xcast.clips.Clipboard, std.Unsaf
 priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
-        let current = app.query.clone()
         app.timeline_until = 0
         app.preview = false
         app.undo = xcast.store.Undo {}
         app.prepared = false
         app.state = xcast.store.load()
-        timeline_snapshot(mut app, current)
+        app.timeline.clear()
+        app.picker = Picker {}
         xcast.clips.reconfigure(mut app.clips, app.state.config)
         refresh(mut app)
         return "ok"
@@ -158,6 +166,9 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
         app.prepared = false
         app.resume_until = 0
         if opening && !ready { refresh_desktop(mut app) }
+        // Resolve the focused application before the launcher takes focus.
+        let raw = std.text.strip_prefix(line, "search ") ?? ""
+        if !resume { prepare_search(mut app, raw) }
         app.window.show(text(app.state.general, "windowPresentationMode"))
         // Submit the retained view before scanning scripts and i3. Reconcile
         // live targets below before processing any keyboard or IPC action.
@@ -171,9 +182,7 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
         } else {
             app.preview = false
             app.home = Bookmark {}
-            let raw = std.text.strip_prefix(line, "search ") ?? ""
-            timeline_snapshot(mut app, raw)
-            app.query = if raw == "timeline" { "timeline " } else { raw }
+            app.query = if raw == "timeline" || (!raw.is_empty() && picker_name(raw) == raw) { "$raw " } else { raw }
             app.filter = ""
             root_panel(mut app)
         }
@@ -225,7 +234,7 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
     let q = app.window.query()
     if app.input != q {
         app.notice = xcast.ui.Notice {}
-        if app.mode == "root" { timeline_snapshot(mut app, q) }
+        if app.mode == "root" { prepare_search(mut app, q) }
         app.input = q
         update(mut app)
     }
