@@ -109,6 +109,20 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
     sync_clips(mut app)
 }
 
+// The runtime marker owns the policy even if Atria cannot deliver the RPC.
+// Reconfiguration disconnects both watchers and discards partial selections.
+priv fn sync_privacy(mut app: Launcher) needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
+    app.prepared = false
+    app.timeline.clear()
+    app.timeline_until = 0
+    xcast.clips.reconfigure(mut app.clips, app.state.config)
+    sync_clips(mut app)
+    app.sessions.clear()
+    app.pending = Target {}
+    if xcast.clips.private_profile() { dismiss(mut app) }
+    else if app.window.shown() && app.mode == "root" { update(mut app) }
+}
+
 priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
@@ -172,17 +186,8 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     let data = if !run_id.is_empty() { put(.Null, "id", .Str(run_id)) }
         else if payload.is_empty() { json("{}") }
         else { std.json.Value.parse(payload) ?? fail Problem { message: "Invalid JSON payload" } }
-    // Profile changes invalidate saved result references and retained frames.
-    // The runtime marker, never an IPC payload, determines the privacy state.
     if method == "desktop.syncPrivacy" {
-        app.timeline.clear()
-        app.timeline_until = 0
-        xcast.clips.reconfigure(mut app.clips, app.state.config)
-        sync_clips(mut app)
-        app.sessions.clear()
-        app.pending = Target {}
-        if xcast.clips.private_profile() { dismiss(mut app) }
-        else if app.window.shown() && app.mode == "root" { update(mut app) }
+        sync_privacy(mut app)
         return r#"{"ok":true,"data":null}"#
     }
     // RPCs can replace settings, favorites, or history while we are hidden.
@@ -244,10 +249,14 @@ priv fn host(p: Paths) -> u8 needs { xcast.clips.Clipboard, std.Unsafe, std.os.L
     loop {
         let visible = app.window.shown()
         let paused = app.resume_until != 0
-        if xcast.clips.poll(mut app.clips) {
-            app.prepared = false
-            sync_clips(mut app)
-            if app.window.shown() && app.mode == "root" { app.home = bookmark(app); update(mut app) }
+        match xcast.clips.poll(mut app.clips) {
+            .PrivacyChanged => sync_privacy(mut app)
+            .Changed => {
+                app.prepared = false
+                sync_clips(mut app)
+                if app.window.shown() && app.mode == "root" { app.home = bookmark(app); update(mut app) }
+            }
+            .Idle => {}
         }
         tick(mut app)
         if xcast.ipc.poll(mut server) is .Some(line) {

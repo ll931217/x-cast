@@ -1,7 +1,7 @@
 namespace launcher_checks
 
 priv fn check_timeline(bin: str, home: str)
-    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
     // The isolated desktop starts with clipboard capture disabled.
     std.sys.Fs.make_dir_all("$home/atria")?
     std.sys.Fs.make_dir_all("$home/.local/bin")?
@@ -29,4 +29,42 @@ echo '[{"action":"window","id":"123","title":"Fixture","subtitle":"project"}]'
     let _ = rpc(bin, "rootSearch.performAction", "{\"ref\":$reference}", false)?
     let _ = rpc(bin, "desktop.syncPrivacy", "{}", true)?
     let _ = rpc(bin, "rootSearch.getActions", "{\"ref\":$reference}", false)?
+    check_missed_privacy(bin, home)?
+}
+
+// Exercise the actual X11 watcher with persistence enabled. No syncPrivacy
+// request or reload accompanies either marker transition.
+priv fn check_missed_privacy(bin: str, home: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    let marker = "$home/atria/private"
+    let history = "$home/data/x-cast/clipboard-history.json"
+    std.sys.Fs.remove(marker)?
+    std.sys.write_text("$home/config/x-cast/config.yaml",
+        "plugins:\n  clipboard-history:\n    capture: true\n    persist: true\n  i3-windows:\n    enabled: false\n")?
+    let _ = cli(bin, ["reload"])?
+    for value in ["beforecapture", "privatecapture", "aftercapture"] {
+        if value == "privatecapture" { std.sys.write_text(marker, "")? }
+        if value == "aftercapture" { std.sys.Fs.remove(marker)? }
+        let _ = cli(bin, ["ping"])?
+        let _ = rpc(bin, "system.copyText", "{\"text\":\"$value\"}", true)?
+        clipboard(value)?
+        if value == "privatecapture" {
+            std.sys.Clock.sleep(std.time.millis(150))
+            if rpc(bin, "rootSearch.search", r#"{"query":"clip beforecapture"}"#, true)?.len() != 0 {
+                fail Problem { message: "Clipboard search remained visible during private mode" }
+            }
+        } else {
+            let deadline = std.sys.Clock.now() + 3_000_000_000
+            while !(std.sys.Fs.read_text(history) ?? "").contains(value) {
+                if std.sys.Clock.now() >= deadline { fail Problem { message: "Clipboard watcher missed $value" } }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        }
+        if (std.sys.Fs.read_text(history) ?? fail Problem { message: "Cannot read clipboard test history" }).contains("privatecapture") {
+            fail Problem { message: "Private clipboard persisted after a missed profile signal" }
+        }
+    }
+    if rpc(bin, "rootSearch.search", r#"{"query":"timeline privatecapture"}"#, true)?.len() != 0 {
+        fail Problem { message: "Private clipboard was retained across profile transitions" }
+    }
 }

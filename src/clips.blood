@@ -11,6 +11,7 @@ priv struct Metadata { key: u64, size: u64, time: f64 }
 pub struct History {
     pub error: str = ""
     active: bool = false
+    private_mode: bool = false
     settings: std.json.Value = .Null
     patterns: Vec<str> = []
     max_item: u64 = 0
@@ -55,7 +56,7 @@ pub fn private_profile() -> bool needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn load(config: std.json.Value) -> History needs { Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    if private_profile() { return History {} }
+    if private_profile() { return History { private_mode: true } }
     let h = configure(config)
     if !h.active { return h }
     h.regular = watch(c"CLIPBOARD")
@@ -117,13 +118,21 @@ priv fn capture(mut h: History, value: str, now: f64) -> bool needs { Clipboard 
     true
 }
 
-pub fn poll(mut h: History) -> bool needs { Clipboard, std.Unsafe, std.sys.Fs, std.sys.Clock } {
-    if !h.active { return false }
+@derive(Copy)
+pub enum Poll { Idle, Changed, PrivacyChanged }
+
+pub fn poll(mut h: History) -> Poll needs { Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Check even while stopped so removal of the marker reopens the watchers.
+    // A selection can span many X11 events. Recheck before retaining its text.
+    if h.private_mode != private_profile() { return .PrivacyChanged }
+    if !h.active { return .Idle }
     let dirty = false
     if next(mut h.regular, h.max_item) is .Some(value) {
+        if private_profile() { return .PrivacyChanged }
         if capture(mut h, value, seconds()) { dirty = true }
     }
     if next(mut h.primary, h.max_item) is .Some(value) {
+        if private_profile() { return .PrivacyChanged }
         if capture(mut h, value, seconds()) { dirty = true }
     }
     let clock = std.sys.Clock.now()
@@ -138,7 +147,7 @@ pub fn poll(mut h: History) -> bool needs { Clipboard, std.Unsafe, std.sys.Fs, s
     if dirty { save(mut h) }
     let changed = dirty || h.changed
     h.changed = false
-    changed
+    if changed { .Changed } else { .Idle }
 }
 
 priv fn preview(text: str, max: u64) -> str {

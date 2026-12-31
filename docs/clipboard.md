@@ -49,13 +49,16 @@ confirmation and leave the system clipboard alone.
 
 ## Desktop profiles
 
-Atria creates `$XDG_RUNTIME_DIR/atria/private` to
-pause capture and hide history, then removes the file to resume. After each
-change run `x-cast call desktop.syncPrivacy`. The host also checks the file
-at startup and reload. Entering private mode dismisses the launcher and
-invalidates old result references. Previously captured items remain in memory
-and reappear after resuming. The host skips text already on the clipboard
-when monitoring resumes.
+Atria creates `$XDG_RUNTIME_DIR/atria/private` to pause capture and hide
+history, then removes the file to resume. The host checks the marker at
+startup, on reload, during polling and before recording a clipboard or
+primary selection. Both transitions work even if Atria cannot deliver
+`x-cast call desktop.syncPrivacy`.
+
+Entering private mode disconnects both X11 watchers, dismisses the launcher
+and invalidates old result references. Previously captured items remain in
+memory and reappear after resuming. The host skips text already on the
+clipboard when monitoring resumes.
 
 ## Privacy and limits
 
