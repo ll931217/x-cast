@@ -13,6 +13,7 @@ pub struct Window {
     priv presented: bool = false
     priv theme: ThemeBlend
     priv animate: bool
+    priv reduced: bool = false
     priv mapped: bool = false
     priv focused: bool = false
     priv refocus: bool = false
@@ -261,7 +262,7 @@ pub fn Window.render(mut w: Window, items: Vec<std.json.Value>, index: u64, stat
         w.sh.set_logical_size(width.to_u32(), height)
         w.scene.input(mut w.panel, .Resize { width, height: height.to_f32() })
     }
-    let animate = w.animate && w.presented && !status.read_only && !w.panel.secret
+    let animate = w.animate && !w.reduced && w.presented && !status.read_only && !w.panel.secret
     track_results(mut w.panel, status, first, index, items.len(), std.sys.Clock.now(), animate)
     w.panel.status = status.clone()
     w.scene.invalidate()

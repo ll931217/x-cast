@@ -1,0 +1,58 @@
+namespace xcast.store
+
+// Atria owns a transient, per-session overlay. Keep it out of the persisted
+// theme, Alacritty imports and revision tokens used by the settings editor.
+priv fn atria_theme(values: std.json.Value, config: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    let plugin = field(field(config, "plugins"), "atria")
+    if field(plugin, "enabled").as_bool() == .Some(false) || field(plugin, "theme").as_bool() == .Some(false) {
+        return values.clone()
+    }
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? return values.clone()
+    if !runtime.starts_with("/") { return values.clone() }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$runtime/atria/theme.json", 16384) ?? return values.clone()
+    let overrides = std.json.Value.parse(bytes.to_str() ?? return values.clone()) ?? return values.clone()
+    let result = values.clone()
+    let colors = field(values, "colors")
+    for name in ["background", "text", "focus", "accent"] {
+        let value = text(overrides, name)
+        if value.len() != 7 || !value.starts_with("#") { continue }
+        let valid = true
+        for i in 1..7 { if !std.text.is_ascii_hexdigit(value.byte(i)) { valid = false } }
+        if valid {
+            let key = match name { "focus" => "selectedText", "accent" => "border", _ => name.clone() }
+            colors = change(colors, key, .Str(value))
+        }
+    }
+    if colors != field(values, "colors") { result = change(result, "colors", colors) }
+    let family = text(overrides, "font")
+    if family == "Adwaita Sans" || family == "JetBrains Mono" || family == "OpenMono" {
+        result = change(result, "font", change(field(values, "font"), "family", .Str(family)))
+    }
+    if field(overrides, "reduced_motion").as_bool() == .Some(true) {
+        result = change(result, "atriaReducedMotion", .Bool(true))
+    }
+    result
+}
+
+test "Atria theme overrides are transient, validated, optional and bounded" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/runtime")
+        std.sys.Fs.make_dir_all("/runtime/atria")?
+        let path = "/runtime/atria/theme.json"
+        let original = std.json.Value.parse(r##"{"colors":{"text":"#eeeeee"},"font":{"body":16}}"##)?
+        assert atria_theme(original, .Null) == original
+        std.sys.write_text(path,r##"{"background":"#000010","accent":"#ad1933","text":"bad","focus":"#ff6478","font":"Adwaita Sans","reduced_motion":true}"##)?
+        let theme = atria_theme(original, .Null)
+        let colors = field(theme,"colors")
+        assert text(colors,"background") == "#000010" && text(colors,"text") == "#eeeeee"
+        assert text(colors,"selectedText") == "#ff6478" && text(colors,"border") == "#ad1933"
+        assert text(field(theme,"font"),"family") == "Adwaita Sans" && field(theme,"atriaReducedMotion") == .Bool(true)
+        assert atria_theme(original,std.json.Value.parse(r#"{"plugins":{"atria":{"theme":false}}}"#)?) == original
+        std.sys.write_text(path,r##"{"font":"/tmp/unsafe.ttf","text":"#aabbxx"}"##)?
+        assert atria_theme(original,.Null) == original
+        let oversized = r##"{"text":"#010101"}"##
+        for _ in 0..1024 { oversized.push("                ") }
+        std.sys.write_text(path,oversized)?
+        assert atria_theme(original,.Null) == original
+    }
+}

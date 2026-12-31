@@ -132,8 +132,9 @@ pub fn load() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let config = combine_shortcuts(yaml_config, shortcuts.body)
     let opts = options(config)
     let theme = theme_snapshot(text(paths, "themeFile")) ?? empty()
+    let resolved = atria_theme(field(theme, "values"), config)
     State {
-        paths, config, yaml_config, shortcuts, theme: field(theme, "values")
+        paths, config, yaml_config, shortcuts, theme: resolved
         general: merge(field(settings.body, "general"), field(opts, "general"))
         options: opts
         commands: field(settings.body, "commands")

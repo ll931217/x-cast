@@ -133,6 +133,6 @@ priv fn theme_call(mut state: State, method: str, data: std.json.Value) -> std.j
     // JSON is a YAML 1.2 flow mapping and safely quotes all arbitrary user keys.
     let output = "${std.json.encode_pretty(convert(values, false)?)}\n"
     write(mut file, output)?
-    state.theme = field(preview, "values")
+    state.theme = atria_theme(field(preview, "values"), state.config)
     change(preview, "revision", .Str(revision(file)))
 }

@@ -85,7 +85,8 @@ test "theme previews preserve current colors across interruptions and settle on 
 }
 
 pub fn Window.style(mut w: Window, theme: std.json.Value, zoom: f64) needs { ui.WindowHost } {
-    change_theme(mut w.theme, mut w.panel.colors, palette(theme, zoom), w.animate && w.presented)
+    w.reduced = (theme.get("atriaReducedMotion") ?? std.json.Value.Null).as_bool() == .Some(true)
+    change_theme(mut w.theme, mut w.panel.colors, palette(theme, zoom), w.animate && !w.reduced && w.presented)
     let font = theme.get("font") ?? std.json.Value.Null
     let family = field(font, "family").trim()
     let face = if family.is_empty() || family == "OpenMono Kinky" || family.contains("/") || family.contains("\0") {
