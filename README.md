@@ -191,6 +191,7 @@ search prefixes.
 | `@firefox` | Open i3 windows |
 | `#3` | Active i3 workspaces |
 | `clip invoice` | [Clipboard history](docs/clipboard.md) when capture is enabled |
+| `timeline project` | Atria windows, notifications, jobs and opted-in clipboard history |
 | `/invoice` | Files in indexed directories |
 | `:rocket` | Emoji |
 | `=20% of 145` | Calculator |
@@ -201,7 +202,18 @@ search prefixes.
 When `~/.local/bin/atria` is executable, `>` also lists Atria desktop
 commands. Try `>audio`, `>notifications` or `remind 20m Take a break`.
 The launcher passes the reminder as literal text and omits it from search
-history. Set `plugins.atria.enabled` to `false` to hide these commands.
+history. Try `>palette`, `>scene`, `>inspector` or `>media` for desktop
+controls. `>focus` starts a 25-minute focus session.
+
+Enter `timeline` to see recent items, then type to filter them locally.
+x-cast keeps the desktop snapshot in memory and excludes these searches
+from launcher history. Atria’s private profile returns no timeline results.
+The [clipboard capture settings](docs/clipboard.md) still govern clipboard
+history and retention.
+
+x-cast picks up Atria’s session colors, supported fonts and reduced motion
+on reload. Set `plugins.atria.theme` to `false` to keep your own theme,
+or `plugins.atria.enabled` to `false` to disable the integration.
 
 An exact alias takes priority over a prefix. Start with a backslash to
 search literally, for example `\?docker`. A Ctrl+P filter takes priority over

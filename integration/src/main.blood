@@ -49,6 +49,7 @@ priv fn desktop(home: str, bin: str, sdk: str)
     checks(bin, host.pid(), home)?
     converted_actions(bin)?
     check_url_install(bin, home)?
+    check_timeline(bin, home)?
     if cli(bin, ["quit"])? != "ok" || host.wait_within(5_000_000_000)? != .Some(.Code(0)) ||
         std.sys.Fs.exists("$home/x-cast.sock")? {
         fail Problem { message: "Host did not exit cleanly and remove its socket" }

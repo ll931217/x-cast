@@ -1,0 +1,32 @@
+namespace launcher_checks
+
+priv fn check_timeline(bin: str, home: str)
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    // The isolated desktop starts with clipboard capture disabled.
+    std.sys.Fs.make_dir_all("$home/atria")?
+    std.sys.Fs.make_dir_all("$home/.local/bin")?
+    let program = "$home/.local/bin/atria"
+    std.sys.write_text(program, r#"#!/bin/sh
+[ "$*" = timeline-json ] || exit 1
+echo '[{"action":"window","id":"123","title":"Fixture","subtitle":"project"}]'
+"#)?
+    let _ = cli("chmod", ["700", program])?
+    let _ = cli(bin, ["reload"])?
+    for query in ["timeline", "timeline ", "timeline project"] {
+        let query_json = std.json.encode(query)
+        let groups = rpc(bin, "rootSearch.search", "{\"query\":$query_json}", true)?
+        if groups.len() != 1 || groups.at(0)?.get("rows")?.at(0)?.get("id")?.as_str() != .Some("atria-timeline:window/123") {
+            fail Problem { message: "Missing desktop result for '$query'" }
+        }
+    }
+    let session = rpc(bin, "rootSearch.openSession", "{}", true)?.encode()
+    let result = rpc(bin, "rootSearch.search", "{\"query\":\"timeline Fixture\",\"session\":$session}", true)?
+    let reference = result.at(0)?.get("rows")?.at(0)?.get("ref")?.encode()
+    std.sys.write_text("$home/atria/private", "")?
+    if rpc(bin, "rootSearch.search", r#"{"query":"timeline"}"#, true)?.len() != 0 {
+        fail Problem { message: "Private profile leaked a cached desktop result" }
+    }
+    let _ = rpc(bin, "rootSearch.performAction", "{\"ref\":$reference}", false)?
+    let _ = rpc(bin, "desktop.syncPrivacy", "{}", true)?
+    let _ = rpc(bin, "rootSearch.getActions", "{\"ref\":$reference}", false)?
+}
