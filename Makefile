@@ -11,7 +11,11 @@ BASE := pkg/.xcast-$(BLOOD_REV)
 SVG_PATCHES := patches/svg-radial.patch patches/svg-clip.patch patches/svg-hsl.patch patches/svg-blend.patch \
                patches/svg-dash.patch
 SVG_SOURCES := $(wildcard extensions/svg/*.blood)
+DATA_XML := /usr/share/wayland-protocols/staging/ext-data-control/ext-data-control-v1.xml
 PACKAGES := $(BASE)-svg $(BASE)-modifiers $(BASE)-vulkan
+ifneq ($(wildcard $(DATA_XML)),)
+PACKAGES += $(NATIVE)/data-control.h
+endif
 LVP := $(NATIVE)/lvp.json
 ICD := $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp*.json) $(LVP))
 
@@ -61,6 +65,12 @@ test: deps
 
 integration: build $(ICD)
 	cd integration && VK_DRIVER_FILES="$(abspath $(ICD))" blood run
+
+# Older distros can build the launcher without passive Wayland history.
+$(NATIVE)/data-control.h: $(DATA_XML)
+	mkdir -p $(NATIVE)
+	wayland-scanner private-code $< $(NATIVE)/data-control.c
+	wayland-scanner client-header $< $@
 
 $(NATIVE)/blood.tar.gz:
 	mkdir -p $(NATIVE)

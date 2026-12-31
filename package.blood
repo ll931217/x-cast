@@ -5,7 +5,7 @@ Package {
     entry: "xcast.main"
     ffi: Ffi {
         symbols: ["pango_*", "cairo_*", "g_*", "xcast_*", "xcb_*", "free", "memcpy"]
-        linux: Link { libs: ["pango-1.0", "pangocairo-1.0", "cairo", "glib-2.0", "gobject-2.0", "xcb", "xcb-xfixes"] }
+        linux: Link { c_sources: ["wayland-clips.c"], libs: ["wayland-client", "pango-1.0", "pangocairo-1.0", "cairo", "glib-2.0", "gobject-2.0", "xcb", "xcb-xfixes"] }
     }
     deps: [
         Dep { name: "image" },

@@ -7,6 +7,11 @@ priv struct Screens { data: u64, remaining: i32, index: i32 }
 // XCB cookies are one unsigned sequence number. All replies and events
 // returned by XCB belong to the caller, including unsuccessful conversions.
 pub extern service Clipboard {
+    fn wayland_watch(primary: i32, limit: u64) -> u64 = "xcast_wayland_watch"
+    fn wayland_stop(reader: u64) = "xcast_wayland_stop"
+    fn wayland_offer(reader: u64) -> std.ffi.CStr = "xcast_wayland_offer"
+    fn wayland_receive(reader: u64, allowed: i32) = "xcast_wayland_receive"
+    fn wayland_text(reader: u64) -> std.ffi.CStr = "xcast_wayland_text"
     fn connect(display: u64, screen: u64) -> u64 = "xcb_connect"
     fn disconnect(c: u64) = "xcb_disconnect"
     fn error(c: u64) -> i32 = "xcb_connection_has_error"
@@ -35,6 +40,7 @@ pub extern service Clipboard {
 }
 
 priv struct Watch {
+    wayland: u64 = 0
     connection: u64 = 0
     root: u32 = 0
     notify: u8 = 0
@@ -88,6 +94,7 @@ priv fn subscribe(c: u64, name: std.ffi.CStr) -> Option<Watch> needs { Clipboard
 }
 
 priv fn stop_watch(w: Watch) needs { Clipboard } {
+    if w.wayland != 0 { Clipboard.wayland_stop(w.wayland) }
     if w.connection != 0 { Clipboard.disconnect(w.connection) }
 }
 
@@ -195,6 +202,17 @@ priv fn event(mut w: Watch, ptr: u64, limit: u64) -> Option<str> needs { Clipboa
 }
 
 priv fn next(mut w: Watch, limit: u64) -> Option<str> needs { Clipboard, std.Unsafe } {
+    if w.wayland != 0 {
+        let data = Clipboard.wayland_offer(w.wayland).to_str() catch {
+            std.Malformed { .. } => { Clipboard.wayland_receive(w.wayland, 0); return .None }
+        }
+        if !data.is_empty() {
+            let payload = "{\"op\":\"allowed\",\"formats\":${std.json.encode(data.lines())}}"
+            Clipboard.wayland_receive(w.wayland, if xcast.clipboard.request(payload) == "true" { 1 } else { 0 })
+        }
+        let value = Clipboard.wayland_text(w.wayland).to_str() ?? return .None
+        return if value.is_empty() { .None } else { .Some(value) }
+    }
     if w.connection == 0 { return .None }
     for _ in 0..32 {
         let ptr = Clipboard.poll(w.connection)

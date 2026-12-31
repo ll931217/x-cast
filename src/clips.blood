@@ -59,13 +59,20 @@ pub fn load(config: std.json.Value) -> History needs { Clipboard, std.Unsafe, st
     if private_profile() { return History { private_mode: true } }
     let h = configure(config)
     if !h.active { return h }
-    h.regular = watch(c"CLIPBOARD")
-    if h.regular.connection == 0 {
+    let primary = field(h.settings, "selection").as_bool() == .Some(true)
+    let wayland = !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+    if wayland {
+        h.regular.wayland = Clipboard.wayland_watch(0, h.max_item)
+        if primary { h.primary.wayland = Clipboard.wayland_watch(1, h.max_item) }
+    } else {
+        h.regular = watch(c"CLIPBOARD")
+        if primary { h.primary = watch(c"PRIMARY") }
+    }
+    if h.regular.connection == 0 && h.regular.wayland == 0 {
         stop(mut h)
-        h.error = "X11 clipboard monitoring unavailable"
+        h.error = if wayland { "Wayland clipboard monitoring unavailable" } else { "X11 clipboard monitoring unavailable" }
         return h
     }
-    if field(h.settings, "selection").as_bool() == .Some(true) { h.primary = watch(c"PRIMARY") }
     h.serial = std.sys.Clock.wall().ns.to_u64()
     h.check_at = std.sys.Clock.now() + 60000000000
     if field(h.settings, "persist").as_bool() == .Some(true) { restore(mut h) }
