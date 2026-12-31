@@ -6,7 +6,7 @@ priv fn power_choices() -> Vec<std.json.Value> {
     rows(json(r#"[
         {"id":"lock","title":"Lock","subtitle":"Lock screen"},
         {"id":"suspend","title":"Suspend","subtitle":"Lock and sleep"},
-        {"id":"logout","title":"Logout","subtitle":"End i3 session"},
+        {"id":"logout","title":"Logout","subtitle":"End desktop session"},
         {"id":"reboot","title":"Reboot","subtitle":"Restart computer"},
         {"id":"poweroff","title":"Shutdown","subtitle":"Power off"}
     ]"#))
@@ -44,6 +44,20 @@ priv fn lock_screen() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     (child.wait_within(5_000_000_000) ?? return false) == .Some(.Code(0))
 }
 
+// The session helper owns animation and lock readiness. Never fall
+// through to i3lock or a direct suspend when Wayland locking fails.
+priv fn wayland_power(id: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let actions: Vec<str> = ["lock", "suspend", "logout", "reboot", "poweroff"]
+    if !actions.contains(id) { return false }
+    let home = env("HOME", "")
+    if !home.starts_with("/") { return false }
+    let helper = "$home/.local/lib/atria-wayland/bin/atria-wayland-action"
+    if std.sys.which(helper, .AllowScripts).is_none() { return false }
+    let cmd = command(helper, [id.clone()])
+    cmd.timeout_ns = 12_000_000_000
+    (std.sys.Process.run_status(cmd) ?? return false).status == .Code(0)
+}
+
 priv fn activate_power(mut app: Launcher, row: std.json.Value)
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let id = text(row, "id")
@@ -56,6 +70,13 @@ priv fn activate_power(mut app: Launcher, row: std.json.Value)
     if app.mode == "power-confirm" && (id == "cancel" || row != app.target.item) {
         power_panel(mut app)
         return
+    }
+    if !env("WAYLAND_DISPLAY", "").is_empty() || env("XDG_SESSION_TYPE", "") == "wayland" {
+        dismiss(mut app)
+        if wayland_power(id) { return }
+        app.window.show(text(app.state.general, "windowPresentationMode"))
+        power_panel(mut app)
+        fail Problem { message: "$title failed. Check the Wayland session helper." }
     }
     if (id == "lock" || id == "suspend") && !lock_screen() {
         fail Problem { message: "Could not lock the screen" }

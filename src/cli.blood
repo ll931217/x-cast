@@ -415,7 +415,7 @@ pub fn cli_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, xcast.ui.Desktop, ui.WindowHost, xcast.clips.Clipboard, std.Unsafe } {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, xcast.ui.Desktop, ui.WindowHost, ui.WaylandHost, xcast.clips.Clipboard, std.Unsafe } {
         // Keep the package entry usable for blood run and for detached
         // script workers that re-exec the host via Process.self_path().
         if std.sys.Env.arg(0) != .Some("host") { return cli_main() }

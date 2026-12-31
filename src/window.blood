@@ -32,8 +32,12 @@ priv fn identify() needs { std.sys.Process, std.sys.Fs } {
     let _ = std.sys.Process.run_status(cmd) ?? return
 }
 
-pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let sh = ui.Window.open(768.0, 540.0, "x-cast", .Dark, .FloatingPanel { start_hidden: true, focus: .Activating })
+pub fn open(assets: str) -> Option<Window> needs { ui.WindowHost, ui.WaylandHost, Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // On-demand keyboard focus needs a pointer click. A launcher invoked
+    // from a binding needs the keyboard immediately and only while mapped.
+    let sh = ui.Window.open_layer(768.0, 540.0, "x-cast", .Dark,
+        .FloatingPanel { start_hidden: true, focus: .Activating },
+        ui.WaylandOptions { layer: .Some(.Overlay), keyboard: .Exclusive })
     if !sh.is_open() { return .None }
     if sh.panel_origin().is_some() { identify() }
     let _ = sh.font(17, "$assets/fonts/openmono-brand-700.ttf", 1)
