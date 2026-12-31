@@ -388,15 +388,20 @@ config or replace the existing binding for that shortcut, then reload i3.
 bindsym Mod4+Shift+q exec --no-startup-id $HOME/.local/bin/x-cast power
 ```
 
-Type to filter the menu or use the arrow keys. Lock starts `i3lock`
-immediately. Suspend, Logout, Reboot and Shutdown open a confirmation
-with the action highlighted. Press Enter again to confirm, or press Esc
-to cancel.
-After you confirm Logout, x-cast closes the menu and runs
-`~/.local/bin/atria-transition logout` if installed. It waits up to three
-seconds, then runs `i3-msg exit` even if the animation fails or times out.
-The other power operations use `systemctl`.
-Suspend requires a successful screen lock first.
+Type to filter the menu or use the arrow keys. Lock starts immediately.
+Suspend, Logout, Reboot and Shutdown open a confirmation with the action
+highlighted. Press Enter again to confirm or Esc to cancel.
+
+Lock and Suspend use `~/.local/bin/desktop-lock` when installed, so they
+share the desktop shortcut’s lock screen. Standalone installations use
+`i3lock`. If locking fails or takes longer than five seconds, x-cast
+cancels the suspend request.
+
+After you confirm Logout, Reboot or Shutdown, x-cast hides the menu and
+runs `~/.local/bin/atria-transition` with `logout`, `reboot` or `poweroff`
+respectively. The animation is optional. After at most three seconds,
+x-cast asks i3 to exit or systemd to perform the selected power action.
+If the request fails, the menu reopens with an error.
 
 ## Develop
 

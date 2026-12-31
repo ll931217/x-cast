@@ -1,59 +1,104 @@
 namespace launcher_checks
 
-// The host runs in our Xvfb environment without an i3 socket. Only this
-// private executable should ever receive the exit request.
-priv fn setup_logout(home: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Problem } {
+// The test host only sees these substitutes on its private Xvfb display.
+// A shared event stream records order, duplicate actions and unexpected retries.
+priv fn setup_power(home: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Problem } {
     std.sys.Fs.make_dir_all("$home/power")?
-    std.sys.write_text("$home/power/i3-msg", r#"#!/bin/sh
-[ "$*" = exit ] || exit 1
-printf 'i3 %s\n' "$*" >> "$HOME/events"
+    let fixture = "$home/power/mock"
+    std.sys.write_text(fixture, r#"#!/bin/sh
+name=${0##*/}
+if [ "$name" = atria-transition ]; then
+    if xdotool search --onlyvisible --class '^x-cast$' >/dev/null; then
+        echo 'launcher still visible' >> "$HOME/events"
+    fi
+    printf 'transition %s\n' "$*" >> "$HOME/events"
+    if [ -e "$HOME/stall-effect" ]; then exec sleep 30; fi
+    sleep 0.1
+    echo finished >> "$HOME/events"
+else
+    printf '%s\n' "$name${*:+ $*}" >> "$HOME/events"
+    if [ -e "$HOME/stall-lock" ]; then exec sleep 30; fi
+fi
+test ! -f "$HOME/fail-$name"
 "#)?
-    let _ = cli("chmod", ["700", "$home/power/i3-msg"])?
-    for name in ["i3lock", "systemctl"] {
-        std.sys.Fs.symlink("/usr/bin/false", "$home/power/$name")?
+    let _ = cli("chmod", ["700", fixture.clone()])?
+    for name in ["i3lock", "systemctl", "i3-msg"] {
+        std.sys.Fs.symlink(fixture, "$home/power/$name")?
     }
 }
 
-priv fn confirm_logout(bin: str, pid: u32, home: str, expected: str)
+priv fn power_keys(bin: str, pid: u32, home: str, index: u64, choice: str, expected: str)
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem } {
     std.sys.write_text("$home/events", "")?
     let _ = cli(bin, ["power"])?
     let _ = cli("xdotool", ["search", "--sync", "--onlyvisible", "--all", "--pid", "$pid", "--class", "^x-cast$",
-        "windowfocus", "--sync", "key", "--clearmodifiers", "Down", "Down", "Return"])?
-    std.sys.Clock.sleep(std.time.millis(350))
-    if !std.sys.Fs.read("$home/events")?.is_empty() {
-        fail Problem { message: "Logout started before confirmation" }
-    }
+        "windowfocus", "--sync", "sleep", "0.1"])?
+    for _ in 0..index { let _ = cli("xdotool", ["key", "Down"])? }
+    std.sys.Clock.sleep(std.time.millis(100))
     let _ = cli("xdotool", ["key", "Return"])?
+    if index != 0 {
+        std.sys.Clock.sleep(std.time.millis(350))
+        if !std.sys.Fs.read("$home/events")?.is_empty() {
+            fail Problem { message: "Power action $index started before confirmation" }
+        }
+        if choice == "cancel" { let _ = cli("xdotool", ["key", "Down"])? }
+        let _ = cli("xdotool", ["key", if choice == "escape" { "Escape" } else { "Return" }])?
+    }
     let deadline = std.sys.Clock.now() + 5_000_000_000
     loop {
-        let events = std.sys.Fs.read("$home/events")?
-        if events == std.bytes.of_str(expected) { return }
+        if std.sys.Fs.read("$home/events")? == std.bytes.of_str(expected) { break }
         if std.sys.Clock.now() >= deadline {
-            let actual = std.text.from_utf8(events) ?? "<invalid>"
-            fail Problem { message: "Expected logout sequence '$expected', got '$actual'" }
+            let actual = std.sys.Fs.read_text("$home/events") ?? "<invalid>"
+            fail Problem { message: "Expected power sequence '$expected', got '$actual'" }
         }
         std.sys.Clock.sleep(std.time.millis(30))
     }
+    // Wait for the host to finish dispatch before checking for extra actions.
+    std.sys.Clock.sleep(std.time.millis(200))
+    let _ = cli(bin, ["call", "system.info"])?
+    if std.sys.Fs.read("$home/events")? != std.bytes.of_str(expected) {
+        fail Problem { message: "Unexpected extra power action after '$choice'" }
+    }
+    if choice == "fail" {
+        let window = cli("xdotool", ["search", "--onlyvisible", "--all", "--pid", "$pid", "--class", "^x-cast$"]) ?? ""
+        if window.is_empty() {
+            fail Problem { message: "Power action $index did not restore the launcher after '$expected'" }
+        }
+    }
+    let _ = cli(bin, ["hide"])?
 }
 
-priv fn check_logout(bin: str, pid: u32, home: str)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem } {
-    confirm_logout(bin, pid, home, "i3 exit\n")?
+priv fn check_power(bin: str, pid: u32, home: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    for name in ["i3lock", "systemctl", "i3-msg"] {
+        let path = std.sys.which(name, .AllowScripts) ?? ""
+        if path.is_empty() || std.sys.Fs.resolve(path)? != "$home/power/mock" {
+            fail Problem { message: "Refusing to run power tests without a private $name" }
+        }
+    }
+    power_keys(bin, pid, home, 0, "lock", "i3lock -c 0f0f0f\n")?
+    power_keys(bin, pid, home, 1, "confirm", "i3lock -c 0f0f0f\nsystemctl --no-block suspend\n")?
+    power_keys(bin, pid, home, 2, "confirm", "i3-msg exit\n")?
     std.sys.Fs.make_dir_all("$home/.local/bin")?
-    let hook = "$home/.local/bin/atria-transition"
-    std.sys.write_text(hook, r#"#!/bin/sh
-printf 'transition %s\n' "$*" >> "$HOME/events"
-sleep 0.1
-echo finished >> "$HOME/events"
-exit 1
-"#)?
-    let _ = cli("chmod", ["700", hook.clone()])?
-    confirm_logout(bin, pid, home, "transition logout\nfinished\ni3 exit\n")?
-    std.sys.write_text(hook, r#"#!/bin/sh
-echo stalled >> "$HOME/events"
-exec sleep 30
-"#)?
-    let _ = cli("chmod", ["700", hook])?
-    confirm_logout(bin, pid, home, "stalled\ni3 exit\n")?
+    for name in ["desktop-lock", "atria-transition"] {
+        std.sys.Fs.symlink("$home/power/mock", "$home/.local/bin/$name")?
+    }
+    power_keys(bin, pid, home, 0, "lock", "desktop-lock\n")?
+    power_keys(bin, pid, home, 1, "confirm", "desktop-lock\nsystemctl --no-block suspend\n")?
+    for marker in ["fail-desktop-lock", "stall-lock"] {
+        std.sys.write_text("$home/$marker", "")?
+        power_keys(bin, pid, home, 1, "fail", "desktop-lock\n")?
+        std.sys.Fs.remove("$home/$marker")?
+    }
+    power_keys(bin, pid, home, 3, "cancel", "")?
+    power_keys(bin, pid, home, 4, "escape", "")?
+    power_keys(bin, pid, home, 3, "confirm", "transition reboot\nfinished\nsystemctl --no-block reboot\n")?
+    power_keys(bin, pid, home, 4, "confirm", "transition poweroff\nfinished\nsystemctl --no-block poweroff\n")?
+    std.sys.write_text("$home/fail-systemctl", "")?
+    power_keys(bin, pid, home, 3, "fail", "transition reboot\nfinished\nsystemctl --no-block reboot\n")?
+    std.sys.Fs.remove("$home/fail-systemctl")?
+    std.sys.write_text("$home/fail-atria-transition", "")?
+    power_keys(bin, pid, home, 2, "confirm", "transition logout\nfinished\ni3-msg exit\n")?
+    std.sys.write_text("$home/stall-effect", "")?
+    power_keys(bin, pid, home, 4, "confirm", "transition poweroff\nsystemctl --no-block poweroff\n")?
 }

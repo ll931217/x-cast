@@ -21,10 +21,22 @@ priv fn power_confirmation(item: std.json.Value) -> Vec<std.json.Value> {
     [item.clone(), json(r#"{"id":"cancel","title":"Cancel","subtitle":"Back to power menu"}"#)]
 }
 
+// Preserve the installed name. Atria selects desktop-lock from argv[0].
+priv fn power_helper(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = env("HOME", "")
+    if !home.starts_with("/") { return .None }
+    let path = "$home/.local/bin/$name"
+    if std.sys.which(path, .AllowScripts).is_some() { .Some(path) } else { .None }
+}
+
 // i3lock forks once the screen is locked. Keep its child's streams separate
 // so the launcher doesn't wait for the user to unlock before suspending.
-priv fn lock_screen() -> bool needs { std.sys.Process } {
-    let cmd = command("i3lock", ["-c", "0f0f0f"])
+priv fn lock_screen() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // A failed or timed-out locker must never trigger a second attempt or sleep.
+    let cmd = match power_helper("desktop-lock") {
+        .Some(path) => command(path, [])
+        .None => command("i3lock", ["-c", "0f0f0f"])
+    }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true
     }) ?? return false
@@ -46,15 +58,15 @@ priv fn activate_power(mut app: Launcher, row: std.json.Value)
         return
     }
     if (id == "lock" || id == "suspend") && !lock_screen() {
-        fail Problem { message: "Could not lock the screen with i3lock" }
+        fail Problem { message: "Could not lock the screen" }
     }
-    if id == "logout" {
-        let home = env("HOME", "")
-        let hook = "$home/.local/bin/atria-transition"
-        if home.starts_with("/") && std.sys.which(hook, .AllowScripts).is_some() {
-            app.window.hide()
+    if id == "logout" || id == "reboot" || id == "poweroff" {
+        // Clear focus and the confirmed target before unmapping. A failed
+        // request must reopen a fresh menu without replaying confirmation.
+        dismiss(mut app)
+        if power_helper("atria-transition") is .Some(hook) {
             // The effect is optional. The command runner limits it to three seconds.
-            let _ = succeeds(hook, ["logout"])
+            let _ = succeeds(hook, [id.clone()])
         }
     }
     let ok = match id {
@@ -64,10 +76,13 @@ priv fn activate_power(mut app: Launcher, row: std.json.Value)
         _ => false
     }
     if !ok {
-        if !app.window.shown() { app.window.show(text(app.state.general, "windowPresentationMode")) }
+        if !app.window.shown() {
+            app.window.show(text(app.state.general, "windowPresentationMode"))
+            power_panel(mut app)
+        }
         fail Problem { message: "$title failed" }
     }
-    dismiss(mut app)
+    if app.window.shown() { dismiss(mut app) }
 }
 
 test "power confirmation defaults to the selected action and offers Cancel second" {
