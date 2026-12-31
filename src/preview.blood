@@ -22,7 +22,7 @@ priv fn describe_view(app: Launcher, mut status: xcast.ui.Status) needs { std.sy
             status.show_empty = true
             status.empty_hint = match scope.filter {
                 "File" => "Check your file search folders or clear the filter."
-                "Window" => "Try a window title or check your i3 session."
+                "Window" => "Try a window title or check your desktop session."
                 "Calculator" => "Try a calculation like 20% of 145."
                 "Web" => "Type a query for your configured search engines."
                 _ => "Try a different search or press Ctrl+G to search everywhere."

@@ -75,10 +75,11 @@ priv fn preference_rows(mut app: Launcher) -> Vec<std.json.Value> needs { std.sy
     let locked = field(field(app.state.yaml_config, "plugins"), "i3-windows").get_view("focus_running").is_some()
     let behavior = if flag(windows, "focus_running") { "Focus window" } else { "Launch app" }
     list.push(preference(json(r#"{"id":"running","title":"Running applications","editor":"focusRunning"}"#),
-        "General", behavior, "Choose the default action for open i3 windows", locked))
+        "General", behavior, "Choose the default action for open windows", locked))
     list.push(preference(json(r#"{"id":"commands","title":"Manage Commands"}"#),
         "Extensions", "Enable or disable", "Show or hide commands in search", false))
     for kind in ["quicklinks", "snippets", "hotkeys"] {
+        if kind == "hotkeys" && !env("WAYLAND_DISPLAY", "").is_empty() { continue }
         let name = match kind { "quicklinks" => "Quicklink", "snippets" => "Snippet", _ => "Hotkey" }
         let category = if kind == "hotkeys" { "Keyboard" } else { "Extensions" }
         let new = put(put(.Null, "editor", .Str(kind.clone())), "title", .Str("Add $name"))
