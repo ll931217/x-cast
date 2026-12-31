@@ -12,7 +12,8 @@ priv fn desktop_binary() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 priv fn desktop_names() -> Vec<str> {
     ["ssh", "docker", "git", "agent", "remind", "audio", "monitor", "game",
-        "notifications", "overview", "shortcuts", "scratchpads", "profile", "session"]
+        "notifications", "overview", "shortcuts", "scratchpads", "profile", "session",
+        "timeline", "palette", "scene", "inspector", "focus", "media"]
 }
 
 priv fn desktop_rows() -> Vec<std.json.Value> {
@@ -24,7 +25,16 @@ priv fn desktop_rows() -> Vec<std.json.Value> {
         row.push("type_label", .Str("Script"))
         row.push("category", .Str("Atria"))
         row.push("icon", .Str("preferences-desktop"))
-        row.push("subtitle", .Str(if name == "remind" { "remind 20m Take a break" } else { "Atria" }))
+        row.push("subtitle", .Str(match name {
+            "remind" => "remind 20m Take a break",
+            "timeline" => "Recent windows, notifications, jobs and clipboard",
+            "palette" => "Actions for the focused application",
+            "scene" => "Save, place or restore a workspace scene",
+            "inspector" => "Shell health and performance",
+            "focus" => "Focus for 25 minutes",
+            "media" => "Choose a media player and control playback",
+            _ => "Atria"
+        }))
         result.push(row.finish())
     }
     result
@@ -32,6 +42,7 @@ priv fn desktop_rows() -> Vec<std.json.Value> {
 
 priv fn desktop_args(name: str, query: str) -> Vec<str> {
     if !desktop_names().contains(name) || query.contains("\0") { return [] }
+    if name == "focus" { return ["focus", "25m"] }
     let args = [name.clone()]
     if name == "remind" && query.starts_with("remind ") {
         let rest = query[7..query.len()].trim()
@@ -57,6 +68,9 @@ priv fn run_desktop(name: str, query: str) -> std.json.Value needs { std.sys.Env
 test "Atria actions are allowlisted and reminders preserve literal message arguments" {
     assert desktop_args("remind", "remind 20m Take  a break; echo 台灣") == ["remind", "20m", "Take  a break; echo 台灣"]
     assert desktop_args("remind", "remind 5m") == ["remind", "5m"]
+    assert desktop_args("focus", "focus") == ["focus", "25m"]
+    assert desktop_args("palette", "palette") == ["palette"]
+    assert desktop_args("timeline-open", "timeline-open").is_empty()
     assert desktop_args("game", "gam") == ["game"]
     assert desktop_args("sh", "sh -c").is_empty()
     assert desktop_args("remind", "remind 1m test\0").is_empty()

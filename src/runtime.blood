@@ -112,10 +112,13 @@ priv fn refresh_desktop(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.
 priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboard, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     if line == "ping" { return "ok" }
     if line == "reload" {
+        let current = app.query.clone()
+        app.timeline_until = 0
         app.preview = false
         app.undo = xcast.store.Undo {}
         app.prepared = false
         app.state = xcast.store.load()
+        timeline_snapshot(mut app, current)
         xcast.clips.reconfigure(mut app.clips, app.state.config)
         refresh(mut app)
         return "ok"
@@ -154,7 +157,9 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
         } else {
             app.preview = false
             app.home = Bookmark {}
-            app.query = std.text.strip_prefix(line, "search ") ?? ""
+            let raw = std.text.strip_prefix(line, "search ") ?? ""
+            timeline_snapshot(mut app, raw)
+            app.query = if raw == "timeline" { "timeline " } else { raw }
             app.filter = ""
             root_panel(mut app)
         }
@@ -170,6 +175,8 @@ priv fn handle(mut app: Launcher, line: str) -> str needs { xcast.clips.Clipboar
     // Profile changes invalidate saved result references and retained frames.
     // The runtime marker, never an IPC payload, determines the privacy state.
     if method == "desktop.syncPrivacy" {
+        app.timeline.clear()
+        app.timeline_until = 0
         xcast.clips.reconfigure(mut app.clips, app.state.config)
         sync_clips(mut app)
         app.sessions.clear()
@@ -213,6 +220,7 @@ priv fn tick(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
     let q = app.window.query()
     if app.input != q {
         app.notice = xcast.ui.Notice {}
+        if app.mode == "root" { timeline_snapshot(mut app, q) }
         app.input = q
         update(mut app)
     }

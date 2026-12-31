@@ -19,6 +19,8 @@ priv struct Launcher {
     dir: str
     started: u64
     sessions: Map<str, Map<str, Target>> = Map.new()
+    timeline: Vec<std.json.Value> = []
+    timeline_until: u64 = 0
     serial: u64 = 0
     mode: str = "root"
     query: str = ""
@@ -46,6 +48,7 @@ priv fn token(mut app: Launcher) -> str {
 }
 
 priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Section> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if timeline_query(query) { return timeline_sections(app, query) }
     let scope = scoped_search(app, query, filter)
     // Keep free-form reminder text out of fuzzy ranking and web fallbacks.
     if (scope.filter.is_empty() || scope.filter == "Script") && scope.query.starts_with("remind ") {
@@ -98,6 +101,7 @@ priv fn lookup(app: Launcher, data: std.json.Value) -> Target fails { Problem } 
 
 priv fn menu(item: std.json.Value) -> Vec<std.json.Value> {
     let provider = text(item, "provider")
+    if provider == "atria-timeline" { return [json(r#"{"id":"open","title":"Open"}"#)] }
     if provider == "clipboard-history" { return xcast.clips.actions(item) }
     let own = if provider.starts_with("native-") { rows(field(item, "actions")) }
         else { xcast.catalog.actions(item) }
@@ -139,6 +143,9 @@ priv fn launch_helper(cmd: std.sys.Command) -> bool needs { std.sys.Process, xca
 priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let id = text(target.item, "id")
     if field(field(app.state.commands, id), "enabled").as_bool() == .Some(false) { fail Problem { message: "Command is disabled" } }
+    if timeline_query(target.query) || text(target.item, "provider") == "atria-timeline" {
+        if !timeline_enabled(app) { fail Problem { message: "Timeline unavailable" } }
+    }
     let options = menu(target.item)
     if target.action.is_empty() && !options.is_empty() { target.action = text(options[0], "id") }
     let allowed = false
@@ -154,6 +161,7 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
         return record_prompt(mut app, move target, prompt)
     }
     let provider = text(target.item, "provider")
+    if provider == "atria-timeline" { return open_timeline(target.item)? }
     let result = if provider == "clipboard-history" {
         xcast.clips.perform(mut app.clips, target.item, target.action, confirmed)
     } else if provider.starts_with("native-") {
@@ -254,6 +262,7 @@ priv fn service(mut app: Launcher, method: str, data: std.json.Value) -> std.jso
         }
         "rootSearch.search" => {
             let q = text(data, "query")
+            if timeline_query(q) { timeline_snapshot(mut app, q) }
             let groups = sections(app, q, text(data, "filter"))
             if !session.is_empty() {
                 if !app.sessions.contains(session) { fail Problem { message: "Unknown result session" } }

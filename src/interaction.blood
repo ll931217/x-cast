@@ -136,12 +136,14 @@ priv fn dismiss(mut app: Launcher) needs { xcast.ui.Desktop, ui.WindowHost } {
     app.filter = ""
     app.target = Target {}
     app.results.clear()
+    app.timeline.clear()
+    app.timeline_until = 0
 }
 
 priv fn pause_view(mut app: Launcher) needs { std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     if !app.window.shown() { return }
     let seconds = field(app.state.general, "popToRootTimeout").as_u64() ?? 90
-    if seconds == 0 || (app.mode != "root" && app.mode != "settings" && app.mode != "filters") {
+    if timeline_query(app.query) || seconds == 0 || (app.mode != "root" && app.mode != "settings" && app.mode != "filters") {
         dismiss(mut app)
         return
     }

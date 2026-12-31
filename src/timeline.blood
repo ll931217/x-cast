@@ -1,0 +1,115 @@
+namespace xcast
+
+priv fn timeline_query(raw: str) -> bool {
+    raw == "timeline" || raw.starts_with("timeline ")
+}
+
+priv fn timeline_enabled(app: Launcher) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if xcast.clips.private_profile() { return false }
+    let plugins = field(app.state.config, "plugins")
+    for key in ["script-commands", "atria"] {
+        if field(field(plugins, key), "enabled").as_bool() == .Some(false) { return false }
+    }
+    field(field(app.state.commands, "script-commands:desktop/timeline"), "enabled").as_bool() != .Some(false)
+}
+
+priv fn timeline_program() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? return ""
+    if !home.starts_with("/") { return "" }
+    std.sys.which("$home/.local/bin/atria", .AllowScripts) ?? ""
+}
+
+// Only carry action and numeric ID across the process boundary. The query,
+// clipboard data and notification text never become arguments or visits.
+priv fn timeline_args(action: str, id: str) -> Vec<str> {
+    if action != "job" && action != "notification" && action != "window" { return [] }
+    if id.is_empty() || id.len() > 20 { return [] }
+    for i in 0..id.len() { if !std.text.is_ascii_digit(id.byte(i)) { return [] } }
+    ["timeline-open", action.clone(), id.clone()]
+}
+
+priv fn timeline_rows(raw: str) -> Vec<std.json.Value> {
+    let result: Vec<std.json.Value> = []
+    for item in rows(json(raw)) {
+        if result.len() >= 256 { break }
+        let title = text(item, "title")
+        let action = text(item, "action")
+        let id = text(item, "id")
+        if title.trim().is_empty() || timeline_args(action, id).is_empty() { continue }
+        let row = std.json.object()
+        row.push("provider", .Str("atria-timeline"))
+        row.push("id", .Str("atria-timeline:$action/$id"))
+        row.push("title", .Str(title))
+        row.push("subtitle", field(item, "subtitle"))
+        row.push("typeLabel", .Str(action.clone()))
+        row.push("source", .Str(action))
+        row.push("target", .Str(id))
+        result.push(row.finish())
+    }
+    result
+}
+
+priv fn timeline_snapshot(mut app: Launcher, query: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if !timeline_query(query) || !timeline_enabled(app) {
+        app.timeline.clear()
+        app.timeline_until = 0
+        return
+    }
+    let now = std.sys.Clock.now()
+    if now < app.timeline_until { return }
+    app.timeline_until = now + 2_000_000_000
+    app.timeline.clear()
+    let path = timeline_program()
+    if path.is_empty() { return }
+    let cmd = std.sys.command(path)
+    cmd.args = ["timeline-json"]
+    cmd.timeout_ns = 250_000_000
+    let out = std.sys.run_bytes(cmd, 524288) ?? return
+    if out.status != .Code(0) || out.truncated || out.timed_out || xcast.clips.private_profile() { return }
+    app.timeline = timeline_rows(std.text.from_utf8(out.stdout) ?? return)
+}
+
+priv fn timeline_sections(app: Launcher, query: str) -> Vec<xcast.root.Section> needs { std.sys.Env, std.sys.Fs } {
+    if !timeline_enabled(app) { return [] }
+    let needle = query[8..query.len()].trim().lower()
+    let result: Vec<xcast.root.Section> = []
+    let desktop: Vec<std.json.Value> = []
+    let clips: Vec<std.json.Value> = []
+    for item in app.timeline {
+        if needle.is_empty() || text(item, "title").lower().contains(needle) || text(item, "subtitle").lower().contains(needle) {
+            desktop.push(item.clone())
+        }
+    }
+    // candidates() omits disabled history, includes a clear action and keeps
+    // long contents as keywords. Never expose those keywords in the results.
+    for item in xcast.clips.candidates(app.clips) {
+        if text(item, "id") == "clipboard-history:clear" { continue }
+        let content = (field(item, "keywords").at(0) ?? .Null).as_str() ?? ""
+        if !needle.is_empty() && !content.lower().contains(needle) { continue }
+        let row = std.json.object()
+        for key in ["provider", "id", "title", "subtitle", "typeLabel"] { row.push(key, field(item, key)) }
+        clips.push(row.finish())
+    }
+    if !desktop.is_empty() { result.push(xcast.root.Section { id: "results", title: "Timeline", rows: desktop }) }
+    if !clips.is_empty() { result.push(xcast.root.Section { id: "clipboard-history", title: "Clipboard", rows: clips }) }
+    result
+}
+
+priv fn open_timeline(item: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
+    let path = timeline_program()
+    let args = timeline_args(text(item, "source"), text(item, "target"))
+    if args.is_empty() || path.is_empty() || !launch_helper(command(path, move args)) {
+        fail Problem { message: "Timeline item unavailable" }
+    }
+    json(r#"{"close":true,"visit":false}"#)
+}
+
+test "timeline results are typed and refuse arbitrary commands and invalid identifiers" {
+    assert timeline_query("timeline") && timeline_query("timeline 台灣") && !timeline_query("timelines")
+    assert timeline_args("window", "123") == ["timeline-open", "window", "123"]
+    assert timeline_args("exec", "123").is_empty()
+    assert timeline_args("notification", "1;command").is_empty()
+    let items = timeline_rows(r#"[{"title":"Example","id":"123","action":"window","secret":"no"},{"title":"bad","id":"22","action":"exec"}]"#)
+    assert items.len() == 1 && text(items[0], "target") == "123"
+    assert items[0].get_view("secret").is_none()
+}
