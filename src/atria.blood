@@ -1,24 +1,9 @@
 namespace xcast.catalog
 
-// The optional companion is user-installed. Never resolve a different
-// executable from PATH or forward a command name supplied in a search.
-priv fn desktop_binary() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let home = env("HOME", "")
-    if !home.starts_with("/") { return .None }
-    let path = "$home/.local/bin/atria"
-    if std.sys.which(path, .AllowScripts).is_none() { return .None }
-    .Some(path)
-}
-
-priv fn desktop_names() -> Vec<str> {
-    ["ssh", "docker", "git", "agent", "remind", "audio", "monitor", "game",
-        "notifications", "overview", "shortcuts", "scratchpads", "profile", "session",
-        "timeline", "palette", "scene", "inspector", "focus", "media"]
-}
-
-priv fn desktop_rows() -> Vec<std.json.Value> {
+priv fn desktop_rows(peer: Companion) -> Vec<std.json.Value> {
     let result: Vec<std.json.Value> = []
-    for name in desktop_names() {
+    for name in peer.actions {
+        if name == "timeline-json" || name == "timeline-open" { continue }
         let row = std.json.object()
         row.push("id", .Str("desktop/$name"))
         row.push("title", .Str(name.clone()))
@@ -41,7 +26,7 @@ priv fn desktop_rows() -> Vec<std.json.Value> {
 }
 
 priv fn desktop_args(name: str, query: str) -> Vec<str> {
-    if !desktop_names().contains(name) || query.contains("\0") { return [] }
+    if name == "timeline-json" || name == "timeline-open" || query.contains("\0") { return [] }
     if name == "focus" { return ["focus", "25m"] }
     let args = [name.clone()]
     if name == "remind" && query.starts_with("remind ") {
@@ -57,9 +42,10 @@ priv fn desktop_args(name: str, query: str) -> Vec<str> {
 }
 
 priv fn run_desktop(name: str, query: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, xcast.ui.Desktop } {
-    let path = desktop_binary() ?? return failure("Atria is unavailable")
-    let cmd = std.sys.command(path)
-    cmd.args = desktop_args(name, query)
+    let peer = companion()
+    if peer.path.is_empty() { return failure("Atria is unavailable") }
+    let cmd = std.sys.command(peer.path)
+    cmd.args = atria_args(peer, desktop_args(name, query))
     if cmd.args.is_empty() || !spawn(cmd, "") { return failure("Could not run Atria command") }
     if name == "remind" { return parse(r#"{"close":true,"visit":false}"#) }
     parse(r#"{"close":true,"visit":true}"#)
@@ -69,14 +55,14 @@ test "Atria actions are allowlisted and reminders preserve literal message argum
     assert desktop_args("remind", "remind 20m Take  a break; echo 台灣") == ["remind", "20m", "Take  a break; echo 台灣"]
     assert desktop_args("remind", "remind 5m") == ["remind", "5m"]
     assert desktop_args("focus", "focus") == ["focus", "25m"]
-    assert desktop_args("palette", "palette") == ["palette"]
+    let peer = Companion { path: "/a", actions: ["focus", "timeline-open"] }
     assert desktop_args("timeline-open", "timeline-open").is_empty()
     assert desktop_args("game", "gam") == ["game"]
-    assert desktop_args("sh", "sh -c").is_empty()
+    assert atria_args(peer, desktop_args("sh", "sh -c")).is_empty()
     assert desktop_args("remind", "remind 1m test\0").is_empty()
     let found: Vec<std.json.Value> = []
-    plugin(mut found, "script-commands", desktop_rows())
-    assert found.len() == desktop_names().len()
-    assert text(found[0], "id") == "script-commands:desktop/ssh"
+    plugin(mut found, "script-commands", desktop_rows(peer))
+    assert found.len() == 1
+    assert text(found[0], "id") == "script-commands:desktop/focus"
     assert text(found[0], "typeLabel") == "Script"
 }

@@ -1,0 +1,79 @@
+namespace xcast.catalog
+
+// Discovery may remove actions, never grant permission to run an arbitrary CLI.
+pub struct Companion {
+    pub path: str = ""
+    pub versioned: bool = false
+    pub actions: Vec<str> = []
+}
+
+priv fn legacy_actions() -> Vec<str> {
+    ["agent", "remind", "audio", "monitor", "game", "notifications", "overview",
+        "shortcuts", "scratchpads", "profile", "session", "timeline", "scene",
+        "inspector", "focus", "media", "timeline-json", "timeline-open"]
+}
+
+priv fn discovered(path: str, raw: str) -> Companion {
+    let reply = parse(raw)
+    if field(reply, "version").as_u64() != .Some(1) { return Companion {} }
+    let names = std.json.decode<Vec<str>>(field(reply, "actions").encode()) ?? return Companion {}
+    let result = Companion { path: path.clone(), versioned: true }
+    let known = legacy_actions()
+    for name in names {
+        if (known.contains(name) || name == "switcher") && !result.actions.contains(name) {
+            result.actions.push(name.clone())
+        }
+    }
+    result
+}
+
+pub fn companion() -> Companion needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = env("HOME", "")
+    if !home.starts_with("/") { return Companion {} }
+    let path = "$home/.local/bin/atria"
+    if std.sys.which(path, .AllowScripts).is_none() { return Companion {} }
+    let cmd = std.sys.command(path)
+    cmd.args = ["api", "v1", "capabilities"]
+    cmd.timeout_ns = 150_000_000
+    let out = std.sys.run_bytes(cmd, 16384) ?? return Companion {}
+    if out.truncated || out.timed_out { return Companion {} }
+    let raw = std.text.from_utf8(out.stdout) ?? return Companion {}
+    // Older CLIs reject "api". A shell stub can also exit successfully without
+    // an answer. Never downgrade explicit protocol errors or offline replies.
+    if out.status == .Code(2) || (raw.trim().is_empty() && (out.status == .Code(1) || out.status == .Code(0))) {
+        return Companion { path, actions: legacy_actions() }
+    }
+    if out.status != .Code(0) { return Companion {} }
+    discovered(path, raw)
+}
+
+pub fn atria_args(peer: Companion, args: Vec<str>) -> Vec<str> {
+    if args.is_empty() || !peer.actions.contains(args[0]) { return [] }
+    if !peer.versioned { return args.clone() }
+    let result: Vec<str> = ["api", "v1", "run"]
+    for arg in args { result.push(arg.clone()) }
+    result
+}
+
+pub fn preferred_actions() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let peer = companion()
+    if !peer.versioned { return [] }
+    let cmd = std.sys.command(peer.path)
+    cmd.args = ["api", "v1", "context"]
+    cmd.timeout_ns = 180_000_000
+    let out = std.sys.run_bytes(cmd, 8192) ?? return []
+    if out.status != .Code(0) || out.truncated || out.timed_out { return [] }
+    let reply = parse(std.text.from_utf8(out.stdout) ?? return [])
+    if field(reply, "version").as_u64() != .Some(1) { return [] }
+    std.json.decode<Vec<str>>(field(reply, "preferred").encode()) ?? []
+}
+
+test "unsupported versions and unknown or unadvertised Atria actions never become commands" {
+    let peer = discovered("/a", r#"{"version":1,"actions":["ssh","sh","notifications","notifications","focus","timeline-open","osd","dnd","playback"]}"#)
+    assert peer.actions == ["notifications", "focus", "timeline-open"]
+    assert atria_args(peer, ["sh"]).is_empty()
+    assert atria_args(peer, ["game"]).is_empty()
+    assert atria_args(peer, ["focus","25m"]) == ["api","v1","run","focus","25m"]
+    assert discovered("/a", r#"{"version":2,"actions":["focus"]}"#).path.is_empty()
+    assert discovered("/a", r#"{"version":1,"actions":"focus"}"#).path.is_empty()
+}

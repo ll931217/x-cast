@@ -70,8 +70,8 @@ pub fn refresh(config: std.json.Value) -> Vec<std.json.Value> needs { xcast.ui.D
     let out: Vec<std.json.Value> = []
     if enabled(config, "script-commands") {
         plugin(mut out, "script-commands", scripts(settings(config, "script-commands")))
-        if enabled(config, "atria") && desktop_binary().is_some() {
-            plugin(mut out, "script-commands", desktop_rows())
+        if enabled(config, "atria") {
+            plugin(mut out, "script-commands", desktop_rows(companion()))
         }
     }
     if enabled(config, "i3-windows") && env("XDG_SESSION_TYPE", "") != "wayland" {

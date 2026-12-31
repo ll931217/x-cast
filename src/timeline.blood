@@ -13,12 +13,6 @@ priv fn timeline_enabled(app: Launcher) -> bool needs { std.sys.Env, std.sys.Fs 
     field(field(app.state.commands, "script-commands:desktop/timeline"), "enabled").as_bool() != .Some(false)
 }
 
-priv fn timeline_program() -> str needs { std.sys.Env, std.sys.Fs } {
-    let home = std.sys.Env.var("HOME") ?? return ""
-    if !home.starts_with("/") { return "" }
-    std.sys.which("$home/.local/bin/atria", .AllowScripts) ?? ""
-}
-
 // Only carry action and numeric ID across the process boundary. The query,
 // clipboard data and notification text never become arguments or visits.
 priv fn timeline_args(action: str, id: str) -> Vec<str> {
@@ -59,10 +53,11 @@ priv fn timeline_snapshot(mut app: Launcher, query: str) needs { std.sys.Env, st
     if now < app.timeline_until { return }
     app.timeline_until = now + 2_000_000_000
     app.timeline.clear()
-    let path = timeline_program()
-    if path.is_empty() { return }
-    let cmd = std.sys.command(path)
-    cmd.args = ["timeline-json"]
+    let peer = xcast.catalog.companion()
+    let args = xcast.catalog.atria_args(peer, ["timeline-json"])
+    if args.is_empty() || xcast.clips.private_profile() { return }
+    let cmd = std.sys.command(peer.path)
+    cmd.args = move args
     cmd.timeout_ns = 250_000_000
     let out = std.sys.run_bytes(cmd, 524288) ?? return
     if out.status != .Code(0) || out.truncated || out.timed_out || xcast.clips.private_profile() { return }
@@ -96,9 +91,9 @@ priv fn timeline_sections(app: Launcher, query: str) -> Vec<xcast.root.Section> 
 }
 
 priv fn open_timeline(item: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, xcast.ui.Desktop } fails { Problem } {
-    let path = timeline_program()
-    let args = timeline_args(text(item, "source"), text(item, "target"))
-    if args.is_empty() || path.is_empty() || !launch_helper(command(path, move args)) {
+    let peer = xcast.catalog.companion()
+    let args = xcast.catalog.atria_args(peer, timeline_args(text(item, "source"), text(item, "target")))
+    if args.is_empty() || xcast.clips.private_profile() || !launch_helper(command(peer.path, move args)) {
         fail Problem { message: "Timeline item unavailable" }
     }
     json(r#"{"close":true,"visit":false}"#)

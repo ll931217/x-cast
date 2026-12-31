@@ -11,6 +11,9 @@ priv fn atria_theme(values: std.json.Value, config: std.json.Value) -> std.json.
     if !runtime.starts_with("/") { return values.clone() }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow("$runtime/atria/theme.json", 16384) ?? return values.clone()
     let overrides = std.json.Value.parse(bytes.to_str() ?? return values.clone()) ?? return values.clone()
+    if overrides.get_view("version") is .Some(version) {
+        if version.as_u64() != .Some(1) { return values.clone() }
+    }
     let result = values.clone()
     let colors = field(values, "colors")
     for name in ["background", "text", "focus", "accent"] {
@@ -41,7 +44,9 @@ test "Atria theme overrides are transient, validated, optional and bounded" {
         let path = "/runtime/atria/theme.json"
         let original = std.json.Value.parse(r##"{"colors":{"text":"#eeeeee"},"font":{"body":16}}"##)?
         assert atria_theme(original, .Null) == original
-        std.sys.write_text(path,r##"{"background":"#000010","accent":"#ad1933","text":"bad","focus":"#ff6478","font":"Adwaita Sans","reduced_motion":true}"##)?
+        std.sys.write_text(path,r##"{"version":2,"background":"#123456"}"##)?
+        assert atria_theme(original, .Null) == original
+        std.sys.write_text(path,r##"{"version":1,"background":"#000010","accent":"#ad1933","text":"bad","focus":"#ff6478","font":"Adwaita Sans","reduced_motion":true}"##)?
         let theme = atria_theme(original, .Null)
         let colors = field(theme,"colors")
         assert text(colors,"background") == "#000010" && text(colors,"text") == "#eeeeee"
