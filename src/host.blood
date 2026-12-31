@@ -62,6 +62,7 @@ priv fn sections(app: Launcher, query: str, filter: str) -> Vec<xcast.root.Secti
                 }
             }
         }
+        return []
     }
     let input = std.json.object()
     input.push("query", .Str(scope.query.clone()))
@@ -146,6 +147,9 @@ priv fn launch_helper(cmd: std.sys.Command) -> bool needs { std.sys.Process, xca
 priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, xcast.ui.Desktop, ui.WindowHost } fails { Problem } {
     let id = text(target.item, "id")
     if field(field(app.state.commands, id), "enabled").as_bool() == .Some(false) { fail Problem { message: "Command is disabled" } }
+    if picker_name(target.query) == "palette" && xcast.clips.private_profile() && !safe_in_private_palette(id) {
+        fail Problem { message: "Unavailable in private mode" }
+    }
     if timeline_query(target.query) || text(target.item, "provider") == "atria-timeline" {
         if !timeline_enabled(app) { fail Problem { message: "Timeline unavailable" } }
     }
@@ -194,7 +198,9 @@ priv fn execute_target(mut app: Launcher, move target: Target, confirmed: bool) 
         let shown = !hud.contains("\0") && launch_helper(command("notify-send", ["--", "x-cast", hud]))
         if !shown && copy.is_empty() && url.is_empty() { fail Problem { message: "Desktop notifications unavailable" } }
     }
-    if provider != "clipboard-history" && flag(result, "visit") { xcast.store.visit(mut app.state, id, target.query) }
+    if provider != "clipboard-history" && picker_name(target.query).is_empty() && flag(result, "visit") {
+        xcast.store.visit(mut app.state, id, target.query)
+    }
     // The desktop has already consumed these effects. Do not echo expanded
     // clipboard contents, private links or snippet text back through IPC.
     let public_result = std.json.object()

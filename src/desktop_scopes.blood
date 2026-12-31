@@ -3,8 +3,11 @@ namespace xcast
 priv struct Picker { scope: str = "", expires: u64 = 0, items: Vec<std.json.Value> = [] }
 
 priv fn picker_name(query: str) -> str {
-    let name = std.text.splitn(query, " ", 2)[0]
-    match name { "palette" | "ssh" | "git" | "docker" => name.clone(), _ => "" }
+    if query == "palette" || query.starts_with("palette ") { return "palette" }
+    if query == "ssh" || query.starts_with("ssh ") { return "ssh" }
+    if query == "git" || query.starts_with("git ") { return "git" }
+    if query == "docker" || query.starts_with("docker ") { return "docker" }
+    ""
 }
 
 priv fn scripts_enabled(app: Launcher) -> bool {
@@ -12,7 +15,7 @@ priv fn scripts_enabled(app: Launcher) -> bool {
 }
 
 priv fn picker_enabled(app: Launcher, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    if !scripts_enabled(app) || xcast.clips.private_profile() { return false }
+    if !scripts_enabled(app) || (name != "palette" && xcast.clips.private_profile()) { return false }
     field(field(app.state.commands, "script-commands:desktop/$name"), "enabled").as_bool() != .Some(false)
 }
 
@@ -64,13 +67,18 @@ priv fn picker_snapshot(app: Launcher, query: str) -> Picker
     let name = picker_name(query)
     if name.is_empty() || !picker_enabled(app, name) { return Picker {} }
     let now = std.sys.Clock.now()
+    let restricted = xcast.clips.private_profile()
     let found = if name == "palette" {
         let enabled = field(field(field(app.state.config, "plugins"), "atria"), "enabled").as_bool() != .Some(false)
-        let preferred = if enabled { xcast.catalog.preferred_actions() } else { [] }
+        let preferred = if enabled && !restricted { xcast.catalog.preferred_actions() } else { [] }
         palette_rows(app.items, preferred, app.state.commands)
     } else { tool_rows(name) }
-    if xcast.clips.private_profile() { return Picker {} }
+    if xcast.clips.private_profile() != restricted { return Picker {} }
     Picker { scope: name, expires: now + 4_000_000_000, items: found }
+}
+
+priv fn safe_in_private_palette(id: str) -> bool {
+    id == "script-commands:desktop/profile" || id == "script-commands:desktop/audio" || id == "script-commands:desktop/media"
 }
 
 priv fn picker_sections(app: Launcher, query: str, picker: Picker) -> Vec<xcast.root.Section>
@@ -79,7 +87,9 @@ priv fn picker_sections(app: Launcher, query: str, picker: Picker) -> Vec<xcast.
     if scope.is_empty() || scope != picker_name(query) || !picker_enabled(app, scope) { return [] }
     let needle = query[scope.len()..query.len()].trim().lower()
     let matches: Vec<std.json.Value> = []
+    let restricted = xcast.clips.private_profile()
     for row in picker.items {
+        if restricted && !safe_in_private_palette(text(row, "id")) { continue }
         if field(field(app.state.commands, text(row, "id")), "enabled").as_bool() == .Some(false) { continue }
         if needle.is_empty() || text(row,"title").lower().contains(needle) || text(row,"subtitle").lower().contains(needle) {
             matches.push(row.clone())

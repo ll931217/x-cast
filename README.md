@@ -191,6 +191,10 @@ search prefixes.
 | `@firefox` | Open i3 windows |
 | `#3` | Active i3 workspaces |
 | `clip invoice` | [Clipboard history](docs/clipboard.md) when capture is enabled |
+| `palette` | Desktop actions, ordered by the focused app when Atria is running |
+| `ssh prod` | Explicit Host aliases from `~/.ssh/config` |
+| `git app` | Local repositories and worktrees |
+| `docker web` | Running and stopped Docker containers |
 | `timeline project` | Atria windows, notifications, jobs and opted-in clipboard history |
 | `/invoice` | Files in indexed directories |
 | `:rocket` | Emoji |
@@ -199,15 +203,27 @@ search prefixes.
 | `;hello` | Snippets |
 | `?docker` | Configured web engines |
 
-When `~/.local/bin/atria` is executable, `>` also lists Atria desktop
-commands. Try `>audio`, `>notifications` or `remind 20m Take a break`.
+Open the palette with `x-cast search 'palette '`. The SSH, Git and Docker
+pickers work without Atria. Use each keyword alone to list all entries,
+or add a search term. SSH and Git open Alacritty. Git checks up to two
+levels under `~/Projects`, `~/GitHub`, `~/.t3/projects` and `~/.t3/worktrees`.
+Press Enter on a container to choose logs, inspect, start, stop or restart.
+Logs and inspect keep the terminal open. Changes require a second Enter
+to confirm. Escape cancels.
+
+x-cast asks `~/.local/bin/atria api v1 capabilities` which desktop commands
+are available when opening or reloading the launcher. It accepts known
+actions only and falls back to the legacy CLI for older installations.
+Try `>audio`, `>notifications` or `remind 20m Take a break`.
 The launcher passes the reminder as literal text and omits it from search
 history. Try `>palette`, `>scene`, `>inspector` or `>media` for desktop
 controls. `>focus` starts a 25-minute focus session.
 
 Enter `timeline` to see recent items, then type to filter them locally.
 x-cast keeps the desktop snapshot in memory and excludes these searches
-from launcher history. Atria’s private profile returns no timeline results.
+from launcher history. Private profiles hide timeline, SSH, Git and Docker
+results. The palette skips context lookup and only offers profile, audio
+and media controls when available.
 The [clipboard capture settings](docs/clipboard.md) still govern clipboard
 history and retention.
 

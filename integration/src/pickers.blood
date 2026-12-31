@@ -1,0 +1,101 @@
+namespace launcher_checks
+
+priv fn check_pickers(bin: str, home: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.NotFound, Problem } {
+    // HOME and PATH point at the private Xvfb fixtures. No network or real
+    // terminal, SSH or Docker processes are involved.
+    std.sys.Fs.make_dir_all("$home/.ssh")?
+    std.sys.write_text("$home/.ssh/config", "Host prod *.example staging -o\n")?
+    std.sys.Fs.make_dir_all("$home/Projects/Test Project/.git")?
+    std.sys.Fs.make_dir_all("$home/.t3/worktrees/app/fix")?
+    std.sys.write_text("$home/.t3/worktrees/app/fix/.git", "")?
+    std.sys.write_text("$home/power/docker", r#"#!/bin/sh
+if [ "$1" = ps ]; then
+    printf '0123456789ab\tExample\tUp 2 hours\n'
+else
+    printf '%s\n' "$*" >> "$HOME/dispatch"
+fi
+"#)?
+    std.sys.write_text("$home/power/alacritty", r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/dispatch"
+"#)?
+    let _ = cli("chmod", ["700", "$home/power/docker", "$home/power/alacritty"])?
+    std.sys.write_text("$home/dispatch", "")?
+    let session = rpc(bin, "rootSearch.openSession", "{}", true)?.encode()
+    for scope in ["ssh","git","docker"] {
+        let results = rpc(bin, "rootSearch.search", "{\"query\":\"$scope \",\"session\":$session}", true)?
+        let rows = results.at(0)?.get("rows")?
+        let wanted = if scope == "docker" { 1u64 } else { 2u64 }
+        if rows.len() != wanted { fail Problem { message: "Unexpected local $scope result count" } }
+        let key = rows.at(0)?.get("ref")?.encode()
+        if scope == "docker" {
+            let result = rpc(bin,"rootSearch.performAction","{\"ref\":$key,\"action\":\"stop\"}",true)?
+            let token = result.get("continuation")?.encode()
+            if result.get("prompt")?.get("kind")?.as_str() != .Some("confirmation") {
+                fail Problem { message: "Missing Docker confirmation" }
+            }
+            let _ = rpc(bin,"rootSearch.performAction","{\"ref\":$key,\"continuation\":$token,\"action\":\"restart\"}",false)?
+            if (std.sys.Fs.read_text("$home/dispatch") ?? "").contains("0123456789ab") {
+                fail Problem { message: "Container action started before confirmation" }
+            }
+            let _ = rpc(bin,"rootSearch.performAction","{\"ref\":$key,\"continuation\":$token}",true)?
+            let _ = rpc(bin,"rootSearch.performAction","{\"ref\":$key,\"continuation\":$token}",false)?
+        } else {
+            let _ = rpc(bin,"rootSearch.performAction","{\"ref\":$key}",true)?
+        }
+    }
+    let program = "$home/.local/bin/atria"
+    std.sys.Fs.make_dir_all("$home/.local/bin")?
+    std.sys.write_text(program, r#"#!/bin/sh
+case "$*" in
+    "api v1 capabilities") echo '{"version":1,"actions":["focus","game","timeline-json","untrusted","profile","audio","media","agent","notifications"]}' ;;
+    "api v1 context") [ ! -f "$HOME/atria/private" ] || touch "$HOME/leaked"; echo '{"version":1,"preferred":["git","game","untrusted","ssh"]}' ;;
+    "api v1 run timeline-json") echo '[{"title":"Sample","action":"job","id":"8"}]' ;;
+    "api v1 run focus 25m") printf '%s\n' "$*" >> "$HOME/dispatch" ;;
+    *) exit 64 ;;
+esac
+"#)?
+    let _ = cli("chmod", ["700", program.clone()])?
+    let _ = cli(bin, ["reload"])?
+    let names = rpc(bin,"rootSearch.search",r#"{"query":"palette "}"#,true)?.at(0)?.get("rows")?
+    if names.len() != 10 || names.at(0)?.get("title")?.as_str() != .Some("git") ||
+        names.at(1)?.get("title")?.as_str() != .Some("game") {
+        fail Problem { message: "Palette ignored capabilities or focused context" }
+    }
+    let _ = rpc(bin,"rootSearch.performAction",r#"{"id":"script-commands:desktop/untrusted"}"#,false)?
+    let _ = rpc(bin,"rootSearch.performAction",r#"{"id":"script-commands:desktop/focus"}"#,true)?
+    let timeline = rpc(bin,"rootSearch.search",r#"{"query":"timeline"}"#,true)?.at(0)?.get("rows")?
+    if timeline.at(0)?.get("title")?.as_str() != .Some("Sample") {
+        fail Problem { message: "Timeline did not use v1 dispatch" }
+    }
+    let deadline = std.sys.Clock.now() + 3_000_000_000
+    loop {
+        let log = std.sys.Fs.read_text("$home/dispatch") ?? ""
+        if log.contains("-e ssh -- prod\n") && log.contains("--working-directory $home/.t3/worktrees/app/fix\n") &&
+            log.contains("stop 0123456789ab\n") && log.contains("api v1 run focus 25m\n") { break }
+        if std.sys.Clock.now() >= deadline { fail Problem { message: "Missing local or companion dispatch" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    std.sys.Fs.make_dir_all("$home/atria")?
+    std.sys.write_text("$home/atria/private","")?
+    let restricted = rpc(bin,"rootSearch.search",r#"{"query":"palette"}"#,true)?.at(0)?.get("rows")?
+    if restricted.len() != 3 || std.sys.Fs.exists("$home/leaked")? {
+        fail Problem { message: "Private palette exposed desktop context" }
+    }
+    for i in 0..restricted.len() {
+        let name = restricted.at(i)?.get("title")?.as_str() ?? ""
+        if name != "profile" && name != "audio" && name != "media" {
+            fail Problem { message: "Unexpected private palette action" }
+        }
+    }
+    for scope in ["ssh","git","docker","timeline"] {
+        if rpc(bin,"rootSearch.search","{\"query\":\"$scope\"}",true)?.len() != 0 {
+            fail Problem { message: "Private profile allowed $scope" }
+        }
+    }
+    std.sys.Fs.remove("$home/atria/private")?
+    std.sys.write_text(program, "#!/bin/sh\nexit 69\n")?
+    let _ = cli(bin, ["reload"])?
+    let offline = rpc(bin,"rootSearch.search",r#"{"query":"palette"}"#,true)?.at(0)?.get("rows")?
+    if offline.len() != 3 { fail Problem { message: "Offline companion exposed non-local actions" } }
+}
