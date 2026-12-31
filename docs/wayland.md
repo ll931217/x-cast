@@ -77,6 +77,18 @@ copy and paste.
 
 ## Verify in a disposable session
 
+After `make bundle`, run the following inside a fresh headless Hyprland
+with one output named `TEST`, no clients, no `DISPLAY` and a shared
+throwaway `HOME` and `XDG_RUNTIME_DIR` made with `mktemp -d` in `/tmp`.
+It requires wtype, jq, Alacritty and wl-clipboard. The script installs
+mock power handlers in that temporary home and rejects normal sessions.
+
+```sh
+XCAST_TEST_BUNDLE="$PWD/.blood/native/bundle" bash integration/verify-hyprland.sh
+```
+
+For a manual check in a disposable session, follow these steps.
+
 - Start the host, open the launcher from a shortcut, type a query without
   clicking and dismiss it with Esc.
 - Start a terminal on a second workspace. Search for its title, focus it,
