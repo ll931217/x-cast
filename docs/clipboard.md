@@ -33,11 +33,13 @@ plugins:
     excluded_patterns: ["my-private-prefix", "password="]
 ```
 
-`capture: true` subscribes to X11 clipboard changes through XCB and the
-XFixes extension. It skips the clipboard contents present when monitoring
-starts. Set `selection: true` to also monitor PRIMARY, which may record
-text simply selected with the mouse. History sees only X11 selections.
-On Wayland, a compositor may share some clipboard changes with XWayland.
+With `capture: true`, x-cast uses XCB and XFixes on X11 or the first
+Wayland seat's [data-control protocol](wayland.md#clipboard) when
+`WAYLAND_DISPLAY` is set. Missing data-control support pauses history.
+Both backends skip the selection present when monitoring starts and check
+the full list of advertised formats before requesting text. Set
+`selection: true` to also monitor PRIMARY, which may record text simply
+selected with the mouse.
 
 Type `clip` to see the newest items first, or use `clip invoice` to search
 only history. The shortcut appears in Ctrl+/ when capture is enabled.
@@ -55,7 +57,7 @@ startup, on reload, during polling and before recording a clipboard or
 primary selection. Both transitions work even if Atria cannot deliver
 `x-cast call desktop.syncPrivacy`.
 
-Entering private mode disconnects both X11 watchers, dismisses the launcher
+Entering private mode disconnects both selection watchers, dismisses the launcher
 and invalidates old result references. Previously captured items remain in
 memory and reappear after resuming. The host skips text already on the
 clipboard when monitoring resumes.

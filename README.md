@@ -2,7 +2,7 @@
 
 A keyboard launcher for Linux written in [Blood](https://github.com/anomalyco/blood).
 Blood’s native `pkg/ui` draws the panel on X11 or Wayland through Vulkan.
-Search desktop applications, switch i3 windows, open
+Search desktop applications, switch i3 or Hyprland windows, open
 quicklinks, copy snippets or emoji, and run local commands. Ranking uses past
 launches and the queries that led to them.
 
@@ -61,8 +61,8 @@ newer, `curl`, `sha256sum`, `bsdtar`, `patch` and a working Vulkan driver.
   Blood UI handles text copies and snippet reads. Install `wl-clipboard`
   for [background actions on Wayland](docs/clipboard.md). Only the X11
   integration tests need `xclip`.
-  Opt-in history watches X11 selections via XCB and XFixes. On Wayland,
-  history depends on XWayland and the compositor’s clipboard bridge.
+  Opt-in history watches X11 selections via XCB and XFixes. Native
+  [Wayland history](docs/wayland.md#clipboard) requires data-control support.
 - For desktop entries, install `gio` from GLib. If unavailable, x-cast
   falls back to parsing the desktop entry’s `Exec` arguments.
 
@@ -172,7 +172,7 @@ Script Commands remain ordinary executables and use their own interpreters.
 | Esc | Go back or hide the launcher |
 
 Press **Ctrl+K** on an application to set an alias, reorder favorites or copy its desktop ID.
-On i3, open windows appear in the action menu. Search **Running applications**
+On i3 and Hyprland, open windows appear in the action menu. Search **Running applications**
 in Settings to choose whether Enter launches an app or focuses its most recently
 focused matching window. See [window switching](docs/productivity.md).
 
@@ -188,8 +188,8 @@ search prefixes.
 
 | Example | Search |
 | --- | --- |
-| `@firefox` | Open i3 windows |
-| `#3` | Active i3 workspaces |
+| `@firefox` | Open windows |
+| `#3` | Active workspaces |
 | `clip invoice` | [Clipboard history](docs/clipboard.md) when capture is enabled |
 | `palette` | Desktop actions, ordered by the focused app when Atria is running |
 | `ssh prod` | Explicit Host aliases from `~/.ssh/config` |
@@ -324,7 +324,7 @@ fallbacks:
   or capturing opt-in [clipboard history](docs/clipboard.md).
 - Emoji search uses local Unicode or rofi-emoji data when available and a
   smaller built-in list otherwise. Switching windows and workspaces needs
-  `i3-msg` and an active i3 session.
+  `i3-msg` on i3 or `hyprctl` on [Hyprland](docs/wayland.md#hyprland).
 - Set `enabled: false` under a built-in provider such as `emoji-picker` or
   `script-commands` to disable it. See [Blood plugins and Script Commands](docs/plugins.md)
   to add commands of your own.

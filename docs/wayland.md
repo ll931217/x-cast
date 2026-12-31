@@ -44,13 +44,45 @@ Blood derives the layer namespace or toplevel app ID from the opening title,
 `x-cast`. Check which surface your compositor created before adding rules.
 Ordinary window rules may have no effect on a layer surface.
 
-## Desktop limits
+## Hyprland
 
-- The i3 window provider skips discovery when `XDG_SESSION_TYPE=wayland`.
-  Configure shortcuts in your compositor instead of running `setup i3` or
-  `setup hotkeys`.
-- Blood UI handles focused clipboard actions. Install `wl-clipboard` for
-  background copies and reads when the panel lacks focus. Automatic
-  [clipboard history](clipboard.md) watches X11 selections only.
-- Check focus, remapping and cross-application paste in the target session.
-  A successful ping only verifies communication with the host.
+When both `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` are present,
+x-cast discovers mapped windows and numbered workspaces with `hyprctl -j`.
+It uses Hyprland's Lua dispatchers for focus and **Move Here**. Select
+`@firefox` to search windows or `#3` to find workspace 3. Each action looks
+up the live target again before dispatch. The launcher ignores hidden
+windows, its own panels and special workspace entries. Existing
+`plugins.i3-windows` settings apply to both backends.
+
+The layer requests overlay placement and exclusive keyboard input while
+mapped, so typing works immediately after opening it from a shortcut.
+Use compositor bindings for `x-cast toggle` and `x-cast power`. The i3
+setup commands still manage only i3.
+
+The Atria Wayland session keeps its tools in `~/.local/lib/atria-wayland/bin`.
+The launcher prefers the session's `atria` executable and sends confirmed
+power actions to the session's `atria-wayland-action` helper. That helper
+owns lock readiness and suspension. If unavailable or unsuccessful, x-cast
+shows an error and never falls back to i3lock or an unguarded suspend.
+
+## Clipboard
+
+Blood UI handles focused clipboard actions. Install `wl-clipboard` for
+background copies and reads when the panel lacks focus. Optional
+[clipboard history](clipboard.md) uses the compositor's
+`ext-data-control-v1` protocol. Install `wayland-scanner` and
+`wayland-protocols` containing `staging/ext-data-control/ext-data-control-v1.xml`
+before building to enable that monitor. Other builds still support explicit
+copy and paste.
+
+## Verify in a disposable session
+
+- Start the host, open the launcher from a shortcut, type a query without
+  clicking and dismiss it with Esc.
+- Start a terminal on a second workspace. Search for its title, focus it,
+  then return to the original workspace and use **Move Here**.
+- With opt-in history enabled, copy ordinary text and find it with `clip`.
+  A synthetic `wl-copy --sensitive --paste-once` offer should remain
+  available for one paste and stay out of history.
+- Set Atria's private profile, copy synthetic text, and leave private mode.
+  Only new copies made after resuming should appear.
