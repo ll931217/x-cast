@@ -364,7 +364,10 @@ Type to filter the menu or use the arrow keys. Lock starts `i3lock`
 immediately. Suspend, Logout, Reboot and Shutdown open a confirmation
 with the action highlighted. Press Enter again to confirm, or press Esc
 to cancel.
-Logout uses `i3-msg exit`. The other power operations use `systemctl`.
+After you confirm Logout, x-cast closes the menu and runs
+`~/.local/bin/atria-transition logout` if installed. It waits up to three
+seconds, then runs `i3-msg exit` even if the animation fails or times out.
+The other power operations use `systemctl`.
 Suspend requires a successful screen lock first.
 
 ## Develop

@@ -48,13 +48,25 @@ priv fn activate_power(mut app: Launcher, row: std.json.Value)
     if (id == "lock" || id == "suspend") && !lock_screen() {
         fail Problem { message: "Could not lock the screen with i3lock" }
     }
+    if id == "logout" {
+        let home = env("HOME", "")
+        let hook = "$home/.local/bin/atria-transition"
+        if home.starts_with("/") && std.sys.which(hook, .AllowScripts).is_some() {
+            app.window.hide()
+            // The effect is optional. The command runner limits it to three seconds.
+            let _ = succeeds(hook, ["logout"])
+        }
+    }
     let ok = match id {
         "lock" => true
         "logout" => succeeds("i3-msg", ["exit"])
         "suspend" | "reboot" | "poweroff" => succeeds("systemctl", ["--no-block", id.clone()])
         _ => false
     }
-    if !ok { fail Problem { message: "$title failed" } }
+    if !ok {
+        if !app.window.shown() { app.window.show(text(app.state.general, "windowPresentationMode")) }
+        fail Problem { message: "$title failed" }
+    }
     dismiss(mut app)
 }
 

@@ -45,6 +45,7 @@ priv fn desktop(home: str, bin: str, sdk: str)
         std.sys.Clock.sleep(std.time.millis(25))
     }
     if cli(bin, ["ping"])? != "ok" { fail Problem { message: "Host did not answer ping" } }
+    check_logout(bin, host.pid(), home)?
     checks(bin, host.pid(), home)?
     converted_actions(bin)?
     check_url_install(bin, home)?
@@ -66,6 +67,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
     defer std.r#test.TempDir.close_quiet(move temp)
     let home = temp.path()
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    setup_logout(home)?
     std.sys.Fs.make_dir_all("$home/config/x-cast")?
     std.sys.Fs.make_dir_all("$home/data/applications")?
     std.sys.write_text("$home/config/x-cast/config.yaml", "plugins:\n  snippets:\n    entries: [{id: hello, name: Hello, text: 'Hi {clipboard}'}, {id: first, name: Return probe one, text: Alpha}, {id: second, name: Return probe two, text: Beta}]\n  i3-windows:\n    enabled: false\n")?
@@ -81,7 +83,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.
     let cmd = std.sys.command("xvfb-run")
     cmd.args = ["-a", "-f", "$home/auth", "-s", "-screen 0 1280x800x24 -nolisten tcp",
         std.sys.Process.self_path()?, "--desktop", home.clone(), move bin, move sdk]
-    let environment: Vec<str> = ["PATH=$path", "LANG=C.UTF-8", "HOME=$home", "TMPDIR=$home",
+    let environment: Vec<str> = ["PATH=$home/power:$path", "LANG=C.UTF-8", "HOME=$home", "TMPDIR=$home",
         "XDG_CONFIG_HOME=$home/config", "XDG_DATA_HOME=$home/data", "XDG_RUNTIME_DIR=$home",
         "XDG_DATA_DIRS=$home/system", "XDG_CACHE_HOME=$home/cache", "XDG_STATE_HOME=$home/state",
         "XDG_SESSION_TYPE=x11"]
