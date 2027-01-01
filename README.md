@@ -392,6 +392,12 @@ Type to filter the menu or use the arrow keys. Lock starts immediately.
 Suspend, Logout, Reboot and Shutdown open a confirmation with the action
 highlighted. Press Enter again to confirm or Esc to cancel.
 
+With Atria, the menu can show active recordings, tracked job counts and
+warnings from the previous shutdown. These hints depend on local session
+data and journal access. Save your work before confirming. On Atria
+Wayland, the session helper handles transitions and verifies the lock
+before requesting suspend.
+
 Lock and Suspend use `~/.local/bin/desktop-lock` when installed, so they
 share the desktop shortcut’s lock screen. Standalone installations use
 `i3lock`. If locking fails or takes longer than five seconds, x-cast

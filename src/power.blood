@@ -12,6 +12,39 @@ priv fn power_choices() -> Vec<std.json.Value> {
     ]"#))
 }
 
+// Keep the panel independent of journal access and shell startup. Render
+// fixed labels from bounded local counts, never process names or job text.
+priv fn power_info(name: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    let root = env("XDG_RUNTIME_DIR","")
+    if !root.starts_with("/") { return .Null }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$root/atria/$name",4096) ?? return .Null
+    json(raw.to_str() ?? "")
+}
+
+priv fn power_warning(active: std.json.Value, last: std.json.Value) -> str {
+    let notes: Vec<str> = []
+    if field(active,"recording").as_bool()==.Some(true) { notes.push("Recording active") }
+    let jobs = field(active,"jobs").as_u64() ?? 0
+    if jobs>0 && jobs<=64 { notes.push("Active jobs: $jobs") }
+    let elapsed = field(last,"shutdown_ms").as_u64() ?? 0
+    if elapsed>=5000 { notes.push("Last stop: ${elapsed/1000}s") }
+    if field(last,"timeout").as_bool()==.Some(true) { notes.push("Stop timeout") }
+    let units = field(last,"slow_units").as_u64() ?? 0
+    if units>0 { notes.push("Slow units: $units") }
+    std.text.join(notes," · ")
+}
+
+priv fn power_rows() -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs } {
+    let warning = power_warning(power_info("power-activity.json"),power_info("last-stop.json"))
+    if warning.is_empty() { return power_choices() }
+    let result: Vec<std.json.Value> = []
+    for item in power_choices() {
+        if text(item,"id")=="lock" { result.push(item.clone()) }
+        else { result.push(put(item,"subtitle",.Str(warning.clone()))) }
+    }
+    result
+}
+
 priv fn power_panel(mut app: Launcher) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, xcast.ui.Desktop, ui.WindowHost } {
     app.target = Target {}
     panel(mut app, "power", "", "Search power actions…")
@@ -118,4 +151,11 @@ test "power confirmation defaults to the selected action and offers Cancel secon
         assert options[0] == choices[i]
         assert text(options[1], "id") == "cancel"
     }
+}
+
+test "power hints omit untrusted details" {
+    assert power_warning(.Null,.Null)==""
+    assert power_warning(json(r#"{"recording":true,"jobs":2,"name":"secret"}"#),
+        json(r#"{"shutdown_ms":8200,"slow_units":1,"timeout":true}"#))==
+        "Recording active · Active jobs: 2 · Last stop: 8s · Stop timeout · Slow units: 1"
 }
